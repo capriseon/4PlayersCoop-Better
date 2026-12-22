@@ -62,6 +62,18 @@ Finder finder;
 std::vector<Pair> pairs;
 bool off = false, saidStep = false;
 std::uint32_t outWidth = 1920, outHeight = 1080;
+// Shadow maps and the like are square and belong to the world. Some are only drawn again every few frames, around the
+// camera of that frame. How often, and in whose frames, goes to the log.
+struct Shared {
+    const void* at;
+    Shape shape;
+    UINT32 layout = 0, slices = 0;
+    bool now = false;
+    std::uint32_t writes = 0;
+    std::array<int, 2> by{};
+};
+std::vector<Shared> sharedMaps;
+std::array<int, 2> sharedFrames{};
 int calm = 0, most = 0, copied = 0, ran = 0, said = 0;
 std::uint64_t presents = 0, bytes = 0;
 // Other queues work side by side with the one frames are shown on. They wait for the copies.
@@ -127,6 +139,12 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
             if (desc.SampleDesc.Count != 1) continue;
             const Shape shape{static_cast<std::uint32_t>(desc.Width), desc.Height, desc.DepthOrArraySize, desc.MipLevels, static_cast<std::uint32_t>(desc.Format),
                               desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : 0u};
+            if (said < 2 && shape.width >= 256 && shape.height >= 256 && !of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) && is_write(b.layoutAfter)) {
+                std::lock_guard lock(mutex);
+                auto it = std::find_if(sharedMaps.begin(), sharedMaps.end(), [&](const Shared& m) { return m.at == b.resource; });
+                if (it == sharedMaps.end() && sharedMaps.size() < 96) it = sharedMaps.insert(sharedMaps.end(), Shared{b.resource, shape});
+                if (it != sharedMaps.end()) it->now = true, it->layout = b.layoutAfter, it->slices |= b.levels && b.slices && b.firstSlice < 32 ? ((b.slices >= 32 ? 0xFFFFFFFFu : (1u << b.slices) - 1) << b.firstSlice) : 0;
+            }
             if (!tiny(shape) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
             const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
             // No level count: `firstLevel` is one subresource, or all of them.
@@ -286,6 +304,13 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         (scaledFor == eye ? inStep : outOfStep) += 1;
         scaledPart += sent ? static_cast<double>(scaledAt) / sent : 0.0;
     }
+    // What counts is how it goes lately: after a few dropped frames it used to stay off for minutes.
+    if (inStep + outOfStep >= 90) inStep /= 2, outOfStep /= 2;
+    for (auto& m : sharedMaps) {
+        m.writes = m.writes << 1 | (m.now ? 1u : 0u);
+        m.by[static_cast<std::size_t>(eye)] += std::exchange(m.now, false);
+    }
+    ++sharedFrames[static_cast<std::size_t>(eye)];
     const bool over = scaledFor == eye;
     scaledFor = -1;
     sent = scaledAt = 0;
@@ -300,6 +325,15 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         for (const auto& p : finder.pictures())
             if (tiny(p.shape)) ++tinies, keptTinies += p.history();
         log("split screen: %d tiny pictures (how bright it was), %d of them kept for each player", tinies, keptTinies);
+        if (said <= 2) {
+            int maps = 0;
+            for (const auto& m : sharedMaps)
+                if (++maps <= 40)
+                    log("split screen: shared map %ux%ux%u levels %u format %u%s, layout %u, parts %X, writes %08X, in %d of P1's %d frames and %d of P2's %d", m.shape.width, m.shape.height, m.shape.depth, m.shape.levels,
+                        m.shape.format, m.shape.volume ? " volume" : "", m.layout, m.slices, m.writes, m.by[0], sharedFrames[0], m.by[1], sharedFrames[1]);
+        }
+        sharedMaps.clear();
+        sharedFrames = {};
         int lines = 0;
         for (const auto& p : finder.pictures()) {
             if (!p.history() && p.layout == Finder::kNothing) continue; // Scratch.
@@ -312,7 +346,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
     calm = found && found * 4 >= most * 3 ? calm + 1 : 0;
     most = calm ? std::max(most, found) : 0;
     // Without the upscaler there is nothing to tell by, and the order is taken as it seems.
-    const bool aligned = inStep + outOfStep < 30 || inStep > outOfStep * 20;
+    const bool aligned = inStep + outOfStep < 15 || inStep > outOfStep * 4;
     if (!aligned && !std::exchange(saidStep, true)) log("split screen: separate shadows wait, a frame is not over when it is shown (%d, %d)", inStep, outOfStep);
     if (cameraTrust.load() < -60 && GetTickCount64() >= cameraAgainMs.load()) cameraTrust = 0;
     const bool work = aligned && calm > 20 && cameraTrust.load() > -60;

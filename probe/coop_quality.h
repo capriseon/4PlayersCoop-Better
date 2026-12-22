@@ -62,4 +62,61 @@ inline float better(const Field& f, float now) {
     return f.less ? std::min(now, std::max(now * f.times, f.most)) : std::max(now, std::min(now * f.times, f.most));
 }
 
+// Each player gets every other frame, so below about 40 a second it is a slideshow for both. Then the detail goes
+// first, and comes back when there is room again. Only if that helped: when it did not, something else is slow and the
+// detail stays.
+class Afford {
+public:
+    static constexpr float kSpan = 5.0f, kSettle = 3.0f, kSlow = 38.0f, kFast = 54.0f, kHelps = 1.06f;
+    bool on() const { return on_; }
+
+    // `wanted`: the player has it switched on. `there`: the game has it now. Says what it did with both frame rates.
+    template <typename Say>
+    void update(bool wanted, bool there, float dt, const Say& say) {
+        if (!(dt > 0.0f) || dt > 0.5f) return; // Loading.
+        if (!wanted) {
+            *this = {};
+            return;
+        }
+        rest_ = std::max(0.0f, rest_ - dt);
+        if (there != on_) return; // Under way.
+        if (settle_ > 0.0f) {
+            settle_ -= dt;
+            return;
+        }
+        time_ += dt, frames_ += 1.0f;
+        if (time_ < kSpan) return;
+        const float rate = frames_ / time_;
+        time_ = frames_ = 0.0f;
+        if (on_) {
+            slow_ = rate < kSlow ? slow_ + 1 : 0;
+            if (slow_ < 2 || rest_ > 0.0f) return;
+            before_ = rate, testing_ = true;
+            turn(false);
+            say("rests, too few frames", rate, rate);
+        } else if (testing_) {
+            testing_ = false;
+            if (rate < before_ * kHelps) {
+                rest_ = 240.0f;
+                turn(true);
+                say("is back, it was not what is slow", before_, rate);
+            } else {
+                say("stays off for now, that helped", before_, rate);
+            }
+        } else {
+            fast_ = rate > kFast ? fast_ + 1 : 0;
+            if (fast_ < 3) return;
+            rest_ = wait_, wait_ = std::min(wait_ * 2.0f, 480.0f); // Not back and forth all the time.
+            turn(true);
+            say("is back, there is room", before_, rate);
+        }
+    }
+
+private:
+    void turn(bool on) { on_ = on, slow_ = fast_ = 0, settle_ = kSettle; }
+    bool on_ = true, testing_ = false;
+    int slow_ = 0, fast_ = 0;
+    float time_ = 0.0f, frames_ = 0.0f, settle_ = 0.0f, rest_ = 0.0f, wait_ = 60.0f, before_ = 0.0f;
+};
+
 } // namespace coop_quality

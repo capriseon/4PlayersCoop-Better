@@ -151,6 +151,7 @@ public:
         job_.down(who, quiet, natives.head && A::_PED_WAS_KILLED_BY_HEADSHOT(person));
     }
     void tied_up() { ++job_.tied; }
+    void scene(int bodies, int found, int hidden) { job_.bodies = bodies, job_.found = found, job_.hidden = hidden; }
     void begin_job() { job_ = {}; }
     void hurt(int who, int health) {
         auto& last = health_[static_cast<std::size_t>(who)];

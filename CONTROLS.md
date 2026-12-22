@@ -92,6 +92,7 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
 
 - **P2's role**: Ghost (faster, a little less health), Heavy (much more health, slower), Sniper (closer zoom), Driver (faster cars).
 - **Job score**: mark at least two people. When the last one is down or tied up, both see a grade, the time, who did what and who carried. Being noticed, noise, damage and a very slow pace cost points.
+- **Bodies count (test)**: during a job you are told when a guard can see somebody you took out. After about four seconds in view he counts as found and costs points. Dragged at least three metres away and never seen, he counts as hidden and earns a few. This only changes the score. What guards do about a body is up to the game.
 - **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
 - **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
 - **Drag bodies**, **Hostages (test)**: see the keys below. With a body P2 only walks. People with their hands up run after about 12 seconds in which neither of you watches them. Tied ones stay.
@@ -111,6 +112,8 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
   - What P2 puts in his bag for a contract stays there until you are home together. Without a safe house, getting away from there is enough.
   - If it goes wrong you keep the haul. Get more than 300 m away and the contract is on again.
   - The bonus lies at P1's feet at home. The choice of places, the level and what you brought home are kept in `coop_house.txt`. Parts that were new when the game closed are off afterwards (`contract_people`, `contract_goods`, `contract_waypoint`).
+- **Race tracks**: **Crew → Race tracks → New track**, then drive the way. The middle mouse button puts a gate where P2 is, whoever drives, and Y saves the track with three to ten gates. To race, pick the track, go to its first gate and press Y. Everybody at the start on GO takes part, alone it is a race against the clock. Each half shows its own next gate, how far it is and on which side, the time and your best. Nothing goes on the map. Up to six tracks are kept in `coop_house.txt`.
+- **Season**: carrying a job and winning a track race give 2 points each, a race to a mark and driving a car home 1 each. First to 15 wins the season and the loser drives. The score is on the board at home and at the top of the Safe house page.
 - **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
 
 ## P1 Native Controls
@@ -173,6 +176,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Count down 3-2-1-go for both | Y |
 | Fire together with P1 | Y while aiming. The gun goes off with P1's next shot. Again calls it off |
 | Mark a place for the team | Middle mouse button with nobody under the crosshair (split screen) |
+| Make a parked car the distraction (test) | J while looking at one up to about 30 m away: its alarm. J right beside one: P2 starts the engine. The nearest person who has not noticed the team comes to look |
 | Whistle someone over | J. The nearest person who has not noticed the team comes to look |
 | Drag a body / put it down (test) | Caps Lock next to it |
 | Take someone with his hands up as a shield / let go (test) | Caps Lock next to him |
@@ -183,6 +187,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Work out (test) | Shift+U does an exercise on the spot. Again for the next one, move to stop |
 | Camera on the other shoulder | K (split screen) |
 | Car lights off / on, look back in a car | L / hold Left Alt (split screen) |
+| Breach (test) | Stand at a door, P1 at another one if you like, then Y without aiming. The doors fly open on GO |
+| Ask P1 for the wheel, or give it back (test) | E, in the front seats of the same car |
 | Turn a car back over | Space, once it lies still on its roof |
 | Eat a snack | N. Gives back half of full health |
 | Share food | E right next to P1, when one of you is hurt |
@@ -217,7 +223,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Voice (test).** The character uses its own voice, so some have less to say. If the game closes while this is first tried, it is off the next time.
 
-**Direct walk (test).** Under **Weapons & pickups → Direct keyboard walk (test)**. The character walks without pathfinding. Off by default, and it switches itself off if the game teleports the character.
+**Smoother halves (test).** The game draws the two of you in turns, so each half used to change only with every other frame. With **Split screen → Smoother halves** the missing one is made from that player's last picture, the depth in it and where his camera is by now. It needs DLSS. **Quicker camera** goes by the newest camera of all, a bit like Reflex 2, and is off at first because edges may wobble.
 
 **Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Turn it off under **Weapons & pickups → Keyboard mouse aim**, or with `mouse_aim = off` in `runtime/shvi/coop.ini`, to use the automatic lock on the mouse buttons too.
 
@@ -230,6 +236,8 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 **Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 
 **Vehicles.** Press F again to get in at once. If the game never starts getting in, the character is seated after a few seconds.
+
+**Swapping seats (test).** Next to P1, P2 presses E and both read it. The moment P1 lets go of the gas, below about 60 km/h, they change seats while the car rolls on. P1 says no by driving on for 8 seconds, and E again takes it back. Driving, P2 gives the wheel to P1 with E at once. It needs a free back seat to climb over, so not in two-seaters. Turn it off under **Teamwork → Swap seats while driving**.
 
 ## P2–P4 Controller
 

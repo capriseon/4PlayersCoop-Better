@@ -51,6 +51,7 @@ cbuffer Frame : register(b0) {
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Motion : register(t1);
 RWTexture2D<float2> Out : register(u0);
+RWTexture2D<float4> Kept : register(u1); // How far each thing itself moves in a frame, in pictures, and how far off it is.
 
 float3 carry(float4 rows[3], float3 p) { return float3(dot(rows[0], float4(p, 1)), dot(rows[1], float4(p, 1)), dot(rows[2], float4(p, 1))); }
 float2 pixel(float3 p, float2 lens) {
@@ -68,6 +69,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 
     float3 q = carry(sameFromNow, p);
     float3 o = carry(otherFromNow, p);
+    float2 going = 0;
     if (o.z < -0.05) {
         // The engine measured this against the frame just before, whichever player it showed. What
         // the cameras do not explain is the thing itself moving.
@@ -79,11 +81,13 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (moved > 0.35 + length(told) * 0.003 && moved < size.y * 0.12) {
             o.xy += own * float2(2, -2) / size * -o.z / before.zw * steps;
             q = carry(sameFromOther, o);
+            going = -own / size;
         }
     }
     // Behind the earlier camera: point well outside, so nothing is taken from there.
     float2 past = q.z < -0.05 ? pixel(q, before.xy) : here + size * 2;
     Out[id.xy] = clamp(past - here, -size * 4, size * 4) / scale;
+    Kept[id.xy] = float4(going, min(far, 60000), 1);
 }
 )";
 
@@ -115,6 +119,22 @@ std::uint64_t frames = 0;
 bool resumed = true, refused = false;
 const void* lastHandle = nullptr;
 std::atomic<bool> wanted{false}, stopWarp{false};
+
+// The frames in between (coop_dlss::Onward): each player's picture is one frame old every other time, and is then moved
+// on to where his camera is now.
+std::atomic<bool> smooth{false}, quick{false};
+Cameras cameras;
+struct Left {                    // What a player's last frame left behind.
+    Com<ID3D12Resource> kept;    // Of the motion shader.
+    std::uint64_t frame = 0;     // 0: nothing to go by.
+    Eye eye{};
+    float used[2]{};
+};
+std::array<Left, 2> left;
+struct Drawn { int player; std::uint64_t frame; std::array<std::uint64_t, 2> of; std::array<Eye, 2> eyes; std::array<std::array<float, 2>, 2> used; };
+std::vector<Drawn> drawn;        // Upscaled, not shown yet.
+struct SmoothCounts { int asked = 0, given = 0, unknown = 0, gone = 0, cut = 0, soon = 0; } smoothCounts;
+int smoothLines = 0;
 std::atomic<bool> warpLogged{false};
 bool attached = false;
 void *evaluateAt = nullptr, *releaseAt = nullptr;
@@ -198,7 +218,7 @@ bool make_pass(ID3D12Resource* sample) {
         log("split screen: motion shader did not compile: %.180s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
         return false;
     }
-    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 2}};
+    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 2}};
     D3D12_ROOT_PARAMETER parameters[2]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants = {0, 0, sizeof(Constants) / 4};
@@ -212,7 +232,7 @@ bool make_pass(ID3D12Resource* sample) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC state{};
     state.pRootSignature = root.get();
     state.CS = {shader->GetBufferPointer(), shader->GetBufferSize()};
-    D3D12_DESCRIPTOR_HEAP_DESC room{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSets * 3, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC room{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSets * 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(device->CreateDescriptorHeap(&room, __uuidof(ID3D12DescriptorHeap), heap.out()))) return false;
     heapStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     return SUCCEEDED(device->CreateComputePipelineState(&state, __uuidof(ID3D12PipelineState), pass.out()));
@@ -239,11 +259,33 @@ bool fit_motion(ID3D12Resource* like) {
                                                      nullptr, __uuidof(ID3D12Resource), motion.out()));
 }
 
-void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame) {
+const auto kKeptState = static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+bool fit_kept(Left& mine, ID3D12Resource* like) {
+    const auto want = like->GetDesc();
+    if (mine.kept) {
+        const auto have = mine.kept->GetDesc();
+        if (have.Width == want.Width && have.Height == want.Height) return true;
+        old.push_back({frames, std::move(mine.kept)});
+        mine.frame = 0;
+    }
+    D3D12_HEAP_PROPERTIES place{};
+    place.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = want.Width;
+    desc.Height = want.Height;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    return SUCCEEDED(device->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, kKeptState, nullptr, __uuidof(ID3D12Resource), mine.kept.out()));
+}
+
+void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame, ID3D12Resource* kept) {
     const UINT set = heapNext++ % kHeapSets;
     const auto at = [&](UINT index) {
         auto handle = heap->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += static_cast<SIZE_T>(set * 3 + index) * heapStep;
+        handle.ptr += static_cast<SIZE_T>(set * 4 + index) * heapStep;
         return handle;
     };
     D3D12_SHADER_RESOURCE_VIEW_DESC read{};
@@ -258,20 +300,30 @@ void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D1
     write.Format = DXGI_FORMAT_R16G16_FLOAT;
     write.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
     device->CreateUnorderedAccessView(motion.get(), nullptr, &write, at(2));
+    write.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    device->CreateUnorderedAccessView(kept, nullptr, &write, at(3)); // None is fine: what goes there is dropped.
 
     const auto open = change(motion.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     const auto shut = change(motion.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     list->ResourceBarrier(1, &open);
+    if (kept) {
+        const auto openKept = change(kept, kKeptState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &openKept);
+    }
     ID3D12DescriptorHeap* heaps[]{heap.get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root.get());
     list->SetPipelineState(pass.get());
     list->SetComputeRoot32BitConstants(0, sizeof(Constants) / 4, &frame, 0);
     auto table = heap->GetGPUDescriptorHandleForHeapStart();
-    table.ptr += static_cast<UINT64>(set) * 3 * heapStep;
+    table.ptr += static_cast<UINT64>(set) * 4 * heapStep;
     list->SetComputeRootDescriptorTable(1, table);
     list->Dispatch((static_cast<UINT>(frame.size[0]) + 7) / 8, (static_cast<UINT>(frame.size[1]) + 7) / 8, 1);
     list->ResourceBarrier(1, &shut);
+    if (kept) {
+        const auto shutKept = change(kept, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kKeptState);
+        list->ResourceBarrier(1, &shutKept);
+    }
 }
 
 struct Asked {
@@ -390,10 +442,24 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     const auto step = history.advance(player, *eye);
     const bool reset = step.reset || fresh || resumed;
     resumed = false;
+    auto& mine = left[static_cast<std::size_t>(player)];
+    // Lists of another kind cannot hand anything to the picture's shader.
+    const bool keep = smooth.load() && !step.reset && list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && fit_kept(mine, asked.told);
+    mine.frame = 0;
+    if (smooth.load()) {
+        ++smoothCounts.asked;
+        const auto which = cameras.find(player, *eye);
+        smoothCounts.unknown += !which;
+        if (which && keep) mine.frame = *which, mine.eye = *eye, mine.used[0] = static_cast<float>(asked.width), mine.used[1] = static_cast<float>(asked.height);
+        if (which) {
+            if (drawn.size() >= 8) drawn.erase(drawn.begin());
+            drawn.push_back({player, *which, {left[0].frame, left[1].frame}, {left[0].eye, left[1].eye}, {{{left[0].used[0], left[0].used[1]}, {left[1].used[0], left[1].used[1]}}}});
+        }
+    }
     if (!step.reset) {
         record_motion(list, asked.depth, asked.told,
                       constants(*eye, step.same, past::ownCamera.load() && past::cameraTrust.load() > 0 ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
-                                asked.scaleX, asked.scaleY, step.steps));
+                                asked.scaleX, asked.scaleY, step.steps), keep ? mine.kept.get() : nullptr);
         map.set("MotionVectors", motion.get());
         if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * static_cast<float>(step.steps));
     }
@@ -440,6 +506,50 @@ std::uint32_t on_release(void* handle) {
     }
     if (second) nextRelease(second); // VODKA lets go once no frame uses the feature, and P2's went in the same lists.
     return nextRelease(handle);
+}
+
+// The frame of `eye`'s is about to be shown. How each player's picture gets to where he is now.
+void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept) {
+    out = {};
+    kept = {};
+    if (!smooth.load()) return;
+    std::lock_guard lock(sharpMutex);
+    const auto it = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.player == eye; });
+    if (it == drawn.end()) return;
+    const Drawn now = *it;
+    drawn.erase(drawn.begin(), it + 1);
+    // The newest camera is a frame or more ahead of the picture that is about to be shown.
+    const auto newest = now.frame + (quick.load() ? 1 : 0);
+    const bool soon = newest == now.frame || (cameras.at(newest, 0) && cameras.at(newest, 1));
+    smoothCounts.soon += soon && newest != now.frame;
+    const auto show = soon ? newest : now.frame;
+    for (int player = 0; player < 2; ++player) {
+        const auto p = static_cast<std::size_t>(player);
+        kept[p] = left[p].kept.get();
+        if (!now.of[p] || now.of[p] >= show || !kept[p]) continue;
+        const auto *from = cameras.at(now.of[p], player), *to = cameras.at(show, player);
+        if (!from || !to) {
+            ++smoothCounts.gone;
+            continue;
+        }
+        if (const auto way = onward(now.eyes[p], *from, *to, static_cast<int>(show - now.of[p]))) {
+            out[p] = *way;
+            out[p].used[0] = now.used[p][0], out[p].used[1] = now.used[p][1];
+            ++smoothCounts.given;
+        } else {
+            ++smoothCounts.cut;
+        }
+    }
+    if (smoothCounts.asked >= 1200) {
+        if (smoothLines++ < 20)
+            log("split screen: frames in between: %d made for %d frames, %d frames not recognised, %d cameras gone, %d too far, %d with the newest camera, %d in order", smoothCounts.given, smoothCounts.asked,
+                smoothCounts.unknown, smoothCounts.gone, smoothCounts.cut, smoothCounts.soon, cameras.in_order());
+        smoothCounts = {};
+    }
+}
+void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2) {
+    std::lock_guard lock(sharpMutex);
+    cameras.add(frame, p1, p2);
 }
 
 // False while DLSS is not loaded yet.

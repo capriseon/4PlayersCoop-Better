@@ -13,7 +13,6 @@
 namespace coop_keyboard {
 
 inline constexpr char mouse_aim_setting[] = "mouse_aim";
-inline constexpr char direct_walk_setting[] = "keyboard_direct_walk";
 
 // Every action has a default key and a "key_..." line in coop.ini. Two actions may share a
 // key when they never apply at the same time, like cover and previous target.

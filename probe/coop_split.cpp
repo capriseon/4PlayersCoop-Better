@@ -63,7 +63,12 @@ std::atomic<std::uint64_t> publishedAt{0};
 std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
 
 void engage(bool on);
-namespace sharp { void built_for_p2(const View& view); }
+namespace sharp {
+void built_for_p2(const View& view);
+extern std::atomic<bool> smooth;
+void onwards(int eye, std::array<coop_dlss::Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept);
+void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2);
+}
 namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
 void drop_engine_hooks();
 
@@ -204,6 +209,8 @@ struct Scene {
     PackedPosition p2{};
     View view{};                 // P2's camera, kept for the frame it was given to the game for.
     std::uint64_t viewFor = 0;
+    View other{};                // His camera at that moment in every update, also when the frame is P1's.
+    std::uint64_t otherFor = 0;
     std::uint64_t placedFor = 0; // The frame the game's data holds P2's place for. 0 when it holds P1's.
     bool turned = false;         // It holds P2's direction as well.
     int placed = 0, builtForP2 = 0, early = 0, whole = 0;
@@ -360,6 +367,7 @@ void on_publish_scene(const EngineCameraInput* input) {
     EngineCameraInput mine = *input;
     if (lens > 1.0f) mine.fovDegrees = widen(input->fovDegrees, lens);
     scene.p1 = mine;
+    scene.other = view, scene.otherFor = usable(view) ? frame : 0;
     // First find out where P1's place has to go back to.
     if (!(frame & 1) || !usable(view) || !(scene.copies.found() || scene.copies.searched())) {
         nextPublishScene(&mine);
@@ -434,7 +442,7 @@ void on_build_frame() {
     }
     if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
-    plan = now.p2 || now.widening > 1.0f || (alternate.load() && past::ownCamera.load()) ? &now : nullptr;
+    plan = now.p2 || now.widening > 1.0f || (alternate.load() && (past::ownCamera.load() || sharp::smooth.load())) ? &now : nullptr;
     const double start = clock_ms();
     nextBuildFrame();
     plan = before;
@@ -548,6 +556,35 @@ void check_last_camera(const PackedPosition& now, const PackedPosition& mine, co
     }
 }
 
+// Where both players look from in this frame, for the frames in between.
+void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted) {
+    const auto eye_from = [](const Point3 (&rows)[4], float fov) {
+        coop_dlss::Camera c{};
+        for (int r = 0; r < 4; ++r) c.rows[r][0] = rows[r].x, c.rows[r][1] = rows[r].y, c.rows[r][2] = rows[r].z;
+        c.nearPlane = 0.1f, c.farPlane = 1000.0f, c.fovDegrees = fov, c.aspect = 16.0f / 9.0f; // Only compared with one another.
+        return coop_dlss::Eye::from(c);
+    };
+    const auto from_engine_input = [&](const EngineCameraInput& in) {
+        const auto axis = [&](int r, float sign) { return Point3{in.pose.axes[r][0] * sign, in.pose.axes[r][1] * sign, in.pose.axes[r][2] * sign}; };
+        return eye_from({axis(0, 1), axis(2, 1), axis(1, -1), {in.pose.position.world(0), in.pose.position.world(1), in.pose.position.world(2)}}, in.fovDegrees);
+    };
+    EngineCameraInput p1 = plan->p2 ? input : adjusted;
+    if (plan->p2) p1.fovDegrees = widen(input.fovDegrees, plan->widening);
+    View p2 = plan->view;
+    {
+        std::lock_guard lock(scene.mutex);
+        // In P2's frames the game may hold P2's place for P1's.
+        if (scene.otherFor == plan->frame) {
+            if (plan->p2) p1 = scene.p1;
+            else p2 = scene.other;
+        }
+    }
+    if (!usable(p2)) return;
+    const auto one = from_engine_input(p1);
+    const auto two = eye_from({p2.right, p2.up, {-p2.forward.x, -p2.forward.y, -p2.forward.z}, p2.position}, p2.fov);
+    if (one && two) sharp::note_cameras(plan->frame, *one, *two);
+}
+
 void on_apply_view(void* owner, const EngineCameraInput* input) {
     Inside guard;
     if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
@@ -558,6 +595,7 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     EngineCameraInput adjusted = *input;
     if (plan->p2) set_pose(adjusted.pose, plan->view);
     adjusted.fovDegrees = plan->p2 ? plan->view.fov : widen(input->fovDegrees, plan->widening);
+    if (sharp::smooth.load() && alternate.load() && !showDecoy.load()) note_both(*input, adjusted);
     // The viewport also keeps the camera of the frame before, the other player's. The game measures how everything
     // moved from it, and coop_dlss.h takes that camera out again. When each player has his own last frame
     // (coop_split_past.inl), it has to be his own last camera: showing the viewport that one first makes it the last.
@@ -836,6 +874,14 @@ struct Vertex {
 constexpr char kShader[] = R"(
 Texture2D frames[2] : register(t0);
 Texture2D letters : register(t2);
+Texture2D<float4> kept[2] : register(t3);
+Texture2D earlier[2] : register(t5);
+cbuffer Onward : register(b0) {
+    float4 rows1[3], rows2[3]; // From a player's last picture to where he is now.
+    float4 lens1, lens2;
+    float4 used;
+    float2 since;              // How many frames ago it was. 0 leaves it alone.
+};
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
 struct P { float4 at : SV_Position; float2 uv : TEXCOORD0; float4 color : COLOR0; nointerpolation float mode : TEXCOORD1; };
@@ -848,6 +894,72 @@ P vs(V v) {
 float3 picture(bool second, float2 uv) {
     return second ? frames[1].SampleLevel(smooth, uv, 0).rgb : frames[0].SampleLevel(smooth, uv, 0).rgb;
 }
+// One of the frames in between. The game draws the two players in turn, so every other time a player's picture is one
+// frame old. It is moved on: by his camera, which is known, with the depth of everything in it, and by what moves by itself.
+float3 old(bool second, float2 uv) { return second ? earlier[1].SampleLevel(smooth, uv, 0).rgb : earlier[0].SampleLevel(smooth, uv, 0).rgb; }
+float2 way(bool second, float2 uv, out float far) {
+    const float2 size = second ? used.zw : used.xy;
+    const int3 at = int3(clamp(uv * size, 0, size - 1), 0);
+    const float4 k = second ? kept[1].Load(at) : kept[0].Load(at);
+    const float4 lens = second ? lens2 : lens1;
+    far = k.z;
+    const float4 p = float4((uv * 2 - 1) * float2(1, -1) * k.z / lens.xy, -k.z, 1);
+    const float3 q = second ? float3(dot(rows2[0], p), dot(rows2[1], p), dot(rows2[2], p)) : float3(dot(rows1[0], p), dot(rows1[1], p), dot(rows1[2], p));
+    if (q.z > -0.05) return 0;
+    return q.xy * lens.zw / -q.z * float2(0.5, -0.5) + 0.5 - uv + k.xy * (second ? since.y : since.x);
+}
+float most(float3 v) { return max(v.r, max(v.g, v.b)); }
+// What the game writes over its picture, like a prompt or a number, stays where it is. Seen by what did not change
+// since his last picture although it should have moved, here or right beside it.
+bool stays(bool second, float2 uv, float2 moved, float2 pixel) {
+    if (most(abs(picture(second, uv) - old(second, uv))) > 0.009) return false;
+    int alike = 0;
+    bool odd = false;
+    static const float2 beside[5] = {float2(0, 0), float2(2, 1), float2(-2, -1), float2(1, -2), float2(-1, 2)};
+    [loop] for (int i = 0; i < 5; ++i) {
+        const float2 at = uv + beside[i] * pixel;
+        const float3 now = picture(second, at);
+        if (most(abs(now - old(second, at))) > 0.009) continue;
+        ++alike; // By chance that is only so along thin lines.
+        odd = odd || most(abs(now - old(second, at - moved * 2))) > 0.07;
+    }
+    return odd && alike > 1;
+}
+float2 onward(bool second, float2 uv) {
+    float2 size;
+    frames[0].GetDimensions(size.x, size.y);
+    float far, best = 1e9, back = -1;
+    float2 from = uv, open = uv;
+    static const float2 around[17] = {float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1), float2(.7, .7), float2(-.7, .7), float2(.7, -.7), float2(-.7, -.7),
+                                      float2(4, 0), float2(-4, 0), float2(0, 4), float2(0, -4), float2(2.8, 2.8), float2(-2.8, 2.8), float2(2.8, -2.8), float2(-2.8, -2.8)};
+    // Whatever ends up here, the closest of it. It is looked for around here, because something close can move a long
+    // way past what is behind it.
+    [loop] for (int i = 0; i < 17; ++i) {
+        const float2 near = uv + around[i] * 4 / size;
+        float2 s = uv - way(second, near, far);
+        if (far > back) back = far, open = near;
+        s = uv - way(second, s, far);
+        const float2 miss = (s + way(second, s, far) - uv) * size;
+        if (dot(miss, miss) < 1.5 && far < best * 0.98) best = far, from = s;
+    }
+    if (best > 9e8) from = open; // Came into view just now: what is behind it goes on.
+    const float2 moved = uv - from, pixels = moved * size;
+    if (dot(pixels, pixels) < 0.0025) return uv;
+    const float2 each = moved / max(second ? since.y : since.x, 1);
+    if (dot(pixels, pixels) > 0.3 && (stays(second, uv, each, 1 / size) || stays(second, from, each, 1 / size))) return uv;
+    return from;
+}
+// Sharp although it lands between pixels.
+float3 between(bool second, float2 uv) {
+    float2 size;
+    frames[0].GetDimensions(size.x, size.y);
+    const float2 spot = uv * size, mid = floor(spot - 0.5) + 0.5, f = spot - mid;
+    const float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f), w12 = w1 + w2;
+    const float2 a = (mid - 1) / size, b = (mid + w2 / w12) / size, c = (mid + 2) / size;
+    const float3 sum = picture(second, float2(b.x, a.y)) * w12.x * w0.y + picture(second, float2(a.x, b.y)) * w0.x * w12.y + picture(second, b) * w12.x * w12.y +
+                       picture(second, float2(c.x, b.y)) * w3.x * w12.y + picture(second, float2(b.x, c.y)) * w12.x * w3.y;
+    return max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), 0);
+}
 float4 ps(P p) : SV_Target {
     if (p.mode < 0.5) return p.color;
     if (p.mode < 2.5) {
@@ -857,11 +969,14 @@ float4 ps(P p) : SV_Target {
         float2 size;
         frames[0].GetDimensions(size.x, size.y);
         const float2 step = 1 / size;
-        float3 mid = picture(second, p.uv);
+        float2 spot = p.uv;
+        const bool aged = (second ? since.y : since.x) > 0.5;
+        [branch] if (aged) spot = onward(second, p.uv);
+        float3 mid = aged ? between(second, spot) : picture(second, spot);
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
-            const float3 a = picture(second, p.uv - float2(0, step.y)), b = picture(second, p.uv - float2(step.x, 0)),
-                         c = picture(second, p.uv + float2(step.x, 0)), d = picture(second, p.uv + float2(0, step.y));
+            const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
+                         c = picture(second, spot + float2(step.x, 0)), d = picture(second, spot + float2(0, step.y));
             const float3 low = min(mid, min(min(a, b), min(c, d))), high = max(mid, max(max(a, b), max(c, d)));
             const float3 room = sqrt(saturate(min(low, 1 - high) / max(high, 1e-4)));
             const float3 weight = -room * 0.2 * p.color.r;
@@ -874,7 +989,7 @@ float4 ps(P p) : SV_Target {
             const float turn = frac(52.9829189 * frac(dot(p.at.xy, float2(0.06711056, 0.00583715)))) - 0.5;
             float3 sum = 0;
             [unroll] for (int i = 0; i < 6; ++i) {
-                const float2 at = clamp(p.uv - reach * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010;
+                const float2 at = clamp(spot - reach * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010;
                 sum += float3(picture(second, clamp(at + split, 0.001, 0.999)).r, picture(second, at).g, picture(second, clamp(at - split, 0.001, 0.999)).b);
             }
             mid = lerp(mid, sum / 6, saturate(far * 6));
@@ -916,6 +1031,11 @@ float4 ps(P p) : SV_Target {
 }
 )";
 
+constexpr UINT kPictures = 7; // Both players', the letters, what their frames left behind, and both one turn earlier.
+struct OnwardConstants {
+    float rows[2][12], lens[2][4], used[4], since[2];
+};
+
 struct Code {
     std::vector<std::uint8_t> vertex, pixel, root;
 } code;
@@ -949,18 +1069,22 @@ bool compile(std::string& why) {
         }
         (pixel ? code.pixel : code.vertex) = keep(out.get());
     }
-    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0};
-    D3D12_ROOT_PARAMETER table{};
+    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kPictures, 0, 0, 0};
+    D3D12_ROOT_PARAMETER tables[2]{};
+    auto& table = tables[0];
     table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     table.DescriptorTable = {1, &range};
     table.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    tables[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    tables[1].Constants = {0, 0, sizeof(OnwardConstants) / 4};
+    tables[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    const D3D12_ROOT_SIGNATURE_DESC desc{1, &table, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    const D3D12_ROOT_SIGNATURE_DESC desc{2, tables, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     Com<ID3DBlob> out, errors;
     if (FAILED(serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, reinterpret_cast<ID3DBlob**>(out.out()),
                          reinterpret_cast<ID3DBlob**>(errors.out()))) || !out) {
@@ -994,7 +1118,7 @@ struct Graphics {
     Com<ID3D12PipelineState> screenPass, thumbPass;
     Com<ID3D12DescriptorHeap> srvs, rtvs;
     UINT srvStep = 0, rtvStep = 0;
-    std::array<Com<ID3D12Resource>, 2> frames;
+    std::array<Com<ID3D12Resource>, 2> frames, earlier;
     Com<ID3D12Resource> letters, lettersUpload, thumb;
     struct Buffer {
         Com<ID3D12Resource> resource;
@@ -1099,7 +1223,7 @@ std::unique_ptr<Graphics> make_graphics(ID3D12Device* device, ID3D12CommandQueue
         return {};
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = 3 * 4; // A fresh set for each size, so none in use is rewritten.
+    heap.NumDescriptors = kPictures * static_cast<UINT>(kSlots); // A set for each frame under way, so none in use is rewritten.
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, __uuidof(ID3D12DescriptorHeap), g->srvs.out()))) return {};
     heap = {};
@@ -1123,23 +1247,19 @@ std::unique_ptr<Graphics> make_graphics(ID3D12Device* device, ID3D12CommandQueue
     return g;
 }
 
-UINT srvSet = 0;
-
 bool fit_window(Graphics& g, UINT width, UINT height, DXGI_FORMAT format) {
     if (g.width == width && g.height == height && g.format == format) return true;
-    for (auto& frame : g.frames)
-        if (frame) g.retired.emplace_back(g.fenceLast + 1, std::move(frame));
+    for (auto* some : {&g.frames, &g.earlier})
+        for (auto& frame : *some)
+            if (frame) g.retired.emplace_back(g.fenceLast + 1, std::move(frame));
     g.width = g.height = 0;
     if (format != g.format) {
         g.wait(g.fenceLast, 1000);
         if (!make_pass(g, format, true, g.screenPass)) return false;
     }
-    srvSet = (srvSet + 1) % 4;
-    for (UINT i = 0; i < 2; ++i) {
-        if (!make_texture(g.device.get(), width, height, format, false, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, g.frames[i])) return false;
-        g.device->CreateShaderResourceView(g.frames[i].get(), nullptr, cpu(g.srvs.get(), srvSet * 3 + i, g.srvStep));
-    }
-    g.device->CreateShaderResourceView(g.letters.get(), nullptr, cpu(g.srvs.get(), srvSet * 3 + 2, g.srvStep));
+    for (auto* some : {&g.frames, &g.earlier})
+        for (auto& frame : *some)
+            if (!make_texture(g.device.get(), width, height, format, false, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, frame)) return false;
     g.width = width;
     g.height = height;
     g.format = format;
@@ -1263,6 +1383,7 @@ void read_thumbs(Graphics& g) {
 }
 
 void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* back, int eye) {
+    std::swap(g.frames[eye], g.earlier[eye]);
     auto* into = g.frames[eye].get();
     const D3D12_RESOURCE_BARRIER before[]{change(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
                                           change(into, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)};
@@ -1552,7 +1673,33 @@ void present(const shvi_present_info* info, void*) {
     ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
     list->SetDescriptorHeaps(1, heaps);
     auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
-    table.ptr += static_cast<UINT64>(srvSet) * 3 * g.srvStep;
+    {
+        const auto set = static_cast<UINT>(session.present % kSlots) * kPictures; // Its frame is over: see the wait above.
+        table.ptr += static_cast<UINT64>(set) * g.srvStep;
+        const auto show = [&](UINT i, ID3D12Resource* picture, DXGI_FORMAT as) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC none{};
+            none.Format = as;
+            none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            none.Texture2D.MipLevels = 1;
+            device->CreateShaderResourceView(picture, &none, cpu(g.srvs.get(), set + i, g.srvStep));
+        };
+        std::array<coop_dlss::Onward, 2> way;
+        std::array<ID3D12Resource*, 2> kept{};
+        if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
+        OnwardConstants constants{};
+        for (UINT i = 0; i < 2; ++i) {
+            show(i, g.frames[i].get(), format);
+            show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
+            show(5 + i, g.earlier[i].get(), format);
+            std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
+            std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
+            constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
+            constants.since[i] = way[i].frames;
+        }
+        show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
+        list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
+    }
     list->SetGraphicsRootDescriptorTable(0, table);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
@@ -1720,6 +1867,16 @@ bool NoteCode(Log logger) {
     if (!std::exchange(started, true)) notes.start(image);
     if (notes) notes.go_on(logger);
     return static_cast<bool>(notes);
+}
+
+void SmoothHalves(bool on, bool quick) {
+    sharp::quick = quick;
+    if (sharp::smooth.exchange(on) == on || !on) return;
+    log("split screen: first use of frames in between");
+    std::lock_guard lock(sharp::sharpMutex);
+    sharp::cameras.clear();
+    sharp::drawn.clear();
+    for (auto& mine : sharp::left) mine.frame = 0;
 }
 
 void OwnPast(bool on) { past::wanted = on; }

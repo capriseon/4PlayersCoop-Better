@@ -1,6 +1,8 @@
 #pragma once
 
 #include "coop_contract.h"
+#include "coop_track.h"
+#include "coop_season.h"
 #include "coop_crew.h"
 
 #include <algorithm>
@@ -40,6 +42,8 @@ struct Book {
     } last;
     std::array<int, 2> carried{}, races{};
     coop_contract::Ledger ledger;
+    coop_track::Library tracks;
+    coop_season::Season season;
 
     static int rank(char grade) { return grade == 'S' ? 5 : grade == 'A' ? 4 : grade == 'B' ? 3 : grade == 'C' ? 2 : grade == 'D' ? 1 : 0; }
 
@@ -67,6 +71,8 @@ struct Book {
         if (carried[0] || carried[1]) line("carried = %d %d", carried[0], carried[1]);
         if (races[0] || races[1]) line("races = %d %d", races[0], races[1]);
         ledger.write(out);
+        tracks.write(out);
+        season.write(out);
         return out;
     }
 
@@ -81,7 +87,7 @@ struct Book {
             const auto equals = line.find(" = ");
             if (line.empty() || line[0] == '#' || equals == std::string::npos) continue;
             const std::string key = line.substr(0, equals), value = line.substr(equals + 3);
-            if (b.ledger.read(key, value)) continue;
+            if (b.ledger.read(key, value) || b.tracks.read(key, value) || b.season.read(key, value)) continue;
             std::istringstream from(value);
             if (key == "home") {
                 Spot s;
@@ -206,12 +212,14 @@ inline std::string distance(float metres) {
 // What the menu shows. The menu is built anew when this changes.
 struct Shown {
     bool on = false, settled = false, home = false;
-    bool operator==(const Shown& o) const { return on == o.on && settled == o.settled && home == o.home; }
+    std::string season; // Empty: there is none.
+    bool operator==(const Shown& o) const { return on == o.on && settled == o.settled && home == o.home && season == o.season; }
 };
 
 // The page in the menu. `button(page, label, order)` adds a row.
 template <typename Page, typename Button>
 void fill_page(Page& page, const Shown& v, const Button& button) {
+    if (!v.season.empty()) page.Section(v.season);
     if (!v.on) {
         page.Section("Switched off on the Crew page");
         return;

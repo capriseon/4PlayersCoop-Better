@@ -24,6 +24,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: a field of view for both players, 90 degrees across.
 - Keyboard players stop running before they get into a car. After a crash the log says what the mod did last.
 - Magazines for teammates' guns, with the game's own sizes. R reloads, and an empty gun reloads by itself.
+- Split screen: the frame each player misses while the other one is drawn is filled in, so both halves change with every frame. An optional quicker camera on top (test).
 - F twice as the driver gets out fast and leaves the engine running. Sprinting into a door busts it open (test).
 - People P2 points a gun at put their hands up and run once he looks away, and armed people fight back (test).
 - Split screen: characters keep their detail when the two players are far apart (test).
@@ -33,6 +34,12 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
 - Safe house (test): make a place your own. At home together you rest, ammo fills up, the car is fixed, the police give up after a while, and P2 gets his guns and his looks back. A board shows how your jobs went. It is remembered between sessions.
+- Season: jobs carried, races, tracks and cars brought home add up to one long head to head, first to 15.
+- Race tracks: mark a way once, race it against each other or the clock, and keep the best time of each of you.
+- Cars as a distraction (test): J at a parked car sets off its alarm, or starts its engine when P2 stands beside it, and somebody comes to look.
+- Breach doors together (test): stand at a door and press Y. On GO your doors fly open and time slows for a moment. You are told when one does not give.
+- Bodies count for the job score (test): found by a guard costs points, dragged out of sight earns some.
+- Swap seats while driving (test): next to P1, P2 asks for the wheel with E and gets it when P1 lets go of the gas. E gives it back.
 - Contracts (test): a place you know and a way to do it, for a small bonus on top of the haul: both take some out, unnoticed, nobody else hurt, P2 carries the goods home, bring a car from there home. Every one you finish makes the next one harder. The board at home shows what came in and who carried it.
 - People notice P2 (test): they stumble or complain when he runs into them, walk off from the gun in his hands or somebody he brought down, and turn around when he follows them. Drivers brake for him, and police who see him bring somebody down go after him.
 - Split screen messages also show while there is one picture.
@@ -99,7 +106,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.
-- Keyboard movement stops at an obstacle instead of walking around it. An optional direct walk without pathfinding is under **Weapons & pickups**, and switches itself off if the game teleports the character.
+- Keyboard movement goes straight where it is steered, without pathfinding, also far from P1 and while P1 sits in a car.
 - Changing weapon checks what the character really holds, asks again if needed, and says so when a weapon is not available.
 - Changing weapon no longer interrupts getting into a vehicle.
 - Typing in another window no longer moves a keyboard player, and Alt+Tab no longer switches weapons.

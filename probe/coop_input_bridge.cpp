@@ -132,6 +132,7 @@ void ConfineCursor(bool confine) {
 
 namespace {
 bool lookHeld = false;
+std::atomic<ULONGLONG> lookMs{0}; // When the mouse last turned a camera.
 }
 
 MouseLook TakeMouseLook() {
@@ -151,10 +152,14 @@ MouseLook TakeMouseLook() {
     }
     if (!lookHeld || point.x != middle.x || point.y != middle.y) SetCursorPos(middle.x, middle.y);
     lookHeld = true;
+    lookMs.store(GetTickCount64(), std::memory_order_relaxed);
     return out;
 }
 
-void ReleaseMouseLook() { lookHeld = false; }
+void ReleaseMouseLook() {
+    lookHeld = false;
+    lookMs.store(0, std::memory_order_relaxed);
+}
 
 namespace {
 
@@ -170,6 +175,12 @@ LRESULT CALLBACK OnMessage(int code, WPARAM removed, LPARAM data) {
         wheelCaptured.load(std::memory_order_relaxed)) {
         wheelDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(message->wParam), std::memory_order_relaxed);
         message->message = WM_NULL;
+    }
+    // The pointer would sit in the middle of the picture, right where the two halves meet. The window has just set its
+    // own look for it. The next movement after the look is let go brings it back.
+    if (code == HC_ACTION && message->message == WM_MOUSEMOVE) {
+        const auto last = lookMs.load(std::memory_order_relaxed);
+        if (last && GetTickCount64() - last < 500) SetCursor(nullptr);
     }
     return CallNextHookEx(nullptr, code, removed, data);
 }
