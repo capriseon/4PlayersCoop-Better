@@ -11,7 +11,7 @@ patches/minhook-coop.patch
 probe/CMakeLists.txt probe/coop_camera_core.cmake probe/coop_camera_bridge.inl
 probe/coop_camera_view.h probe/coop_spawn_bridge.inl probe/coop_phone.h
 probe/coop_phone_bridge.inl probe/coop_shortcuts.h probe/coop_menu.h probe/coop_health.h
-probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/story_probe.cpp
+probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/coop_keyboard.h probe/story_probe.cpp
 probe/build/bridge_regression.cpp probe/build/coop_regression.cpp""".split()
 
 REVIEWED_DEPS_FINGERPRINT = '5761c411dde58512a1784ed39c0c8c85bac9a5c293d849b5b19f6103c5fa17a0'

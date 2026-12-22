@@ -65,15 +65,26 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Action | Input |
 | --- | --- |
 | Move | W A S D |
-| Walk / sprint | Hold Left Alt / Left Shift while moving |
-| Jump | Space |
-| Aim / fire | Right / left mouse button, or C / G respectively |
+| Sprint | Hold Shift while moving |
+| Walk slowly | Hold Left Alt while moving |
+| Jump, climb or vault | Space. The character turns to the held direction first and climbs if something is in the way |
+| Take or leave cover | Q outside aim, next to a wall, vehicle or object |
+| Aim / fire at the cursor | Right / left mouse button |
+| Aim / fire with the automatic lock | C / G |
 | Previous / next target | Hold right mouse button or C, then tap Q / E |
-| Cycle weapon | Tab |
+| Select a weapon | 1 unarmed, 2 pistol, 3 SMG, 4 shotgun, 5 rifle, 6 sniper, 7 heavy, 8 melee, 9 throwable |
+| Cycle every weapon | Tab |
+| Reload | R |
 | Interact with a nearby pickup | E outside aim, with pickups enabled |
 | Break free during a close attack | Space or E |
 | Enter, carjack NPC, or exit vehicle | F |
 | Pause game (host fallback) | Esc or P |
+
+**Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Set `mouse_aim = off` in `runtime/shvi/coop.ini` to use the automatic lock on the mouse buttons too.
+
+**Weapon keys.** Press the same number again to step through weapons of that kind. Number keys work on foot and as a passenger.
+
+**Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall.
 
 ## P2–P4 Controller
 

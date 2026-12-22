@@ -98,8 +98,78 @@ void native_init(std::uint64_t next) {
 void native_push(std::uint64_t argument) {
     args.push_back(argument);
 }
+void expect(bool condition, const char* failure);
+
+// A camera behind and above the origin looking north, one wall, and a record of the tasks issued.
+struct KeyboardMock {
+    std::vector<std::pair<Ref, Vec3>> peds;
+    std::vector<std::string> tasks;
+    bool probesHit = true, traversing = false;
+    float wallY = 1.0f; // A wall facing south, crossed by rays that go north.
+    float heading = -1.0f;
+    Vec3 coverAt{};
+    int probes = 0;
+    bool hit = false;
+    Vec3 hitPoint{};
+
+    static void project(Vec3 p, float& x, float& y) {
+        constexpr float kPitch = 0.6f, kDistance = 14.0f, kFocal = 1.0f, kAspect = 16.0f / 9.0f;
+        const float cy = -kDistance * std::cos(kPitch), cz = kDistance * std::sin(kPitch);
+        const float ry = p.y - cy, rz = p.z - cz;
+        const float depth = ry * std::cos(kPitch) - rz * std::sin(kPitch);
+        const float up = ry * std::sin(kPitch) + rz * std::cos(kPitch);
+        x = 0.5f + p.x / depth * kFocal / kAspect;
+        y = 0.5f - up / depth * kFocal;
+    }
+
+    bool call();
+};
+KeyboardMock* keyboardMock = nullptr;
+
+bool KeyboardMock::call() {
+    const auto is = [](const char* name) { return hash == shvi_engine_hash(name); };
+    const auto vec = [](std::size_t at) {
+        return Vec3{shvi_u2f(static_cast<std::uint32_t>(args.at(at))),
+                    shvi_u2f(static_cast<std::uint32_t>(args.at(at) >> 32)),
+                    shvi_u2f(static_cast<std::uint32_t>(args.at(at + 1))), 0.0f};
+    };
+    if (is("TASK_JUMP")) tasks.push_back("jump");
+    else if (is("TASK_CLIMB")) tasks.push_back("climb");
+    else if (is("CLEAR_PED_TASKS")) tasks.push_back("clear");
+    else if (is("TASK_PUT_PED_DIRECTLY_INTO_COVER")) {
+        tasks.push_back("cover");
+        coverAt = vec(2);
+        expect(static_cast<std::int32_t>(args.at(4)) == -1 && args.at(5) == 1, "Cover must last and allow peeking.");
+    } else if (is("SET_ENTITY_HEADING")) heading = shvi_u2f(static_cast<std::uint32_t>(args.at(2)));
+    else if (is("IS_PED_JUMPING") || is("IS_PED_CLIMBING") || is("IS_PED_VAULTING") || is("IS_PED_FALLING")) {
+        result[0] = traversing;
+    } else if (is("START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE")) {
+        ++probes;
+        const Vec3 from = vec(0), to = vec(2);
+        hit = probesHit && from.y < wallY && to.y >= wallY;
+        const float t = hit ? (wallY - from.y) / (to.y - from.y) : 1.0f;
+        hitPoint = {from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z, 0.0f};
+        result[0] = 7;
+    } else if (is("GET_SHAPE_TEST_RESULT")) {
+        *reinterpret_cast<std::int32_t*>(args.at(1)) = hit;
+        *reinterpret_cast<Vec3*>(args.at(2)) = hitPoint;
+        *reinterpret_cast<Vec3*>(args.at(3)) = {0.0f, -1.0f, 0.0f, 0.0f};
+        result[0] = 2;
+    } else if (is("GET_SCREEN_COORD_FROM_WORLD_COORD")) {
+        project(vec(0), *reinterpret_cast<float*>(args.at(2)), *reinterpret_cast<float*>(args.at(3)));
+        result[0] = 1;
+    } else if (is("GET_ENTITY_COORDS")) {
+        const Ref ped{args.at(0), args.at(1)};
+        const auto it = std::find_if(peds.begin(), peds.end(), [&](const auto& p) { return same(p.first, ped); });
+        if (it == peds.end()) return false;
+        std::memcpy(result, &it->second, sizeof(Vec3));
+    } else return false;
+    return true;
+}
+
 std::uint64_t* native_call() {
     result[0] = result[1] = 0;
+    if (keyboardMock && keyboardMock->call()) return result;
     if (captureTasks && (hash == shvi_engine_hash("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD") ||
         hash == shvi_engine_hash("TASK_VEHICLE_AIM_AT_PED") || hash == shvi_engine_hash("TASK_VEHICLE_AIM_AT_COORD") ||
         hash == shvi_engine_hash("CLEAR_PED_TASKS") || hash == shvi_engine_hash("SET_PED_INTO_VEHICLE"))) {
@@ -1337,6 +1407,214 @@ void test_vehicle_combat() {
     equipped = activeMockCollection = 0;
 }
 
+void test_keyboard_input() {
+    using Slot = coop_keyboard::WeaponSlot;
+    CloneKeyboardEdges keys;
+    const auto press = [&](std::initializer_list<int> down) {
+        return keys.sample([&](int vk) { return std::find(down.begin(), down.end(), vk) != down.end(); });
+    };
+    auto in = press({'Q'});
+    expect(in.coverPressed && !in.manualSwitchDir && !press({'Q'}).coverPressed, "Q takes cover once per press.");
+    press({});
+    in = press({kVkRButton, 'Q'});
+    expect(!in.coverPressed && in.manualSwitchDir == -1 && in.aim && in.mouseAim, "Q still switches targets while aiming.");
+    press({});
+    in = press({kVkC});
+    expect(in.aim && !in.mouseAim, "C keeps the automatic lock.");
+    in = press({kVkLButton});
+    expect(!in.aim && in.mouseAim, "Shooting from the hip goes to the cursor.");
+    press({});
+    in = press({'4'});
+    expect(in.weaponSlot == Slot::Shotgun && press({'4'}).weaponSlot == Slot::None, "A number key selects once per press.");
+    expect(press({'4', '2'}).weaponSlot == Slot::Pistol, "A second number works while the first is still down.");
+    press({});
+    expect(press({'R'}).reloadPressed && !press({'R'}).reloadPressed, "R reloads once per press.");
+    press({});
+    in = press({kVkCtrl, '3', 'Q', 'R'});
+    expect(in.weaponSlot == Slot::None && !in.coverPressed && !in.reloadPressed, "Ctrl shortcuts do not reach the character.");
+    in = press({'3', 'Q', 'R'});
+    expect(in.weaponSlot == Slot::None && !in.coverPressed && !in.reloadPressed, "Releasing Ctrl first does not replay them.");
+}
+
+void test_keyboard_traversal() {
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    const TraversalNatives natives{true, true, true, true, true, true, true, true};
+    using Tasks = std::vector<std::string>;
+    CloneSlot c{};
+    c.actor = {97, 1};
+    CloneInput idle{};
+    const auto tick = [&](const CloneInput& in, Vec3 pos, float dx, float dy, bool steering, std::uint64_t now) {
+        return update_traversal_and_cover(c, in, pos, dx, dy, steering, natives, true, now);
+    };
+
+    // Open ground, holding D: face right first, then jump, then hands off until landing.
+    start_traversal(c, {0, -20, 0}, 1, 0, true, false, natives, true, 1000);
+    expect(mock.tasks == Tasks{"jump"} && std::fabs(mock.heading - wrap_rad(-kPi / 2)) < 0.001f,
+           "A jump must launch in the direction of the held keys.");
+    mock.traversing = true;
+    expect(tick(idle, {1, -20, 1}, 1, 0, true, 1400) && tick(idle, {3, -20, 1}, 1, 0, true, 2100),
+           "Walking must not replace a jump in the air.");
+    mock.traversing = false;
+    expect(!tick(idle, {4, -20, 0}, 1, 0, true, 2200) && !tick(idle, {4, -20, 0}, 1, 0, true, 2210),
+           "Movement returns on landing.");
+
+    // A wall ahead: climb, and keep hold of it for longer than a jump.
+    mock.tasks.clear();
+    start_traversal(c, {0, 0, 0}, 0, 1, true, false, natives, true, 5000);
+    mock.traversing = true;
+    expect(mock.tasks == Tasks{"climb"} && tick(idle, {}, 0, 1, true, 5400) && tick(idle, {}, 0, 1, true, 9500),
+           "Space in front of an obstacle climbs without being interrupted.");
+    mock.traversing = false;
+    expect(!tick(idle, {}, 0, 1, true, 9600), "Movement returns after the climb.");
+
+    // The engine finds nothing to climb: jump instead.
+    mock.tasks.clear();
+    start_traversal(c, {0, 0, 0}, 0, 1, true, false, natives, true, 12000);
+    expect(tick(idle, {}, 0, 1, true, 12100) && mock.tasks == Tasks{"climb"} &&
+           tick(idle, {}, 0, 1, true, 12310) && mock.tasks == (Tasks{"climb", "jump"}),
+           "An unclimbable wall falls back to a jump.");
+    expect(!tick(idle, {}, 0, 1, true, 12700), "The fallback jump ends.");
+
+    // Even if the line test never reports anything, being stuck is enough to climb.
+    mock.probesHit = false;
+    mock.tasks.clear();
+    for (std::uint64_t now = 15000; now <= 15600; now += 16) c.push.update({0, 0.9f}, {0, 1}, now);
+    start_traversal(c, {0, 0.9f, 0}, 0, 1, true, false, natives, true, 15600);
+    expect(mock.tasks == Tasks{"climb"}, "Pushing against something climbs it.");
+    c.traversal = {};
+    for (std::uint64_t now = 16000; now <= 16600; now += 16) {
+        c.push.update({0, static_cast<float>(now - 16000) * 0.004f}, {0, 1}, now);
+    }
+    expect(!c.push.blocked(16600), "Running freely is not pushing.");
+    c.push.update({0, 2.4f}, {0, 1}, 30000);
+    expect(!c.push.blocked(30000), "A long pause is not pushing.");
+
+    // Cover.
+    mock.probesHit = true;
+    mock.tasks.clear();
+    CloneInput q{};
+    q.coverPressed = true;
+    expect(tick(q, {0, 0, 1}, 0, 1, false, 40000) && c.cover.active && mock.tasks == Tasks{"cover"} &&
+           std::fabs(mock.coverAt.y - 0.65f) < 0.001f && c.cover.into.y > 0.99f, "Q goes to the wall in front.");
+    expect(tick(idle, {0, 0.6f, 1}, 0, 1, false, 40100) && tick(idle, {0, 0.6f, 1}, 0, 1, true, 41000) && c.cover.active,
+           "Holding W into the wall stays in cover.");
+    CloneInput aim{};
+    aim.aim = true;
+    expect(!tick(aim, {0, 0.6f, 1}, 0, 1, false, 41100) && c.cover.active, "Aiming steps out of cover.");
+    expect(tick(idle, {0.5f, 0.6f, 1}, 0, 1, false, 42000) && c.cover.active && mock.tasks == (Tasks{"cover", "cover"}),
+           "Releasing aim goes back behind the same wall.");
+    expect(tick(idle, {0, 0.6f, 1}, 0, -1, true, 43000) && c.cover.active, "A brief tap does not leave cover.");
+    expect(tick(idle, {0, 0.6f, 1}, 0, -1, true, 43200) && !c.cover.active && mock.tasks.back() == "clear",
+           "Walking away leaves cover.");
+    expect(tick(q, {0, 0, 1}, 0, -1, false, 44000) && c.cover.active && c.cover.into.y > 0.99f,
+           "Q finds the wall behind the character.");
+    expect(tick(q, {0, 0.6f, 1}, 0, -1, false, 45000) && !c.cover.active, "Q again leaves cover.");
+    tick(q, {0, 0, 1}, 0, 1, false, 46000);
+    CloneInput jump{};
+    jump.jumpPressed = true;
+    expect(c.cover.active && !tick(jump, {0, 0.6f, 1}, 0, 1, false, 47000) && !c.cover.active, "Space leaves cover and jumps.");
+    tick(q, {0, 0, 1}, 0, 1, false, 48000);
+    expect(c.cover.active && !tick(idle, {60, 0, 1}, 0, 1, false, 49000) && !c.cover.active, "Being moved away drops cover.");
+    expect(!tick(q, {0, -30, 1}, 0, 1, false, 50000) && !c.cover.active && c.notice == "No cover here",
+           "Open ground says so instead of freezing the character.");
+    keyboardMock = nullptr;
+}
+
+void test_keyboard_movement() {
+    CloneSlot c{};
+    c.wasMoving = true;
+    c.lastTaskHdgRad = 0.0f;
+    c.lastWalkPace = 2.0f;
+    c.lastWalkTaskMs = 1000;
+    expect(!refresh_straight_walk(c, 0.0f, 2.0f, 1900) && refresh_straight_walk(c, 0.0f, 2.0f, 2000) &&
+           refresh_straight_walk(c, 0.0f, 3.0f, 1035) && refresh_straight_walk(c, kPi / 4, 2.0f, 1001),
+           "Keyboard walking follows the keys and Shift at once, and otherwise leaves the task alone.");
+    expect(kStraightWalkReach > 8.0f * 1.0f + 5.0f, "A sprint must never get close enough to its goal to slow down.");
+
+    coop_keyboard::SprintBoost boost;
+    expect(!boost.update(true, true, 1000) && !boost.update(true, true, 5000) && !boost.update(false, false, 5010),
+           "A real sprint is left alone.");
+    expect(!boost.update(true, false, 6000) && !boost.update(true, false, 6800) &&
+           boost.update(true, false, 6900) == 1.3f && boost.update(true, true, 7000) == 1.3f &&
+           boost.update(false, false, 7100) == 1.0f && !boost.update(false, false, 7200),
+           "A jog that never becomes a sprint is sped up, then restored once.");
+}
+
+void test_mouse_aim() {
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    const Ref player{98, 1}, foeNear{98, 3}, foeFar{98, 4}, foeSide{98, 5};
+    CloneSlot c{};
+    c.actor = {98, 2};
+    const std::vector<CloneSlot> clones{c};
+    const Vec3 self{2, 1, 0};
+    mock.peds = {{player, {-3, 0, 0}}, {c.actor, self}, {foeNear, {2, 6, 0}}, {foeFar, {2, 14, 0}}, {foeSide, {8, 1, 0}}};
+    skinCandidates = {player, c.actor, foeNear, foeFar, foeSide};
+    const auto cursor_on = [](Vec3 at) {
+        coop_input::Cursor cursor{0, 0, 16.0f / 9.0f};
+        KeyboardMock::project(at, cursor.x, cursor.y);
+        return std::optional{cursor};
+    };
+    // The direction must be right all around the character and at any distance.
+    for (int i = 0; i < 16; ++i) {
+        for (const float distance : {1.5f, 4.0f, 7.0f}) {
+            const float angle = static_cast<float>(i) * kPi / 8.0f;
+            const auto aim = resolve_mouse_aim(cursor_on({self.x + std::cos(angle) * distance, self.y + std::sin(angle) * distance, 0}),
+                                               self, 0, 1, 1, 0);
+            const float dot = aim ? aim->dx * std::cos(angle) + aim->dy * std::sin(angle) : -1.0f;
+            expect(dot > std::cos(3.0f * kPi / 180.0f), "The character must aim at the spot under the cursor.");
+        }
+    }
+    expect(!resolve_mouse_aim(cursor_on(self), self, 0, 1, 1, 0) && !resolve_mouse_aim(std::nullopt, self, 0, 1, 1, 0),
+           "A cursor on the character, or no cursor, has no direction.");
+
+    std::uint64_t now = 1000;
+    const auto lock = [&](Vec3 at, int switchDir = 0) {
+        now += 100;
+        const auto aim = resolve_mouse_aim(cursor_on(at), self, 0, 1, 1, 0);
+        return update_mouse_lock(c, *aim, switchDir, self, 1, 0, 42.0f, player, clones, false, false, false, now);
+    };
+    expect(same(lock({2, 6, 0.25f}), foeNear) && same(lock({2, 14, 0.25f}), foeFar), "Point at someone to lock them, near or far.");
+    expect(same(lock({6, 1, 0}), foeSide), "Pointing along a line at someone locks them too.");
+    expect(!valid(lock({-6, 7, 0})), "Pointing at nobody is free aim, not a lock on the closest person.");
+    expect(!valid(lock({-3, 0, 0})), "Teammates are never locked with Friendly Fire off.");
+    lock({2, 6, 0.25f});
+    const Ref switched = lock({2, 6, 0.25f}, 1);
+    expect(valid(switched) && !same(switched, foeNear) && same(lock({2, 6, 0.25f}), switched),
+           "Q/E overrides the cursor until the mouse moves.");
+    expect(same(lock({2, 14, 0.25f}), foeFar), "Moving the mouse takes over again.");
+    skinCandidates.clear();
+    keyboardMock = nullptr;
+}
+
+void test_weapon_slots() {
+    using Slot = coop_keyboard::WeaponSlot;
+    const std::uint32_t pistol = 0x5875B5DCu, magnum = 0x63900E61u, rifle = 0x298D4E30u;
+    CloneSlot c{};
+    c.actor = {94, 0};
+    c.armed = true;
+    for (const auto weapon : {rifle, pistol, magnum}) remember_arsenal_weapon(c, weapon, loadout_for_weapon_group(weapon, false));
+    std::uint64_t now = 1000;
+    const auto select = [&](Slot slot) {
+        now += 100;
+        select_clone_weapon_slot(c, slot, true, false, true, false, false, false, false, now);
+        return equipped;
+    };
+    expect(select(Slot::Rifle) == rifle && select(Slot::Pistol) == pistol && c.notice == "Klose K17 (Pistol)",
+           "Number keys go straight to a kind of weapon and name it.");
+    expect(select(Slot::Pistol) == magnum && select(Slot::Pistol) == pistol && select(Slot::Pistol) == magnum,
+           "Pressing it again steps through that kind only.");
+    expect(select(Slot::Rifle) == rifle && select(Slot::Pistol) == magnum, "Each key remembers its last weapon.");
+    expect(select(Slot::Sniper) == magnum && c.notice == "No sniper", "A missing kind keeps the current weapon and says so.");
+    expect(select(Slot::Unarmed) == joaat("WEAPON_UNARMED") && c.weaponIdx == -1 && select(Slot::Rifle) == rifle,
+           "1 puts the weapon away without losing it.");
+    for (const auto& known : kKnownCloneWeapons) {
+        expect(weapon_slot(known.hash, false) != Slot::None, "Every listed weapon needs a number key.");
+    }
+    equipped = activeMockCollection = 0;
+}
+
 void test_vehicle_ammo() {
     const AmmoNatives natives{true, true, true, true, true};
     CloneSlot driver{};
@@ -2558,6 +2836,11 @@ int main(int argc, char** argv) {
            !moving.handbrake && !moving.weaponCyclePressed, "Menu navigation preserves walking and steering.");
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
     test_protagonist_input();
+    test_keyboard_input();
+    test_keyboard_traversal();
+    test_keyboard_movement();
+    test_mouse_aim();
+    test_weapon_slots();
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&
         pad.bLeftTrigger == 255 && pad.sThumbLX == -32767 && pad.sThumbRY == 32767,

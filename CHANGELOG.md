@@ -2,6 +2,23 @@
 
 All notable changes to 4PlayersCoop are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Keyboard and mouse controls for P2–P4. Controllers are unchanged.
+
+### Added
+
+- Q takes cover. Aiming steps out to shoot and releasing it goes back.
+- Space climbs or vaults when something is in the way.
+- Number keys 1–9 select a kind of weapon and R reloads. The new weapon's name appears under the character.
+- The mouse buttons aim at a crosshair that follows the cursor. C and G keep the automatic lock. Set `mouse_aim = off` in `coop.ini` to restore the old mouse behavior.
+
+### Fixed
+
+- Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
+- Movement goes exactly where the keys point instead of following a path around obstacles. Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
+- Typing in another window no longer moves a keyboard player, and Alt+Tab no longer switches weapons.
+
 ## [2.1.0]
 
 Stable release for VODKA v0.7.3. Includes the gameplay changes tested in v2.0.3-beta and v2.0.4.

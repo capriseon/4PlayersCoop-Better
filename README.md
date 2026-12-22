@@ -134,6 +134,8 @@ The menu saves these preferences to `runtime/shvi/coop.ini`. Close the game befo
 | Move | W A S D | Left stick |
 | Aim / fire | Right / left mouse button | LT / RT or L2 / R2 |
 | Cycle weapon on foot or as a passenger (P2–P4) | Tab | LB / L1 |
+| Select a kind of weapon (P2–P4) | 1–9 | — |
+| Take cover on foot (P2–P4) | Q | — |
 | Aim while driving (P2–P4) | Hold right mouse button | Hold LB / L1 |
 | Fire while aiming as driver (P2–P4) | Left mouse button or G | RB or B / R1 or Circle |
 | Cycle firearms while driving (P2–P4) | Tab | X / Square |

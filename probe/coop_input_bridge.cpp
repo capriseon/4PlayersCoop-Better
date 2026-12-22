@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <fstream>
+#include <utility>
 
 namespace coop_input {
 namespace {
@@ -99,6 +100,34 @@ bool GameHasFocus() {
     DWORD process = 0;
     GetWindowThreadProcessId(GetForegroundWindow(), &process);
     return process == GetCurrentProcessId();
+}
+
+std::optional<Cursor> ReadCursor() {
+    if (!GameHasFocus()) return {};
+    const HWND window = GetForegroundWindow();
+    RECT client{};
+    POINT point{};
+    if (!GetClientRect(window, &client) || client.right <= 0 || client.bottom <= 0 ||
+        !GetCursorPos(&point) || !ScreenToClient(window, &point) ||
+        point.x < 0 || point.y < 0 || point.x >= client.right || point.y >= client.bottom) return {};
+    const float width = static_cast<float>(client.right), height = static_cast<float>(client.bottom);
+    return Cursor{static_cast<float>(point.x) / width, static_cast<float>(point.y) / height, width / height};
+}
+
+void ConfineCursor(bool confine) {
+    static bool confined = false;
+    if (!confine) {
+        // Only release our own clip: the host sets one for mouse look.
+        if (std::exchange(confined, false)) ClipCursor(nullptr);
+        return;
+    }
+    const HWND window = GetForegroundWindow();
+    RECT client{};
+    if (!GetClientRect(window, &client) || client.right <= 4 || client.bottom <= 4) return;
+    POINT origin{};
+    if (!ClientToScreen(window, &origin)) return;
+    const RECT clip{origin.x + 1, origin.y + 1, origin.x + client.right - 1, origin.y + client.bottom - 1};
+    confined = ClipCursor(&clip) != 0;
 }
 
 } // namespace coop_input

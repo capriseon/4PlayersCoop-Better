@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 namespace coop_input {
@@ -30,5 +31,13 @@ private:
 std::filesystem::path PreferencesPath();
 bool SavePreferences(const std::filesystem::path& path, const std::string& contents);
 bool GameHasFocus();
+
+// Cursor position inside the focused game window, 0..1 on each axis.
+struct Cursor {
+    float x = 0.0f, y = 0.0f, aspect = 1.0f;
+};
+std::optional<Cursor> ReadCursor();
+// Keep the cursor in the game window, so a click cannot land on another one.
+void ConfineCursor(bool confine);
 
 } // namespace coop_input
