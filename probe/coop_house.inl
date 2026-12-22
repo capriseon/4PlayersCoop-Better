@@ -82,19 +82,16 @@ struct PlaceBlip {
 
 struct HouseNatives {
     bool blips = false, heal = false, most = false, wanted = false, clear = false, clock = false, hours = false, fix = false, dirt = false, carHealth = false, combat = false,
-         using_ = false, dead = false, groups = false, armed = false, human = false, riding = false, waypoint = false;
+         using_ = false, dead = false, groups = false, armed = false, human = false, riding = false;
     bool ammoByType = false, bestAmmo = false, refill = false, readAmmo = false; // Ammo.
     bool hasWeapon = false, current = false, best = false, held = false, group = false;
 };
 
 struct HouseFrame {
     const CrewFrame& crew;
-    bool house = false, contracts = false; // Switched on.
+    bool on = false; // Switched on.
     bool menuOpen = false, trialActive = false;
     int wanted = 0;
-    const coop_marks::Board& marks;
-    const coop_tactics::Raid& raid;
-    const coop_tactics::Ping& ping;
 };
 
 class House {
@@ -112,62 +109,52 @@ public:
         book = coop_house::Book::read(in);
         crew.jobsWon = book.carried;
         crew.race.wins = book.races;
-        steps.load(ini, {"house_blip", "house_ammo", "house_police", "house_clock", "house_car", "house_look", "house_waypoint", "house_people"});
+        steps.load(ini, {"house_blip", "house_ammo", "house_police", "house_clock", "house_car", "house_look"});
         char line[200];
-        std::snprintf(line, sizeof(line), "story_probe: the book: safe house %s, %d jobs, %zu guns, $%d waiting, contract level %d, %zu places", book.home ? "yes" : "no", book.jobs,
-                      book.guns.size(), book.waiting, book.level, book.places.all().size());
+        std::snprintf(line, sizeof(line), "story_probe: the book: safe house %s, %d jobs, %zu guns", book.home ? "yes" : "no", book.jobs, book.guns.size());
         shvi::api()->log(line);
     }
     // From the menu. Done with the next step of the game.
     void order(coop_house::Order o) {
         order_ = o;
-        static constexpr const char* names[]{"nothing", "make it ours", "give it up", "show the board", "wait for the dark", "wait for the morning", "a contract", "drop the contract"};
+        static constexpr const char* names[]{"nothing", "make it ours", "give it up", "show the board", "rest until the evening", "rest until the morning"};
         char line[80];
-        std::snprintf(line, sizeof(line), "story_probe: safe house menu: %s", names[std::min<std::size_t>(static_cast<std::size_t>(o), 7)]);
+        std::snprintf(line, sizeof(line), "story_probe: safe house menu: %s", names[std::min<std::size_t>(static_cast<std::size_t>(o), 5)]);
         if (orderLines_++ < 40) shvi::api()->log(line);
     }
     bool home() const { return visit_.home; }
 
     template <typename Begin>
-    void update(const HouseFrame& f, std::vector<CloneSlot>& clones, Crew& crew, Holdups& holdups, const Begin& begin) {
+    void update(const HouseFrame& f, std::vector<CloneSlot>& clones, Crew& crew, const Begin& begin) {
         const auto now = f.crew.now;
-        if ((f.house && !wasHouse_ && started_) || (f.contracts && !wasContracts_ && started_)) steps.forgive(); // Switched on by hand: try it all again.
-        wasHouse_ = f.house, wasContracts_ = f.contracts;
+        if (f.on && !std::exchange(on_, f.on) && started_) steps.forgive(); // Switched on by hand: try it all again.
+        on_ = f.on;
         if (!std::exchange(started_, true)) startedMs_ = now;
         const auto first = [&](const char* name) { return steps.ready(name, f.trialActive, begin); };
-        follow_job(f, crew);
-        if (f.house) live(f, clones, holdups, first);
+        follow_job(crew);
+        if (f.on) live(f, clones, first);
         else homeBlip_.remove(), visit_ = {}, low_ = {}, nap_ = {};
         const auto o = order_;
         // What a player asks for does not wait for its turn.
         if (o != coop_house::Order::None) obey(f, [&](const char* name) { return steps.ready(name, false, begin); });
-        watch_pickup(holdups, now);
+        watch_clock(now);
         if (dirty_ && now - savedMs_ > 1500) save(now);
         if (!f.menuOpen) next_words(now); // Behind the menu nobody would see it.
     }
 
-    coop_house::Shown shown(const HouseFrame* = nullptr) const {
-        coop_house::Shown s;
-        s.house = wasHouse_;
-        s.contracts = false;
-        s.settled = book.home.has_value();
-        s.home = visit_.home;
-        if (book.waiting) s.waiting = coop_house::money(book.waiting);
-        s.places = static_cast<int>(book.places.all().size());
-        return s;
-    }
+    coop_house::Shown shown() const { return {on_, book.home.has_value(), visit_.home}; }
 
     // --- Drawing --------------------------------------------------------------------------------------------------
     // Where home is, in the picture of the one who stands at `from`. Inside screen_coord's current view.
     void draw_world(shvi::ui::DrawList& out, Vec3 from, bool aiming) const {
-        if (!wasHouse_ || !book.home || visit_.home || !finite(from)) return;
+        if (!on_ || !book.home || visit_.home || !finite(from)) return;
         const Vec3 at{book.home->x, book.home->y, book.home->z};
         const float d = std::sqrt(dist_sq(at, from));
         if (d > coop_house::Visit::kRoom && d < 150.0f) sign(out, at, "Home", d, coop_style::pink, aiming);
     }
     template <typename Add>
     void compass(const Add& add) const {
-        if (wasHouse_ && book.home && !visit_.home) add(Vec3{book.home->x, book.home->y, book.home->z}, coop_style::pink, std::string("Home"));
+        if (on_ && book.home && !visit_.home) add(Vec3{book.home->x, book.home->y, book.home->z}, coop_style::pink, std::string("Home"));
     }
     // On top of one half, or of the whole screen when there is one picture.
     void draw(shvi::ui::DrawList& out, const coop_split::Rect& place, std::uint64_t now, bool cardShown) const {
@@ -182,7 +169,7 @@ public:
         if (dark > 0.0f) {
             const look::Painter paint{out, dark};
             paint.rect(place.x, place.y, place.w, place.h, {4, 3, 8, 255});
-            paint.words(nap_.hour == coop_house::kDarkHour ? "Waiting for the dark" : "Good morning", place.x + place.w * 0.5f, place.y + place.h * 0.5f, 0.46f, look::white, look::font::Bold,
+            paint.words(nap_.hour == coop_house::kEveningHour ? "Good evening" : "Good morning", place.x + place.w * 0.5f, place.y + place.h * 0.5f, 0.46f, look::white, look::font::Bold,
                         look::Align::Center);
         }
     }
@@ -214,24 +201,11 @@ private:
         if (!coop_input::SavePreferences(file_, book.write()) && saveLines_++ < 3) shvi::api()->log("story_probe: could not save coop_house.txt");
     }
 
-    // How jobs went goes into the book, with where they were.
-    void follow_job(const HouseFrame& f, const Crew& crew) {
-        const auto now = f.crew.now;
-        if (!f.marks.marks().empty() && now - markedMs_ > 250) {
-            markedMs_ = now;
-            Vec3 sum{};
-            int n = 0;
-            for (const auto& m : f.marks.marks()) {
-                const Vec3 at = A::GET_ENTITY_COORDS(Ref{m.lo, m.hi}, true);
-                if (finite(at)) sum.x += at.x, sum.y += at.y, sum.z += at.z, ++n;
-            }
-            if (n) jobAt_ = {sum.x / n, sum.y / n, sum.z / n};
-        }
+    // How jobs went goes into the book.
+    void follow_job(const Crew& crew) {
         if (crew.card && crew.cardUntilMs != cardMs_) {
             cardMs_ = crew.cardUntilMs;
-            const auto& r = *crew.card;
-            book.job(r);
-            if (finite(jobAt_)) book.places.did(jobAt_.x, jobAt_.y, jobAt_.z, r.sides[0].kills + r.sides[1].kills + r.tied, r.grade);
+            book.job(*crew.card);
             changed();
         }
         if (book.carried != crew.jobsWon || book.races != crew.race.wins) book.carried = crew.jobsWon, book.races = crew.race.wins, changed();
@@ -260,7 +234,7 @@ private:
     }
 
     template <typename First>
-    void live(const HouseFrame& f, std::vector<CloneSlot>& clones, Holdups& holdups, const First& first) {
+    void live(const HouseFrame& f, std::vector<CloneSlot>& clones, const First& first) {
         const auto now = f.crew.now;
         const auto& c = f.crew;
         // The car they came in.
@@ -300,10 +274,6 @@ private:
             if (!mended_ && now - visit_.sinceMs > 1500) mend(f, at, first);
         }
         if (c.p2) dress(*c.p2, now, first);
-        if (book.waiting > 0 && c.p1Calm && !c.p1Riding && now - visit_.sinceMs > 1800 && now - paidMs_ > 5000) {
-            paidMs_ = now;
-            if (pay(holdups, c.p1At, book.waiting, now)) book.waiting = 0, save(now);
-        }
     }
 
     void arrive(const HouseFrame& f) {
@@ -498,13 +468,13 @@ private:
                 done();
                 boardUntilMs_ = now + 12000;
                 return;
-            case Order::Dark:
+            case Order::Evening:
             case Order::Morning: {
-                if (!f.house || !book.home || !visit_.home) return done(), answer("Both of you have to be at home", true);
+                if (!f.on || !book.home || !visit_.home) return done(), answer("Both of you have to be at home", true);
                 if (f.wanted > 0 || chased(f)) return done(), answer("Not while they are after you", true);
                 if (!natives.clock || !natives.hours || steps.off("house_clock")) return done(), answer("The clock cannot be changed in this game", true);
                 asked("house_clock");
-                nap_.start(order_ == Order::Dark ? coop_house::kDarkHour : coop_house::kMorningHour, now);
+                nap_.start(order_ == Order::Evening ? coop_house::kEveningHour : coop_house::kMorningHour, now);
                 boardUntilMs_ = 0;
                 return done();
             }
@@ -512,33 +482,12 @@ private:
         }
     }
 
-    bool pay(Holdups& holdups, Vec3 at, int dollars, std::uint64_t now) {
-        const bool made = holdups.pay(at, dollars);
-        if (payLines_++ < 20) {
-            char line[120];
-            std::snprintf(line, sizeof(line), "story_probe: paying $%d at P1's feet: %s", dollars, made ? "made" : "no way to pay, it stays in the book");
-            shvi::api()->log(line);
-        }
-        if (!made) return false;
-        book.earned += dollars;
-        paid_ = {holdups.lastPaid, now, dollars};
-        say("Your money, P1: " + coop_house::money(dollars));
-        return true;
-    }
-    void watch_pickup(const Holdups&, std::uint64_t now) {
+    void watch_clock(std::uint64_t now) {
         if (now >= clockMs_ && std::exchange(clockMs_, UINT64_MAX) != UINT64_MAX) {
             char line[100];
             std::snprintf(line, sizeof(line), "story_probe: 15 seconds later the clock says %d:%02d", A::GET_CLOCK_HOURS(), A::GET_CLOCK_MINUTES());
             shvi::api()->log(line);
         }
-        if (!valid(paid_.pickup) || now - paid_.atMs < 500) return;
-        const bool there = A::DOES_PICKUP_EXIST(paid_.pickup);
-        if (there && now - paid_.atMs < 15000) return;
-        char line[120];
-        std::snprintf(line, sizeof(line), there ? "story_probe: the $%d still lie there after 15 seconds" : "story_probe: the $%d were taken after %.1f s", paid_.dollars,
-                      static_cast<double>(now - paid_.atMs) / 1000.0);
-        shvi::api()->log(line);
-        paid_ = {};
     }
 
     static void sign(shvi::ui::DrawList& out, Vec3 at, const std::string& name, float d, shvi::ui::Color ink, bool aiming) {
@@ -576,7 +525,6 @@ private:
         std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.races[0], book.races[1]);
         rows.push_back({"Races", words});
         rows.push_back({"P2's guns", std::to_string(book.guns.size())});
-        if (book.earned || book.waiting) rows.push_back({"Made together", coop_house::money(book.earned) + (book.waiting ? "  +  " + coop_house::money(book.waiting) + " waiting" : ""), look::good});
         constexpr float width = 0.300f, line = 0.0225f;
         const float height = 0.062f + line * static_cast<float>(rows.size());
         const float left = place.x + (place.w - width) * 0.5f, top = place.y + std::max(0.04f, place.h * 0.27f);
@@ -603,20 +551,14 @@ private:
     coop_house::LieLow low_;
     coop_house::Nap nap_;
     PlaceBlip homeBlip_{{"blip_style_friendly", "blip_style_companion", "blip_style_neutral"}};
-    bool started_ = false, wasHouse_ = false, wasContracts_ = false, dirty_ = false, chased_ = false, stocked_ = false, mended_ = false, dressed_ = false;
-    std::uint64_t startedMs_ = 0, savedMs_ = 0, markedMs_ = 0, cardMs_ = 0, chasedMs_ = 0, carMs_ = 0, restMs_ = 0, leftMs_ = 0, paidMs_ = 0, dressMs_ = 0, boardUntilMs_ = 0,
+    bool started_ = false, on_ = false, dirty_ = false, chased_ = false, stocked_ = false, mended_ = false, dressed_ = false;
+    std::uint64_t startedMs_ = 0, savedMs_ = 0, cardMs_ = 0, chasedMs_ = 0, carMs_ = 0, restMs_ = 0, leftMs_ = 0, dressMs_ = 0, boardUntilMs_ = 0,
                   clockMs_ = UINT64_MAX;
-    Vec3 jobAt_{NAN, NAN, NAN};
     Ref car_{};
     std::array<int, 2> restedFrom_{-1, -1};
-    int visits_ = 0, refusals_ = 0, saveLines_ = 0, ammoLines_ = 0, payLines_ = 0, orderLines_ = 0;
+    int visits_ = 0, refusals_ = 0, saveLines_ = 0, ammoLines_ = 0, orderLines_ = 0;
     struct {
         std::uint64_t atMs = 0;
         int from = 0;
     } cleared_;
-    struct {
-        Ref pickup{};
-        std::uint64_t atMs = 0;
-        int dollars = 0;
-    } paid_;
 };

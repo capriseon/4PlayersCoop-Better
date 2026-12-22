@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Count };
+                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -50,7 +50,8 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"limp", "P2 limps when hurt (test)", "Below a third of his health, until he is better", Place::Crew},
     {"races", "Races", "P2 marks a place far away and presses Y: 3-2-1-go, and whoever gets there first wins", Place::Crew},
     {"chaos", "Chaos (test)", "Every minute or so something happens to the whole world for 20 seconds", Place::Crew, true},
-    {"safe_house", "Safe house (test)", "A place of your own. Get home together to rest, fill up on ammo, lose the police and see how you are doing", Place::Crew},
+    {"safe_house", "Safe house (test)", "A place of your own. Get home together to rest, fill up on ammo, fix the car and lose the police. F8, Crew, Safe house", Place::Crew},
+    {"p2_bystanders", "People notice P2 (test)", "They stumble when he runs into them, walk off from his gun, turn around when he follows them. Drivers brake, police step in", Place::Teamwork},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

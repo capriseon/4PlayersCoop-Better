@@ -3941,6 +3941,7 @@ int main(int argc, char** argv) {
     test_task_registry_pressure();
     test_crew();
     test_house();
+    test_notice();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();

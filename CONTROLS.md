@@ -72,6 +72,7 @@ The game still draws one view per frame, so the two take turns. Each half update
 - **Even out brightness**: brings the two halves closer together when one player is indoors and the other in the sun.
 - **Sharpness**: Off, Soft (default), Medium or Strong.
 - **Frame rate cap (test)**: 60, 90 or 120, used from the next start with `Play-Coop.cmd`. VODKA's own menu stops at 60. The game may not go above 60, and it is not tested there.
+- **People notice P2 (test)**, under Teamwork: people he runs into stumble or complain, people who see the gun in his hands or somebody he brought down walk off, and people he follows turn around and then leave. Drivers brake for him and grumble when he blocks the road. An officer who sees him right after he brought somebody down goes after him. Armed people, people you marked, shopkeepers and everybody else in a script of the game's are left alone, and so are people who sit or work. How quiet a gun is stays up to the game. Parts that were new when the game closed are off afterwards (`notice_bump`, `notice_walk`, `notice_turn`, `notice_voice`, `notice_brake`, `notice_police`).
 - **Teamwork**: P2's compass, key hints and target info, team messages, whistling and slow healing, each with its own switch.
 - Known problem, because the game keeps one set of data for both cameras: shadows can look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower ray-traced shadow settings help.
 - **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
@@ -92,6 +93,15 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
 - **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
 - **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
 - **Drag bodies**, **Hostages (test)**: see the keys below. With a body P2 only walks. People with their hands up run after about 12 seconds in which neither of you watches them. Tied ones stay.
+- **Safe house (test)**: stand together on foot and pick **Crew → Safe house → Make this our safe house**. It gets a blip and is there again next time. At home together, on foot and with nobody fighting you:
+  - Both of you rest until you are well, and ammo fills up, once every few minutes.
+  - The car you came in is fixed and washed when it stands within about 35 m.
+  - The police give up after 15 seconds per star. The countdown starts again when somebody fights you or you go out.
+  - P2 gets the guns back that he had last time, and the story character he played.
+  - The board shows your jobs, races and who carried. **Show the board** brings it back.
+  - **Rest until the evening** and **Rest until the morning** put the clock at 22:00 or 7:00.
+
+  Everything is kept in `coop_house.txt` next to `coop.ini`. Each part is tried by itself the first time. If the game closes then, only that part is off (`house_blip`, `house_ammo`, `house_police`, `house_clock`, `house_car` or `house_look` in `coop.ini`). Switching the safe house off and on again tries it once more.
 - **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
 
 ## P1 Native Controls

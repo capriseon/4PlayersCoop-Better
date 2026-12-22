@@ -1,6 +1,6 @@
 #pragma once
 
-#include "coop_contract.h"
+#include "coop_crew.h"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +18,7 @@
 namespace coop_house {
 
 // What the menu can ask for.
-enum class Order { None, Settle, Forget, Board, Dark, Morning, Contract, Drop };
+enum class Order { None, Settle, Forget, Board, Evening, Morning };
 
 struct Spot {
     float x = 0.0f, y = 0.0f, z = 0.0f;
@@ -38,12 +38,11 @@ struct Book {
         bool noticed = false;
     } last;
     std::array<int, 2> carried{}, races{};
-    int earned = 0, waiting = 0; // Paid so far, and what lies at home.
-    int contracts = 0, level = 1;
-    coop_contract::Places places;
+
+    static int rank(char grade) { return grade == 'S' ? 5 : grade == 'A' ? 4 : grade == 'B' ? 3 : grade == 'C' ? 2 : grade == 'D' ? 1 : 0; }
 
     std::string write() const {
-        std::string out = "# What the co-op mod remembers: the safe house, P2's guns, how the jobs went and the places you know.\n";
+        std::string out = "# What the co-op mod remembers: the safe house, P2's guns and how the jobs went.\n";
         const auto line = [&](const char* format, auto... values) {
             char text[256];
             std::snprintf(text, sizeof(text), format, values...);
@@ -65,9 +64,6 @@ struct Book {
         if (last.grade) line("last = %c %d %d %d %d", last.grade, last.score, last.seconds, last.people, last.noticed ? 1 : 0);
         if (carried[0] || carried[1]) line("carried = %d %d", carried[0], carried[1]);
         if (races[0] || races[1]) line("races = %d %d", races[0], races[1]);
-        if (earned || waiting) line("money = %d %d", earned, waiting);
-        if (contracts || level > 1) line("contracts = %d %d", contracts, level);
-        for (const auto& p : places.all()) line("place = %.1f %.1f %.1f %d %d %c", p.x, p.y, p.z, p.people, p.jobs, p.best ? p.best : '-');
         return out;
     }
 
@@ -76,7 +72,7 @@ struct Book {
         Book b;
         const auto fine = [](float v) { return std::isfinite(v) && std::fabs(v) < 100000.0f; };
         const auto count = [](int v) { return std::clamp(v, 0, 10000000); };
-        const auto grade = [](char c) { return coop_contract::Places::rank(c) ? c : char{0}; };
+        const auto grade = [](char c) { return rank(c) ? c : char{0}; };
         for (std::string line; std::getline(in, line);) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             const auto equals = line.find(" = ");
@@ -99,21 +95,11 @@ struct Book {
                 char g = 0;
                 int score = 0, seconds = 0, people = 0, noticed = 0;
                 if (from >> g >> score >> seconds >> people >> noticed && grade(g)) b.last = {g, std::clamp(score, 0, 100), count(seconds), count(people), noticed != 0};
-            } else if (key == "carried" || key == "races" || key == "money" || key == "contracts") {
+            } else if (key == "carried" || key == "races") {
                 int one = 0, two = 0;
                 if (!(from >> one >> two)) continue;
                 one = count(one), two = count(two);
-                if (key == "carried") b.carried = {one, two};
-                else if (key == "races") b.races = {one, two};
-                else if (key == "money") b.earned = one, b.waiting = std::min(two, 100000);
-                else b.contracts = one, b.level = std::clamp(two, 1, 99);
-            } else if (key == "place") {
-                coop_contract::Place p;
-                char best = 0;
-                if (from >> p.x >> p.y >> p.z >> p.people >> p.jobs >> best && fine(p.x) && fine(p.y) && fine(p.z) && b.places.all().size() < coop_contract::Places::kMost) {
-                    p.people = std::clamp(p.people, 0, 40), p.jobs = count(p.jobs), p.best = grade(best);
-                    b.places.add(p);
-                }
+                (key == "carried" ? b.carried : b.races) = {one, two};
             }
         }
         return b;
@@ -126,7 +112,7 @@ struct Book {
     void job(const coop_crew::Job::Result& r) {
         ++jobs;
         unseen += !r.noticed;
-        if (!best || coop_contract::Places::better(r.grade, best)) best = r.grade;
+        if (rank(r.grade) > rank(best)) best = r.grade;
         last = {r.grade, r.score, r.seconds, r.sides[0].kills + r.sides[1].kills + r.tied, r.noticed};
     }
 };
@@ -203,13 +189,8 @@ struct Nap {
     // True once, when nothing can be seen.
     bool due(std::uint64_t now) { return running(now) && now - startedMs >= kCloseMs + 200 && !std::exchange(set, true); }
 };
-inline constexpr int kDarkHour = 22, kMorningHour = 7;
+inline constexpr int kEveningHour = 22, kMorningHour = 7;
 
-inline std::string money(int dollars) {
-    std::string digits = std::to_string(std::max(dollars, 0));
-    for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3) digits.insert(static_cast<std::size_t>(at), ",");
-    return "$" + digits;
-}
 // "340 m" or "2.1 km", in steps, so that it does not change with every step they take.
 inline std::string distance(float metres) {
     char words[24];
@@ -218,46 +199,26 @@ inline std::string distance(float metres) {
     return words;
 }
 
-// What the menu shows. Only changes when something really did, because the menu is built anew then.
+// What the menu shows. The menu is built anew when this changes.
 struct Shown {
-    bool house = false, contracts = false; // Switched on.
-    bool settled = false, home = false;
-    std::string waiting; // Money at home.
-    std::string goal, pay, where;
-    int places = 0;
-    bool operator==(const Shown& o) const {
-        return house == o.house && contracts == o.contracts && settled == o.settled && home == o.home && waiting == o.waiting &&
-               goal == o.goal && pay == o.pay && where == o.where && places == o.places;
-    }
+    bool on = false, settled = false, home = false;
+    bool operator==(const Shown& o) const { return on == o.on && settled == o.settled && home == o.home; }
 };
 
 // The page in the menu. `button(page, label, order)` adds a row.
 template <typename Page, typename Button>
 void fill_page(Page& page, const Shown& v, const Button& button) {
-    if (!v.waiting.empty()) page.Section(v.waiting + " waits for you at home");
-    if (v.house) {
-        button(page, v.settled ? "Move the safe house here" : "Make this our safe house", Order::Settle)
-            .Hint("Stand together on foot, where you want it. It gets a blip, and it is there again next time");
-        if (v.settled) {
-            button(page, "Show the board", Order::Board).Hint("Your jobs, the money, and who carried. It also comes up when you get home");
-            button(page, "Wait until it is dark", Order::Dark).Hint("At home together, with nobody after you. Puts the clock at 22:00");
-            button(page, "Wait until morning", Order::Morning).Hint("At home together, with nobody after you. Puts the clock at 7:00");
-        }
-    } else {
-        page.Section("The safe house is switched off on the Crew page");
+    if (!v.on) {
+        page.Section("Switched off on the Crew page");
+        return;
     }
-    if (v.contracts) {
-        if (!v.goal.empty()) {
-            page.Section("Contract: " + v.goal);
-            page.Section(v.pay + "  |  " + v.where);
-        }
-        button(page, v.goal.empty() ? "Get a contract" : "Another contract", Order::Contract)
-            .Hint("At P1's waypoint on the map, at the place P2 marked, or at a place you know. You know " + std::to_string(v.places) + (v.places == 1 ? " place" : " places"));
-        if (!v.goal.empty()) button(page, "Drop the contract", Order::Drop).Hint("Costs nothing");
-    } else {
-        page.Section("Contracts are switched off on the Crew page");
-    }
-    if (v.house && v.settled) button(page, "Give up the safe house", Order::Forget).Hint("Your jobs, money and P2's guns stay in the book");
+    button(page, v.settled ? "Move the safe house here" : "Make this our safe house", Order::Settle)
+        .Hint("Stand together on foot, where you want it. It gets a blip, and it is there again next time");
+    if (!v.settled) return;
+    button(page, "Show the board", Order::Board).Hint("Your jobs, races and who carried. It also comes up when you get home");
+    button(page, "Rest until the evening", Order::Evening).Hint("At home together, with nobody after you. You wake up at 22:00, well again");
+    button(page, "Rest until the morning", Order::Morning).Hint("At home together, with nobody after you. You wake up at 7:00, well again");
+    button(page, "Give up the safe house", Order::Forget).Hint("How your jobs went and P2's guns stay in the book");
 }
 
 } // namespace coop_house

@@ -9,6 +9,7 @@
 #include "coop_actions.h"
 #include "coop_crew.h"
 #include "coop_house.h"
+#include "coop_notice.h"
 #include "coop_style.h"
 #include "coop_magazine.h"
 #include "coop_study.h"
@@ -4069,13 +4070,11 @@ public:
                 std::snprintf(line, sizeof(line), "story_probe: cash as %s: %s", kNames[name_], made ? "made" : "not in this game");
                 shvi::api()->log(line);
             }
-            if (made) lastPaid = pickup;
             if (made) return paid_ = true;
         }
         return false;
     }
     std::size_t count() const { return held_.size(); }
-    Ref lastPaid{};
 
 private:
     struct Held {
@@ -4122,6 +4121,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_crew.inl"
 #include "coop_presence.inl"
 #include "coop_house.inl"
+#include "coop_notice.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
@@ -6644,6 +6644,18 @@ void run(void*) {
     presence.natives = {has("TASK_HANDS_UP"), has("TASK_FLEE_PED"), hasCombatPed, hasFleeing, hasPedInCombat, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                         hasHumanPed, hasMissionCheck, has("IS_PED_USING_ANY_SCENARIO"), hasClearTask};
     bool noticedTried = false;
+    Bystanders bystanders;
+    bystanders.load(coopIni);
+    if (bystanders.steps.crashed(lastTrial)) set_status("One way of noticing P2 was new when the game closed, so that one is now off");
+    {
+        auto& n = bystanders.natives;
+        n.speed = has("GET_ENTITY_SPEED"), n.forward = hasForward, n.touching = has("IS_ENTITY_TOUCHING_ENTITY"), n.mission = hasMissionCheck;
+        n.scenario = has("IS_PED_USING_ANY_SCENARIO"), n.armed = has("IS_PED_ARMED"), n.fleeing = hasFleeing, n.combat = hasPedInCombat;
+        n.sight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), n.groups = has("GET_PED_RELATIONSHIP_GROUP_HASH"), n.source = has("GET_PED_SOURCE_OF_DEATH");
+        n.ragdoll = has("SET_PED_CAN_RAGDOLL"), n.knockOut = has("TASK_KNOCKED_OUT"), n.force = hasApplyForce, n.dead = hasIsDead;
+        n.walkAway = has("TASK_WALK_AWAY"), n.turn = has("TASK_TURN_PED_TO_FACE_ENTITY"), n.fight = hasCombatPed;
+        n.voice = voice.supported, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.brake = has("TASK_VEHICLE_TEMP_ACTION");
+    }
     std::uint64_t heardShotMs = 0;
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
     const bool hasLoadGround = has("SET_ENTITY_LOAD_COLLISION_FLAG"), hasMoreGround = has("REQUEST_ADDITIONAL_COLLISION_AT_COORD"),
@@ -9954,6 +9966,12 @@ void run(void*) {
                 });
                 if (c.lastShotMs != std::exchange(heardShotMs, c.lastShotMs) && heardShotMs) presence.shot(c.actor, f.p2At, player, clones, tNow);
             }
+            {
+                const bool pointing = f.p2 && f.p2->wasAiming;
+                const NoticeFrame around{f.p2, player, f.p2At, extra(Extra::Bystanders), f.p2Riding, split.live && split.carried.riding(pointing), pointing, trial.active(),
+                                         hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
+                bystanders.update(around, clones, holdups, marks, [&](const char* setting) { trial.begin(setting, tNow); });
+            }
             crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
             if (f.p2) crew.apply_role(f.p2->actor);
             g_takedownReach = coop_crew::takedown_reach(crew.role);
@@ -9972,8 +9990,8 @@ void run(void*) {
                 }
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
-            HouseFrame at{f, extra(Extra::SafeHouse), false, menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, marks, raid, ping};
-            house.update(at, clones, crew, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
+            HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            house.update(at, clones, crew, [&](const char* setting) { trial.begin(setting, tNow); });
             if (!house.toast.empty()) toast = {std::exchange(house.toast, {}), tNow + 4000, house.toastBad};
         }
         if (lure.state != coop_tactics::Lure::State::None) {

@@ -32,6 +32,9 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - New look for the menu, messages, health and ammo and the key list. Long menu hints are no longer cut off.
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
+- Safe house (test): make a place your own. At home together you rest, ammo fills up, the car is fixed, the police give up after a while, and P2 gets his guns and his looks back. A board shows how your jobs went. It is remembered between sessions.
+- People notice P2 (test): they stumble or complain when he runs into them, walk off from the gun in his hands or somebody he brought down, and turn around when he follows them. Drivers brake for him, and police who see him bring somebody down go after him.
+- Split screen messages also show while there is one picture.
 - Split screen: waits count the whole session, the log says why there is one picture, and invisible bodies are not dragged.
 - Split screen: each player has his own last frame for shadows, fog and the like (test).
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).

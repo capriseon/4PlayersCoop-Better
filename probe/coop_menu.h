@@ -383,7 +383,7 @@ public:
             .Tag(coop_crew::role_labels[static_cast<std::size_t>(view.role)], view.role == coop_crew::Role::None ? kTagMuted : kTagOn)
             .Hint("Ghost: faster, longer takedowns. Heavy: a lot more health, slower. Sniper: closer zoom. Driver: faster cars");
         auto& house = menu_->AddPage("Safe house");
-        crew.Submenu("Safe house", house).Tag(view.house.home ? "Home" : view.house.settled ? "Yours" : "", kStatus).Hint("Make a place your own, wait for the dark, see the board");
+        crew.Submenu("Safe house", house).Tag(view.house.home ? "Home" : view.house.settled ? "Yours" : "", kStatus).Hint("Make a place your own, rest, see the board");
         coop_house::fill_page(house, view.house, [&](auto& page, const char* label, coop_house::Order order) -> auto& {
             return Button(page, label, {Operation::HouseOrder, static_cast<std::size_t>(order)});
         });
