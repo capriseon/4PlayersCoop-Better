@@ -3581,5 +3581,25 @@ int main(int argc, char** argv) {
     menuPads[0].Gamepad.sThumbLY = 30000;
     const auto ev4 = poller.poll(menuPads, menuConn, joy, 1500, true, coop_shortcuts::Menu::RbLeft);
     expect(ev4.toggleMenu && !ev4.up, "RB+D-Pad Left must toggle menu and Left Stick must be ignored in Testing live control.");
+    {
+        const auto file = std::filesystem::temp_directory_path() / "coop_trial_test.txt";
+        std::error_code error;
+        std::filesystem::remove(file, error);
+        {
+            TrialMark trial(file);
+            expect(trial.take_last().empty(), "A clean start has nothing on trial.");
+            trial.begin("teammate_blips", 1000);
+            trial.update(2000);
+            expect(std::filesystem::exists(file), "A feature that just started is marked on disk.");
+            TrialMark afterCrash(file);
+            expect(afterCrash.take_last() == "teammate_blips" && !std::filesystem::exists(file),
+                   "A mark left behind names the feature once.");
+            trial.begin("teammate_blips", 3000);
+            trial.update(3000 + TrialMark::kSurvivedMs);
+            expect(!std::filesystem::exists(file), "A feature that survives loses its mark.");
+            trial.begin("teammate_blips", 90000);
+        }
+        expect(!std::filesystem::exists(file), "Leaving normally clears the mark.");
+    }
     std::puts("All co-op regression checks passed.");
 }

@@ -41,7 +41,7 @@ Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A 
 Open **F8 → Find teammates**:
 
 - **Screen tags**: a tag at the edge of the screen points to a teammate and shows the distance. Choose **Off screen** (default), **Always** or **Off**.
-- **Minimap blips**: P2–P4 appear on the game's own map and minimap. On by default. A downed teammate stays marked.
+- **Minimap blips**: P2–P4 appear on the game's own map and minimap. Off by default while a crash report is open. A downed teammate stays marked. If the game closes while they are starting, they switch themselves off.
 - **X-ray**: draws teammates through walls, faint in plain sight and bright when something is in the way. Off by default.
 
 The choices are saved as `teammate_tags`, `teammate_blips` and `teammate_xray` in `coop.ini`.

@@ -24,6 +24,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.
