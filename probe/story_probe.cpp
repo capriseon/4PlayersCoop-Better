@@ -4070,11 +4070,13 @@ public:
                 std::snprintf(line, sizeof(line), "story_probe: cash as %s: %s", kNames[name_], made ? "made" : "not in this game");
                 shvi::api()->log(line);
             }
+            if (made) lastPaid = pickup;
             if (made) return paid_ = true;
         }
         return false;
     }
     std::size_t count() const { return held_.size(); }
+    Ref lastPaid{};
 
 private:
     struct Held {
@@ -4121,6 +4123,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_crew.inl"
 #include "coop_presence.inl"
 #include "coop_house.inl"
+#include "coop_contract.inl"
 #include "coop_notice.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
@@ -6105,6 +6108,8 @@ void run(void*) {
     crew.load(coopIni.parent_path() / "coop_loot.txt");
     House house;
     house.load(coopIni, crew);
+    Contracts contracts;
+    contracts.load(coopIni);
     Ref lured{};
     bool whistleTried = false, sitGround = true;
     int owedCash = 0;
@@ -6637,6 +6642,15 @@ void run(void*) {
         n.ammoByType = hasSetAmmoByType, n.bestAmmo = hasRecAmmo, n.refill = hasRefill, n.readAmmo = ammoNatives.read;
         n.hasWeapon = hasHasWeapon, n.current = hasGetCurWpn, n.best = hasBestWpn, n.held = hasHeldWpn, n.group = hasWpnGroup;
     }
+    {
+        auto& n = contracts.natives;
+        n.groups = has("GET_PED_RELATIONSHIP_GROUP_HASH"), n.armed = has("IS_PED_ARMED"), n.source = has("GET_PED_SOURCE_OF_DEATH"), n.combat = hasPedInCombat, n.dead = hasIsDead;
+        n.drawable = has("DOES_ENTITY_HAVE_DRAWABLE"), n.human = hasHumanPed, n.forward = hasForward, n.sight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY");
+        n.relation = has("GET_RELATIONSHIP_BETWEEN_PEDS"), n.waypoint = has("IS_WAYPOINT_ACTIVE") && has("_GET_WAYPOINT_COORDS"), n.shooting = has("IS_PED_SHOOTING");
+        n.carriable = has("GET_IS_CARRIABLE_ENTITY"), n.pickups = has("DOES_PICKUP_OBJECT_EXIST"), n.attached = has("IS_ENTITY_ATTACHED"), n.carHealth = house.natives.carHealth;
+        n.using_ = hasGetVehUsing, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.blips = house.natives.blips, n.hours = house.natives.hours;
+    }
+    if (contracts.steps.crashed(lastTrial)) set_status("Part of the contracts was new when the game closed, so that part is now off");
     if (house.steps.crashed(lastTrial)) set_status("Part of the safe house was new when the game closed, so that part is now off");
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
     const TackleNatives tackleNatives{hasJump, has("TASK_KNOCKED_OUT"), hasApplyForce, has("SET_PED_CAN_RAGDOLL"), hasApplyDmg, hasHeading};
@@ -7328,6 +7342,7 @@ void run(void*) {
                 view.extras = extras;
                 view.role = crew.role;
                 view.house = house.shown();
+                view.contracts = contracts.shown(house);
                 view.sharpness = split.sharpness;
                 view.splitFov = split.fov;
                 view.prompts = split.prompts;
@@ -7605,6 +7620,10 @@ void run(void*) {
                     case coop_menu::Operation::HouseOrder:
                         house.order(static_cast<coop_house::Order>(command->slot));
                         menu.SetOpen(false); // What it does is out in the world.
+                        break;
+                    case coop_menu::Operation::ContractOrder:
+                        contracts.order(static_cast<coop_contract::Order>(command->slot));
+                        menu.SetOpen(false);
                         break;
                     case coop_menu::Operation::CycleRole:
                         crew.role = coop_crew::next(crew.role);
@@ -9457,7 +9476,7 @@ void run(void*) {
             toast = {"They know you are here!", tNow + 2600, true};
             crew.slow_down(0.35f, 1100, extra(Extra::SlowMoments), tNow);
         } else if (news == News::Done) {
-            if (extra(Extra::JobScore)) crew.finish_job(raid.noticed, tNow - raid.startedMs, tNow);
+            if (extra(Extra::JobScore) || contracts.needs_score()) crew.finish_job(raid.noticed, tNow - raid.startedMs, tNow);
             else toast = {raid.summary(tNow), tNow + 6000, false};
             crew.slow_down(0.30f, 900, extra(Extra::SlowMoments), tNow);
             raid = {};
@@ -9991,6 +10010,8 @@ void run(void*) {
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
             HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            const ContractFrame deal{f, extra(Extra::Contracts), menu.IsOpen(), trial.active(), at.wanted, marks, raid, ping};
+            contracts.update(deal, clones, crew, house, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
             house.update(at, clones, crew, [&](const char* setting) { trial.begin(setting, tNow); });
             if (!house.toast.empty()) toast = {std::exchange(house.toast, {}), tNow + 4000, house.toastBad};
         }
@@ -11675,6 +11696,7 @@ void run(void*) {
                             if (const auto things = crew.bag.carried()) chip("Bag  " + std::to_string(things) + " / " + std::to_string(coop_crew::Bag::kMost), coop_style::orange);
                             if (const auto held = holdups.count()) chip(holdups.nervous ? "Watch them!" : std::to_string(held) + " held up", holdups.nervous ? coop_style::bad : coop_style::good);
                         }
+                        contracts.draw(reticles, place, tNow);
                         house.draw(reticles, place, tNow, crew.card && tNow < crew.cardUntilMs);
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
@@ -11686,6 +11708,7 @@ void run(void*) {
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
                         append_ping(reticles, ping, ppos, tNow);
                         house.draw_world(reticles, ppos, false);
+                        contracts.draw_world(reticles, ppos, false);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
@@ -11699,13 +11722,15 @@ void run(void*) {
                             };
                             for (const auto& mark : marks.marks())
                                 add(A::GET_ENTITY_COORDS(Ref{mark.lo, mark.hi}, true), mark.alert ? shvi::ui::Color{255, 74, 62, 250} : shvi::ui::Color{255, 214, 70, 245}, {});
-                            house.compass(add);
+                            if (!contracts.leads()) house.compass(add);
+                            contracts.compass(add);
                             if (ping.shown(tNow)) add({ping.x, ping.y, ping.z}, {96, 220, 255, 245}, {});
                             if (!nearby) add(ppos, kPlayerColors[0], "P1");
                             append_compass(reticles, pane.source, std::atan2(-split.p2.forward.x, split.p2.forward.y), items);
                         }
                         append_ping(reticles, ping, here, tNow, c.wasAiming);
                         house.draw_world(reticles, here, c.wasAiming);
+                        contracts.draw_world(reticles, here, c.wasAiming);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
@@ -11786,6 +11811,7 @@ void run(void*) {
                 const coop_split::Rect whole{0.0f, 0.0f, 1.0f, 1.0f};
                 if (extra(Extra::Toasts) && tNow < toast.untilMs)
                     coop_style::Painter{reticles, std::min(1.0f, static_cast<float>(toast.untilMs - tNow) / 300.0f)}.pill(toast.words, 0.5f, 0.17f, 0.34f, toast.bad ? coop_style::bad : coop_style::good);
+                contracts.draw(reticles, whole, tNow);
                 house.draw(reticles, whole, tNow, false);
             }
             if (tNow < split.noticeUntilMs && !menu.IsOpen()) {

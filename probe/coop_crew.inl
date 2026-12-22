@@ -427,7 +427,7 @@ private:
         auto& items = bag.items();
         if (items.empty()) return;
         const bool holder = holder_valid();
-        const bool together = f.p1Calm && !f.p1Riding && !f.p1Down && finite(f.p1At) && (!holder || (finite(f.p2At) && !f.p2Riding && dist_sq(f.p1At, f.p2At) < 5.0f * 5.0f));
+        const bool together = (!bag.holdBack || !holder) && f.p1Calm && !f.p1Riding && !f.p1Down && finite(f.p1At) && (!holder || (finite(f.p2At) && !f.p2Riding && dist_sq(f.p1At, f.p2At) < 5.0f * 5.0f));
         using State = coop_crew::Bag::State;
         for (auto it = items.begin(); it != items.end();) {
             const Ref o{it->lo, it->hi};

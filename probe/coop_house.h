@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coop_contract.h"
 #include "coop_crew.h"
 
 #include <algorithm>
@@ -38,11 +39,12 @@ struct Book {
         bool noticed = false;
     } last;
     std::array<int, 2> carried{}, races{};
+    coop_contract::Ledger ledger;
 
     static int rank(char grade) { return grade == 'S' ? 5 : grade == 'A' ? 4 : grade == 'B' ? 3 : grade == 'C' ? 2 : grade == 'D' ? 1 : 0; }
 
     std::string write() const {
-        std::string out = "# What the co-op mod remembers: the safe house, P2's guns and how the jobs went.\n";
+        std::string out = "# What the co-op mod remembers: the safe house, P2's guns, how the jobs went and the places you know.\n";
         const auto line = [&](const char* format, auto... values) {
             char text[256];
             std::snprintf(text, sizeof(text), format, values...);
@@ -64,6 +66,7 @@ struct Book {
         if (last.grade) line("last = %c %d %d %d %d", last.grade, last.score, last.seconds, last.people, last.noticed ? 1 : 0);
         if (carried[0] || carried[1]) line("carried = %d %d", carried[0], carried[1]);
         if (races[0] || races[1]) line("races = %d %d", races[0], races[1]);
+        ledger.write(out);
         return out;
     }
 
@@ -78,6 +81,7 @@ struct Book {
             const auto equals = line.find(" = ");
             if (line.empty() || line[0] == '#' || equals == std::string::npos) continue;
             const std::string key = line.substr(0, equals), value = line.substr(equals + 3);
+            if (b.ledger.read(key, value)) continue;
             std::istringstream from(value);
             if (key == "home") {
                 Spot s;
