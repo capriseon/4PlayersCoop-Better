@@ -845,7 +845,7 @@ void test_dead_clone() {
     view.hasClones = true;
     view.cameraAvailable = true;
     menu.Update(view);
-    for (int i = 0; i < 13; ++i) menu.Handle(Action::Down); // P2 -> Revive
+    for (int i = 0; i < 14; ++i) menu.Handle(Action::Down); // P2 -> Revive
     const auto mode = menu.Handle(Action::Select);
     expect(mode && mode->operation == coop_menu::Operation::ToggleCloneRevive,
            "The main menu must expose the Manual/Auto revive option.");
@@ -2539,9 +2539,9 @@ void test_parked_car_locks() {
 void test_main_menu_layout() {
     using namespace shvi::ui;
     using coop_menu::Operation;
-    const std::array<const char*, 18> labels{
+    const std::array<const char*, 19> labels{
         "P1", "P2", "P3", "P4", "Reunite team", "Dynamic camera", "Health Bars", "Ammo Display",
-        "Phone (Dynamic Cam)", "Find teammates", "Split screen (test)", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
+        "Phone (Dynamic Cam)", "Find teammates", "Split screen (test)", "Crew", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
         "Appearance borrowing", "Testing", "Menu shortcut"};
     for (int clones = 0; clones <= 3; ++clones) {
         coop_menu::View view{};
@@ -2551,37 +2551,25 @@ void test_main_menu_layout() {
         coop_menu::Menu menu;
         menu.Update(view);
         menu.Handle(Action::Open);
-        const int total = clones ? 18 : 16;
+        const int total = clones ? 19 : 17;
         auto checkPosition = [&](int n) {
             const auto layout = menu.Layout();
             const auto count = std::to_string(n) + " / " + std::to_string(total);
             expect(std::any_of(layout.begin(), layout.end(), [&](const auto& cmd) { return cmd.text == count; }),
                    "Root counter must track selectable rows only.");
-            constexpr const char* headings[]{"P L A Y E R S", "D I S P L A Y", "G A M E P L A Y", "A D V A N C E D"};
-            constexpr int starts[]{0, 5, 11, 15};
-            int captions = 0, segments = 0, individual = 0;
-            bool footer = false;
+            int next = 0;
+            float lowest = 0.0f, row = 0.0f;
+            constexpr const char* headings[]{"PLAYERS", "DISPLAY", "GAMEPLAY", "ADVANCED"};
             for (const auto& cmd : layout) {
-                if (cmd.kind == DrawCmd::Text && cmd.scale == 0.22f) {
-                    expect(captions < 4 && cmd.text == headings[captions] && cmd.color.a < 255 &&
-                           segments == 2 * captions + 1, "Each muted heading belongs between two line segments.");
-                    ++captions;
+                if (next < 4 && cmd.kind == DrawCmd::Text && cmd.text == headings[next]) {
+                    expect(cmd.y > row, "Headings go down the page in order.");
+                    row = cmd.y;
+                    ++next;
                 }
-                if (cmd.kind != DrawCmd::Rect) continue;
-                if (cmd.color == Color{255, 255, 255, 26} && std::abs(cmd.y - 0.694f) < 0.00001f) footer = true;
-                if (cmd.color == Color{255, 255, 255, 19}) {
-                    expect(cmd.h == 0.0012f, "Individual dividers retain their original thickness.");
-                    ++individual;
-                }
-                if (cmd.color != Color{255, 255, 255, 76}) continue;
-                const int group = segments / 2;
-                expect(group < 4 && cmd.w > 0 && std::abs(cmd.h - 0.0018f) < 0.000001f &&
-                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 18) + group * 0.018f)) < 0.00001f,
-                       "Split dividers must precede the correct rows.");
-                ++segments;
+                lowest = std::max(lowest, cmd.y + cmd.h);
             }
-            expect(individual >= 12 && individual <= 14, "Only selection may hide individual dividers.");
-            expect(captions == 4 && segments == 8 && footer, "Headings must fit inside the original list height.");
+            expect(next == 4, "Every group has its heading.");
+            expect(lowest < 0.97f, "The menu must fit on the screen.");
         };
         if (clones) {
             const auto layout = menu.Layout();
@@ -2602,20 +2590,20 @@ void test_main_menu_layout() {
             if (!clones && (i == 4 || i == 5)) continue;
             checkPosition(++position);
             const auto command = menu.Handle(keys.Map(vk::Return));
-            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 12 || i == 13 || i == 14 || i == 17) {
+            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 13 || i == 14 || i == 15 || i == 18) {
                 const auto expected = i == 4 ? Operation::Reunite : i == 5 ? Operation::Camera :
                     i == 6 ? Operation::CycleHealthBars : i == 7 ? Operation::ToggleAmmoDisplay :
-                    i == 8 ? Operation::CyclePhoneCamera : i == 12 ? Operation::ToggleFriendlyFire :
-                    i == 13 ? Operation::ToggleInfiniteAmmo :
-                    i == 14 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
+                    i == 8 ? Operation::CyclePhoneCamera : i == 13 ? Operation::ToggleFriendlyFire :
+                    i == 14 ? Operation::ToggleInfiniteAmmo :
+                    i == 15 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
                 expect(command && command->operation == expected, "Root action must match the selected label.");
             } else {
-                expect(!command && menu.IsOnTestingPage() == (i == 16), "Only Testing enables live control.");
+                expect(!command && menu.IsOnTestingPage() == (i == 17), "Only Testing enables live control.");
                 view.cameraSelected = !view.cameraSelected;
                 menu.Update(view);
                 const auto page = menu.Layout();
                 expect(std::any_of(page.begin(), page.end(), [&](const auto& cmd) {
-                    return cmd.text.find("  /  " + std::string(labels[i])) != std::string::npos;
+                    return cmd.text.rfind(labels[i], 0) == 0;
                 }), "The matching submenu must stay open after updating state.");
                 menu.Handle(keys.Map(vk::Back));
                 checkPosition(position);
@@ -2624,6 +2612,68 @@ void test_main_menu_layout() {
         }
         checkPosition(1);
     }
+}
+
+void test_crew() {
+    using namespace coop_crew;
+    Job job;
+    for (int i = 0; i < 3; ++i) job.down(1, true, i == 0);
+    job.down(0, true, false);
+    auto r = job.finish(false, 90000);
+    expect(r.grade == 'S' && r.carried == 1 && r.seconds == 90, "Four quiet ones in a minute and a half is the best grade, and P2 did more.");
+    Job loud;
+    for (int i = 0; i < 4; ++i) loud.down(i % 2, false, false);
+    loud.lost(0, 150);
+    loud.lost(1, 200);
+    r = loud.finish(true, 600000);
+    expect(r.score < 40 && r.grade == 'D' && r.carried == -1, "Loud, slow and shot to pieces is the worst.");
+    expect(Job{}.finish(false, 0).score <= 100, "Nobody down is no division by zero.");
+
+    SlowMoment slow;
+    expect(!slow.update(1000), "Nothing to set at first.");
+    expect(slow.start(0.3f, 900, 1000) && !slow.start(0.3f, 900, 3000), "Not one after the other.");
+    expect(slow.update(1010) == 0.3f && !slow.update(1500), "Set once.");
+    const auto easing = slow.update(1000 + 900 + 175);
+    expect(easing && *easing > 0.5f && *easing < 0.8f, "Eases back.");
+    expect(slow.update(3000) == 1.0f && !slow.update(3100), "And ends at exactly the usual speed.");
+
+    Bag bag;
+    for (std::size_t i = 0; i < Bag::kMost; ++i) bag.add({i + 1, 0, 5}, 0);
+    expect(bag.full() && !bag.next(true, 1000), "Fresh things are not handed over yet.");
+    for (auto& i : bag.items()) i.state = Bag::State::Carried;
+    int given = 0;
+    for (std::uint64_t t = 2000; t < 9000; t += 16) given += bag.next(true, t) != nullptr;
+    expect(given == 4 && bag.offered() == 4 && !bag.full(), "Four at a time.");
+    expect(!bag.next(false, 9100) && !bag.next(true, 9116), "Only after standing together for a moment.");
+
+    Learned learned;
+    expect(learned.learn(7) && learned.learn(3) && !learned.learn(7) && !learned.learn(0) && learned.knows(3) && !learned.knows(4), "Each kind once.");
+
+    Race race;
+    expect(race.update(1, 1, 5) == -1, "No race, no winner.");
+    race.prepare(1, 2, 3);
+    expect(race.update(1, 1, 5) == -1, "Not before go.");
+    race.go(10);
+    expect(race.update(20, 9, 20) == -1 && race.update(20, 5, 30) == 1 && race.wins[1] == 1 && !race.running, "First there wins, once.");
+
+    Limp limp;
+    expect(!limp.update(100, 200) && limp.update(60, 200) && limp.on && !limp.update(90, 200) && limp.update(110, 200) && !limp.on, "Limps until clearly better.");
+
+    Chaos chaos;
+    expect(chaos.update(true, 0, 1000) == Chaos::Step::Nothing && chaos.update(true, 0, 17000) == Chaos::Step::Begin, "The first one after a while.");
+    expect(chaos.update(true, 0, 20000) == Chaos::Step::Nothing && chaos.update(true, 0, 40000) == Chaos::Step::End, "Each one ends.");
+    expect(chaos.update(true, 0, 40000 + Chaos::kEveryMs) == Chaos::Step::Begin && chaos.event != chaos.last && chaos.update(false, 0, 120000) == Chaos::Step::End,
+           "Never twice the same, and off ends it.");
+
+    Watched watched;
+    expect(watched.update(true, 1000) == Watched::Mood::Calm && watched.update(false, 6000) == Watched::Mood::Calm && watched.update(false, 8000) == Watched::Mood::Nervous &&
+           watched.update(true, 9000) == Watched::Mood::Calm && watched.update(false, 22000) == Watched::Mood::Runs, "Runs when nobody looks.");
+    expect(in_view(0, 5, 0, 1, 20) && !in_view(0, -5, 0, 1, 20) && in_view(0, -2, 0, 1, 20) && !in_view(0, 30, 0, 1, 20), "In front, or right beside.");
+    for (int i = 0; i < 5; ++i) expect(most_health(static_cast<Role>(i), 200) >= 150 && move_rate(static_cast<Role>(i)) > 0.8f, "Every role can play.");
+
+    const auto lines = coop_style::wrap("one two three four five six seven", 0.05f, 0.27f, 0, 3);
+    expect(lines.size() == 3 && lines.back().size() > 3 && coop_style::wrap("", 0.1f, 0.3f, 0, 3).empty() && coop_style::wrap("word", 0.1f, 0.3f, 0, 3).size() == 1,
+           "Long hints go over three lines at most.");
 }
 
 void test_solo_camera_and_testing() {
@@ -2650,7 +2700,7 @@ void test_solo_camera_and_testing() {
     view.clones[1].state = coop_menu::SlotState::Active;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 16; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 17; ++i) menu.Handle(Action::Down);
     menu.Handle(Action::Select);
     menu.Handle(Action::Down);
     const auto control = menu.Handle(Action::Select);
@@ -2682,12 +2732,19 @@ void test_friendly_fire_menu() {
     view.cameraAvailable = true;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 12; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 13; ++i) menu.Handle(Action::Down);
     const auto shows = [&](std::string_view text) {
         const auto layout = menu.Layout();
         return std::any_of(layout.begin(), layout.end(), [text](const auto& cmd) { return cmd.text == text; });
     };
-    expect(shows("Friendly Fire") && shows("OFF"), "The main menu must show Friendly Fire OFF by default.");
+    const auto lit = [&] { // The switch beside Friendly Fire.
+        const auto layout = menu.Layout();
+        const auto row = std::find_if(layout.begin(), layout.end(), [](const auto& cmd) { return cmd.text == "Friendly Fire"; });
+        return row != layout.end() && std::any_of(layout.begin(), layout.end(), [&](const auto& cmd) {
+            return cmd.kind == shvi::ui::DrawCmd::Rect && cmd.color == shvi::ui::Color{255, 112, 122, 255} && std::fabs(cmd.y - row->y) < 0.014f;
+        });
+    };
+    expect(shows("Friendly Fire") && !lit(), "The main menu must show Friendly Fire OFF by default.");
     shvi::ui::InputQueue keyboard(shvi::ui::KeyMap{{}});
     shvi::ui::InputQueue::OnKey(shvi::ui::vk::Return, 1, &keyboard);
     const auto keyCommand = menu.Handle(keyboard.Pop());
@@ -2695,7 +2752,7 @@ void test_friendly_fire_menu() {
            "Keyboard Enter must select the Friendly Fire toggle.");
     view.friendlyFireEnabled = true;
     menu.Update(view);
-    expect(shows("ON"), "The Friendly Fire tag must update without reopening the menu.");
+    expect(lit(), "The Friendly Fire tag must update without reopening the menu.");
     GamepadMenuPoller poller;
     XInputState pads[4]{};
     const bool connected[4]{true, false, false, false};
@@ -3783,7 +3840,7 @@ int main(int argc, char** argv) {
     expect(input_preference_value(InputDevice::None, true) != input_preference_value(InputDevice::None, false),
         "Automatic and unassigned must remain distinct in the profile.");
     const auto borrow = coop_menu::Menu::AppearancePrompt(1, "Aim at an NPC");
-    expect(borrow[1].text == "Borrow appearance for P3", "Confirmation must name the receiving clone.");
+    expect(std::any_of(borrow.begin(), borrow.end(), [](const auto& cmd) { return cmd.text == "Borrow appearance for P3"; }), "Confirmation must name the receiving clone.");
     test_overlay_input();
     test_respawn_recovery();
     test_clone_removal();
@@ -3792,6 +3849,7 @@ int main(int argc, char** argv) {
     test_friendly_fire_aim();
     test_team_aim_pose();
     test_task_registry_pressure();
+    test_crew();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();

@@ -7,6 +7,8 @@
 #include "coop_keyboard.h"
 #include "coop_weapons.h"
 #include "coop_actions.h"
+#include "coop_crew.h"
+#include "coop_style.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -21,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <unordered_set>
 #include <vector>
 
 extern "C" {
@@ -302,6 +305,7 @@ struct CloneInput {
     bool crouchPressed = false;
     bool markPressed = false;
     bool talkPressed = false, insultPressed = false;
+    bool grabDown = false;
     bool teamPressed = false, whistlePressed = false, shoulderPressed = false, lightsPressed = false, sitPressed = false;
     bool catchUpHeld = false;
     bool accel = false;
@@ -775,6 +779,8 @@ public:
     void update(std::uint64_t now) {
         if (untilMs_ && now >= untilMs_) clear();
     }
+
+    bool active() const { return untilMs_ != 0; }
 
     void clear() {
         if (!std::exchange(untilMs_, 0)) return;
@@ -1912,6 +1918,7 @@ struct CloneKeyboardEdges {
         in.shoulderPressed = pressed(Key::Shoulder);
         in.lightsPressed = pressed(Key::Lights);
         in.sitPressed = pressed(Key::Sit);
+        in.grabDown = is(Key::Grab);
         for (int digit = 1; digit <= 9; ++digit) {
             if (digitsPressed & (1u << digit)) {
                 in.weaponSlot = static_cast<coop_keyboard::WeaponSlot>(digit);
@@ -3481,23 +3488,26 @@ void append_mouse_crosshair(shvi::ui::DrawList& out, const CloneSlot& c, const c
     append_hit_marks(out, cursor.x, cursor.y, cursor.aspect, c.hitMarker, now);
 }
 
-void append_key_help(shvi::ui::DrawList& out, const coop_keyboard::Bindings& bindings, shvi::ui::Color accent) {
+// Every key, in two columns, inside one half of the screen.
+void append_key_help(shvi::ui::DrawList& out, const coop_keyboard::Bindings& bindings, shvi::ui::Color accent, coop_split::Rect place = {0.0f, 0.0f, 1.0f, 1.0f}) {
     using namespace shvi::ui;
-    constexpr float left = 0.030f, top = 0.090f, width = 0.230f, row = 0.0235f;
-    const auto rows = static_cast<float>(bindings.keys.size() + 2);
-    out.push_back({DrawCmd::Rect, left, top, width, row * rows + 0.016f, {13, 14, 18, 225}, {}});
-    out.push_back({DrawCmd::Rect, left, top, width, 0.003f, accent, {}});
-    float y = top + 0.010f;
-    const auto line = [&](const std::string& key, const char* label) {
-        out.push_back({DrawCmd::Text, left + 0.008f, y, 0, 0, accent, key, .25f, font::Bold, Align::Left});
-        out.push_back({DrawCmd::Text, left + 0.072f, y, 0, 0, {242, 243, 247, 255}, label, .25f, font::Regular, Align::Left});
-        y += row;
-    };
-    for (std::size_t i = 0; i < bindings.keys.size(); ++i) {
-        line(coop_keyboard::key_name(bindings.keys[i]), coop_keyboard::defaults[i].label);
+    std::vector<std::pair<std::string, std::string>> rows;
+    for (std::size_t i = 0; i < bindings.keys.size(); ++i) rows.emplace_back(coop_keyboard::key_name(bindings.keys[i]), coop_keyboard::defaults[i].label);
+    rows.emplace_back("1 - 5", "Fists, pistol, SMG, shotgun, rifle");
+    rows.emplace_back("6 - 9", "Sniper, heavy, melee, throwable");
+    const std::size_t each = (rows.size() + 1) / 2;
+    const float row = std::min(0.0250f, (place.h - 0.075f) / static_cast<float>(each)), column = 0.205f, width = column * 2.0f + 0.020f;
+    const float height = row * static_cast<float>(each) + 0.046f, left = place.x + (place.w - width) * 0.5f, top = place.y + (place.h - height) * 0.5f;
+    const float scale = std::min(0.25f, row * 10.4f);
+    const coop_style::Painter paint{out};
+    paint.round(left, top, width, height, 0.016f, {36, 20, 46, 236}, {13, 10, 21, 236}, 6);
+    paint.words("P2 controls", left + 0.014f, top + 0.019f, 0.30f, coop_style::white, font::Bold);
+    paint.rect(left + 0.014f + coop_style::width_of("P2 controls", 0.30f, font::Bold) + 0.008f, top + 0.0185f, width - 0.036f - coop_style::width_of("P2 controls", 0.30f, font::Bold), 0.0014f, accent);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const float x = left + 0.014f + column * static_cast<float>(i / each), y = top + 0.036f + row * (static_cast<float>(i % each) + 0.5f);
+        paint.words(rows[i].first, x, y, scale, coop_style::mix(coop_style::pink, coop_style::orange, 0.6f), font::Bold);
+        paint.words(rows[i].second, x + 0.050f, y, scale, coop_style::white);
     }
-    line("1 2 3 4 5", "Fists, pistol, SMG, shotgun, rifle");
-    line("6 7 8 9", "Sniper, heavy, melee, throwable");
 }
 
 // P1's look aim. The gameplay camera rests tilted down by this much, which is a level shot.
@@ -3778,9 +3788,11 @@ struct BrawlNatives {
 };
 
 // Close behind someone who has not noticed anybody.
+float g_takedownReach = 1.0f; // By P2's role.
+
 bool can_take_down(Ref target, Vec3 at, Vec3 from, Ref self, Ref player) {
     const float ox = at.x - from.x, oy = at.y - from.y, distance = std::hypot(ox, oy);
-    if (!(distance > 0.05f) || distance > 2.2f) return false;
+    if (!(distance > 0.05f) || distance > 2.2f * g_takedownReach) return false;
     const Vec3 facing = A::GET_ENTITY_FORWARD_VECTOR(target);
     if (!dispatched() || !finite(facing) || (facing.x * ox + facing.y * oy) / distance < 0.35f) return false;
     for (const Ref teammate : {self, player}) {
@@ -3940,11 +3952,58 @@ public:
         return gaveIn;
     }
 
+    // Someone with his hands up within reach, who is not tied up yet.
+    Ref nearest(Vec3 from, float reach) const {
+        for (const auto& h : held_) {
+            if (h.tied || !A::DOES_ENTITY_EXIST(h.person)) continue;
+            const Vec3 at = A::GET_ENTITY_COORDS(h.person, true);
+            if (finite(at) && dist_sq(at, from) < reach * reach) return h.person;
+        }
+        return {};
+    }
+    void keep(Ref person, std::uint64_t now) {
+        for (auto& h : held_)
+            if (same(h.person, person)) h.untilMs = now + kStayMs, h.watched.seenMs = now;
+    }
+    void tie(Ref person) {
+        for (auto& h : held_)
+            if (same(h.person, person)) h.tied = true;
+    }
+    bool tied(Ref person) const {
+        return std::any_of(held_.begin(), held_.end(), [&](const Held& h) { return h.tied && same(h.person, person); });
+    }
+    void release(Ref person) {
+        for (auto& h : held_)
+            if (same(h.person, person)) h.untilMs = 0;
+    }
+    // Who is watched stays, who is not gets ideas. P2 looks along (fx, fy).
+    void watch(Vec3 p2, float fx, float fy, Vec3 p1, std::uint64_t now) {
+        nervous = false;
+        for (auto& h : held_) {
+            if (h.tied || !h.untilMs || !A::DOES_ENTITY_EXIST(h.person)) continue;
+            const Vec3 at = A::GET_ENTITY_COORDS(h.person, true);
+            if (!finite(at)) continue;
+            const bool seen = (finite(p2) && coop_crew::in_view(at.x - p2.x, at.y - p2.y, fx, fy, 20.0f)) || (finite(p1) && dist_sq(at, p1) < 5.0f * 5.0f);
+            const auto mood = h.watched.update(seen, now);
+            nervous |= mood == coop_crew::Watched::Mood::Nervous;
+            if (mood == coop_crew::Watched::Mood::Runs) h.untilMs = 0, ran = true;
+            else if (seen) {
+                h.untilMs = now + kStayMs;
+                if (canExtend && !h.seated && now - h.extendedMs > 8000) {
+                    if (h.extendedMs) A::UPDATE_TASK_HANDS_UP_DURATION(h.person, static_cast<int>(kStayMs));
+                    h.extendedMs = now;
+                }
+            }
+        }
+    }
+    bool nervous = false, ran = false, canExtend = false;
+
     void update(Vec3 watcher, bool hasIsDead, std::uint64_t now) {
         for (auto it = held_.begin(); it != held_.end();) {
             const bool there = A::DOES_ENTITY_EXIST(it->person), dead = there && hasIsDead && A::IS_ENTITY_DEAD(it->person);
             const Vec3 at = there && !dead ? A::GET_ENTITY_COORDS(it->person, true) : Vec3{NAN, NAN, NAN};
-            const bool left = now >= it->untilMs || !finite(watcher) || (finite(at) && dist_sq(at, watcher) > 28.0f * 28.0f);
+            const float reach = it->tied ? 120.0f : 28.0f;
+            const bool left = (!it->tied && now >= it->untilMs) || !now || !finite(watcher) || (finite(at) && dist_sq(at, watcher) > reach * reach);
             if (there && !dead && !left) {
                 ++it;
                 continue;
@@ -4005,6 +4064,9 @@ private:
         Ref person;
         std::uint64_t untilMs;
         bool robbed, seated;
+        bool tied = false;
+        coop_crew::Watched watched{};
+        std::uint64_t extendedMs = 0;
     };
     std::uint64_t nextFreeMs_ = 0;
     bool holds(Ref person) const {
@@ -4031,6 +4093,12 @@ Hunger hunger_of(Ref ped, bool hasMax) {
     if (!dispatched() || out.most < 50 || out.most > 5000) out.most = 200;
     return out;
 }
+
+constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
+    {90, 235, 255, 245}, {95, 245, 130, 245}, {255, 185, 70, 245}, {245, 110, 235, 245}
+}};
+
+#include "coop_crew.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
@@ -4062,6 +4130,42 @@ void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float di
     out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.028f, {12, 14, 18, 200}, {}});
     out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.003f, color, {}});
     out.push_back({Cmd::Text, at.x - 0.024f, at.y - 0.008f, 0, 0, color, label});
+}
+
+// How the job went. `strength` goes to 0 as it leaves.
+void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, const std::array<int, 2>& won, const coop_split::Rect& place, float strength) {
+    namespace look = coop_style;
+    const look::Painter paint{out, std::min(1.0f, strength)};
+    constexpr float width = 0.300f, height = 0.176f;
+    const float left = place.x + (place.w - width) * 0.5f, top = place.y + std::max(0.04f, place.h * 0.29f), middle = left + width * 0.5f;
+    paint.round(left - 0.0008f, top - 0.0014f, width + 0.0016f, height + 0.0028f, 0.0180f, {255, 255, 255, 40}, {255, 255, 255, 12}, 6);
+    paint.round(left, top, width, height, 0.0166f, {40, 22, 50, 238}, {13, 10, 21, 238}, 6);
+    paint.sunset(left + 0.010f, top + 0.040f, width - 0.020f, 0.0022f, look::pink, look::orange, 20);
+    paint.words("JOB DONE", left + 0.014f, top + 0.021f, 0.36f, look::white, look::font::Bold);
+    char words[96];
+    std::snprintf(words, sizeof(words), "%d:%02d   %s", r.seconds / 60, r.seconds % 60, r.noticed ? "Noticed" : "Nobody noticed");
+    paint.words(words, left + width - 0.014f, top + 0.021f, 0.27f, r.noticed ? look::soft : look::good, look::font::Bold, look::Align::Right);
+    // The grade.
+    const auto ink = r.grade == 'S' ? look::orange : r.grade == 'A' ? look::good : r.grade == 'B' ? look::blue : r.grade == 'C' ? look::soft : look::bad;
+    paint.words(std::string(1, r.grade), left + 0.036f, top + 0.088f, 1.20f, ink, look::font::Display, look::Align::Center);
+    paint.words(std::to_string(r.score) + " points", left + 0.036f, top + 0.131f, 0.24f, look::soft, look::font::Regular, look::Align::Center);
+    // Side by side.
+    const float names = left + 0.080f, one = left + 0.195f, two = left + 0.255f;
+    paint.words("P1", one, top + 0.058f, 0.27f, kPlayerColors[0], look::font::Bold, look::Align::Center);
+    paint.words("P2", two, top + 0.058f, 0.27f, kPlayerColors[1], look::font::Bold, look::Align::Center);
+    const auto row = [&](int i, const char* name, int a, int b) {
+        const float y = top + 0.080f + 0.0205f * static_cast<float>(i);
+        paint.words(name, names, y, 0.26f, look::soft);
+        paint.words(std::to_string(a), one, y, 0.28f, a > b ? look::white : look::soft, a > b ? look::font::Bold : look::font::Regular, look::Align::Center);
+        paint.words(std::to_string(b), two, y, 0.28f, b > a ? look::white : look::soft, b > a ? look::font::Bold : look::font::Regular, look::Align::Center);
+    };
+    row(0, "Down", r.sides[0].kills, r.sides[1].kills);
+    row(1, "Quietly", r.sides[0].quiet, r.sides[1].quiet);
+    row(2, "Headshots", r.sides[0].heads, r.sides[1].heads);
+    if (r.tied) std::snprintf(words, sizeof(words), "%d tied up   |   ", r.tied);
+    else words[0] = 0;
+    const std::string verdict = r.carried < 0 ? "Even teamwork" : std::string(r.carried ? "P2" : "P1") + " carried";
+    paint.words(words + verdict + "   |   Carries  " + std::to_string(won[0]) + " : " + std::to_string(won[1]), middle, top + height - 0.018f, 0.25f, look::white, look::font::Bold, look::Align::Center);
 }
 
 // Marked enemies, through walls: yellow until they notice someone, then red.
@@ -4459,7 +4563,7 @@ bool try_clone_ground_pickup(CloneSlot& c, Vec3 cpos, Ref player, Vec3 ppos,
                              bool hasPickupObjExist, bool hasIsAttached, bool hasDeleteObj,
                              bool hasSetMission, bool hasSetVisible, bool hasSetHealth,
                              bool hasGiveWpnCol, bool hasSetAmmoByType, bool hasRecAmmo, bool hasRefill,
-                             bool& outScheduleWeaponSync) {
+                             bool& outScheduleWeaponSync, Crew* crew = nullptr, bool toBag = false) {
     if (!hasPickupObjExist || !valid(c.actor) || !finite(cpos)) return false;
     if (now - c.lastPickupCheckMs < 250) return false;
     c.lastPickupCheckMs = now;
@@ -4487,6 +4591,10 @@ bool try_clone_ground_pickup(CloneSlot& c, Vec3 cpos, Ref player, Vec3 ppos,
     }
     if (!valid(bestObj)) return false;
 
+    if (shareWithTeam && toBag && crew) { // P1 cannot take it now: it would be left behind.
+        if (crew->stash(bestObj, true, now)) show_notice(c, "In the bag (" + std::to_string(crew->bag.carried()) + ")", now);
+        return true;
+    }
     if (shareWithTeam && valid(player) && finite(ppos)) {
         // Move the pickup to the protagonist so the game natively awards money/health/ammo/weapons to the team
         A::SET_ENTITY_COORDS(bestObj, ppos, false, false, false, false, -1.0f);
@@ -4959,9 +5067,6 @@ struct PlayerIndicators {
     }
 };
 
-constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
-    {90, 235, 255, 245}, {95, 245, 130, 245}, {255, 185, 70, 245}, {245, 110, 235, 245}
-}};
 
 shvi::ui::Color health_color(float fraction) {
     const auto mix = [](int a, int b, float t) { return static_cast<std::uint8_t>(a + (b - a) * t); };
@@ -4993,7 +5098,7 @@ void append_health_hud(shvi::ui::DrawList& out, const PlayerIndicators& players,
         const bool ammo = !slot.ammo.empty() || slot.unlimited;
         if (!bar && !ammo) continue;
         const float height = bar && ammo ? .044f : .026f;
-        out.push_back({DrawCmd::Rect, left, y, width, height, {13, 14, 18, 195}, {}});
+        out.push_back({DrawCmd::Rect, left, y, width, height, {20, 14, 30, 205}, {}});
         out.push_back({DrawCmd::Text, left + .006f, y + .004f, 0, 0, kPlayerColors[i],
                        coop_menu::kPlayerTags[i], .25f, font::Bold, Align::Left});
         if (bar) {
@@ -5181,18 +5286,33 @@ struct QuietHud {
             c.a = static_cast<std::uint8_t>(static_cast<float>(c.a) * shown * strength);
             return c;
         };
-        constexpr float width = 0.092f, height = 0.0065f;
+        const coop_style::Painter paint{out};
+        constexpr float width = 0.098f, height = 0.0090f;
         if (health && slot.gauge.maximum) {
-            const float left = right - width, top = bottom - height;
-            const Color fill = slot.gauge.fraction < 0.3f ? Color{235, 72, 66, 255} : Color{240, 242, 246, 235};
-            out.push_back({DrawCmd::Rect, left - 0.0008f, top - 0.0014f, width + 0.0016f, height + 0.0028f, ink({0, 0, 0, 110}), {}});
-            out.push_back({DrawCmd::Rect, left, top, width * std::clamp(slot.gauge.fraction, 0.0f, 1.0f), height, ink(fill), {}});
-            out.push_back({DrawCmd::Rect, left - 0.0034f, top - 0.0014f, 0.0018f, height + 0.0028f, ink(accent), {}});
+            const float left = right - width, top = bottom - height, part = std::clamp(slot.gauge.fraction, 0.0f, 1.0f);
+            const bool low = part < 0.3f;
+            paint.round(left - 0.0010f, top - 0.0018f, width + 0.0020f, height + 0.0036f, 0.0050f, ink({10, 8, 18, 150}), 2);
+            // Four parts, so it can be read at a glance.
+            for (int i = 0; i < 4; ++i) {
+                constexpr float gap = 0.0010f, each = (width - 3.0f * gap) / 4.0f;
+                const float x = left + static_cast<float>(i) * (each + gap), fill = std::clamp(part * 4.0f - static_cast<float>(i), 0.0f, 1.0f);
+                paint.rect(x, top, each, height, ink({255, 255, 255, 30}));
+                const float from = static_cast<float>(i) / 4.0f;
+                paint.sunset(x, top, each * fill, height, ink(low ? coop_style::bad : coop_style::mix(coop_style::white, accent, from * 0.8f)),
+                             ink(low ? coop_style::orange : coop_style::mix(coop_style::white, accent, (from + 0.25f * fill) * 0.8f)), 3);
+            }
         }
         if (showAmmo && !slot.ammo.empty()) {
-            const Color color = slot.empty ? Color{255, 92, 84, 255} : Color{245, 246, 250, 245};
-            const std::string words = slot.ammo + (slot.unlimited ? " +" : "");
-            out.push_back({DrawCmd::Text, right, bottom - 0.0370f, 0, 0, ink(color), words, 0.36f, font::Bold, Align::Right});
+            // The clip large, the rest small behind it.
+            const auto cut = slot.ammo.find_first_of("/|");
+            std::string clip = slot.ammo.substr(0, cut), rest = cut == std::string::npos ? "" : slot.ammo.substr(cut + 1);
+            while (!clip.empty() && clip.back() == ' ') clip.pop_back();
+            while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+            if (slot.unlimited) rest = rest.empty() ? "+" : rest + " +";
+            const float middle = bottom - 0.0300f, behind = rest.empty() ? 0.0f : coop_style::width_of(rest, 0.28f, font::Regular) + 0.006f;
+            if (!rest.empty()) paint.shadowed(rest, right, middle + 0.0035f, 0.28f, ink({214, 208, 226, 220}), font::Regular, Align::Right);
+            const bool number = !clip.empty() && clip[0] >= '0' && clip[0] <= '9';
+            paint.shadowed(clip, right - behind, number ? middle : middle + 0.0030f, number ? 0.46f : 0.29f, ink(slot.empty ? coop_style::bad : coop_style::white), font::Bold, Align::Right);
         }
     }
 };
@@ -5875,13 +5995,18 @@ void run(void*) {
     int frameCap = coop_setting_is(coopIni, coop_tactics::cap_setting, "120") ? 120 : coop_setting_is(coopIni, coop_tactics::cap_setting, "90") ? 90 : 60;
     using coop_tactics::Extra;
     coop_tactics::Switches extras{};
-    for (std::size_t i = 0; i < extras.size(); ++i) extras[i] = !coop_setting_is(coopIni, coop_tactics::switches[i].setting, "off");
+    for (std::size_t i = 0; i < extras.size(); ++i) extras[i] = coop_tactics::switches[i].startsOff ? coop_setting_is(coopIni, coop_tactics::switches[i].setting, "on") : !coop_setting_is(coopIni, coop_tactics::switches[i].setting, "off");
     const auto extra = [&extras](Extra e) { return extras[coop_tactics::at(e)]; };
     coop_tactics::Countdown countdown;
     coop_tactics::SyncShot syncShot;
     coop_tactics::Ping ping;
     coop_tactics::Raid raid;
     coop_tactics::Lure lure;
+    Crew crew;
+    std::unordered_set<std::string> crewTried;
+    for (std::size_t i = 0; i < coop_crew::role_keys.size(); ++i)
+        if (coop_setting_is(coopIni, coop_crew::role_setting, coop_crew::role_keys[i])) crew.role = static_cast<coop_crew::Role>(i);
+    crew.load(coopIni.parent_path() / "coop_loot.txt");
     Ref lured{};
     bool whistleTried = false, sitGround = true;
     int owedCash = 0;
@@ -6359,6 +6484,36 @@ void run(void*) {
     holdups.natives = {has("TASK_HANDS_UP"), hasBlockAI, has("IS_PED_ARMED"), hasPedInCombat, has("GET_PED_MONEY") && has("SET_PED_MONEY"),
                        has("CREATE_PICKUP") && has("DOES_PICKUP_EXIST"), hasClearTask, has("IS_PED_USING_ANY_SCENARIO")};
     holdups.enabled = !coop_setting_is(coopIni, coop_actions::holdup_setting, "off");
+    holdups.canExtend = has("UPDATE_TASK_HANDS_UP_DURATION");
+    {
+        auto& n = crew.natives;
+        n.attach = has("ATTACH_ENTITY_TO_ENTITY") && has("DETACH_ENTITY") && has("IS_ENTITY_ATTACHED") && has("SET_ENTITY_COORDS");
+        n.velocity = has("SET_ENTITY_VELOCITY");
+        n.bodies = hasIsDead && has("GET_ENTITY_FORWARD_VECTOR") && has("IS_PED_IN_ANY_VEHICLE") && has("IS_ENTITY_ATTACHED") && (n.velocity || n.attach);
+        n.visible = has("SET_ENTITY_VISIBLE") && has("IS_ENTITY_VISIBLE") && has("DOES_PICKUP_OBJECT_EXIST") && has("GET_ENTITY_MODEL");
+        n.carriable = has("GET_IS_CARRIABLE_ENTITY");
+        n.looting = has("GET_LOOTING_PICKUP_TARGET_ENTITY");
+        n.interaction = has("GET_PLAYER_INTERACTION_TARGET_ENTITY");
+        n.item = has("IS_PED_RUNNING_TASK_ITEM_INTERACTION");
+        n.mission = has("SET_ENTITY_AS_MISSION_ENTITY") && has("IS_ENTITY_A_MISSION_ENTITY");
+        n.ground = has("PLACE_OBJECT_ON_GROUND_PROPERLY");
+        n.isObject = has("IS_ENTITY_AN_OBJECT");
+        n.cuff = has("CUFF_PED");
+        n.cower = has("TASK_COWER");
+        n.stand = has("TASK_STAND_STILL");
+        n.timeScale = has("SET_TIME_SCALE");
+        n.limp = has("_FAKE_SET_PED_LOCO_INJURED");
+        n.gravity = has("SET_GRAVITY_LEVEL");
+        n.panic = has("SET_ALL_RANDOM_PEDS_FLEE_THIS_FRAME");
+        n.storm = has("FORCE_LIGHTNING_FLASH");
+        n.force = has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS");
+        n.rate = has("SET_PED_MOVE_RATE_OVERRIDE");
+        n.stealth = has("WAS_PED_KILLED_BY_STEALTH");
+        n.takedown = has("WAS_PED_KILLED_BY_TAKEDOWN");
+        n.head = has("_PED_WAS_KILLED_BY_HEADSHOT");
+        n.source = has("GET_PED_SOURCE_OF_DEATH");
+        n.most = has("GET_ENTITY_MAX_HEALTH");
+    }
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
     const TackleNatives tackleNatives{hasJump, has("TASK_KNOCKED_OUT"), hasApplyForce, has("SET_PED_CAN_RAGDOLL"), hasApplyDmg, hasHeading};
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
@@ -6509,6 +6664,7 @@ void run(void*) {
         if (dt > 0.1f) dt = 0.1f;
         if (dt < 0.004f) dt = 0.004f;
 
+        crew.check_time(tNow);
         player = A::PLAYER_PED_ID();
         const auto player_foot_tasks_available = [&] {
             return valid(player) && !boarding.pending() &&
@@ -6980,6 +7136,7 @@ void run(void*) {
                 view.stopWarp = split.stopWarp;
                 view.splitWorld = split.world;
                 view.extras = extras;
+                view.role = crew.role;
                 view.sharpness = split.sharpness;
                 view.splitFov = split.fov;
                 view.prompts = split.prompts;
@@ -7207,7 +7364,7 @@ void run(void*) {
                         carPower = carPower == 0 ? 15 : carPower == 15 ? 30 : carPower == 30 ? 50 : 0;
                         for (auto& c : clones) { // Applies at once to the car they are in.
                             if (hasTopSpeed && valid(c.boostedCar) && A::DOES_ENTITY_EXIST(c.boostedCar))
-                                A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, static_cast<float>(carPower));
+                                A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, static_cast<float>(coop_crew::car_power(crew.role, carPower)));
                         }
                         if (!save_coop_setting(coopIni, "p2_car_power", std::to_string(carPower).c_str()))
                             set_status("Car power changed, save failed");
@@ -7248,10 +7405,16 @@ void run(void*) {
                         split.detailTried |= index == coop_tactics::at(Extra::KeepDetail);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
+                        if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
                         if (!save_coop_setting(coopIni, coop_tactics::switches[index].setting, extras[index] ? "on" : "off"))
                             set_status("Setting changed, save failed");
                         break;
                     }
+                    case coop_menu::Operation::CycleRole:
+                        crew.role = coop_crew::next(crew.role);
+                        if (!save_coop_setting(coopIni, coop_crew::role_setting, coop_crew::role_keys[static_cast<std::size_t>(crew.role)]))
+                            set_status("Setting changed, save failed");
+                        break;
                     case coop_menu::Operation::CyclePrompts:
                         split.prompts = coop_prompts::next(split.prompts);
                         split.promptsByKey = false;
@@ -8690,7 +8853,7 @@ void run(void*) {
             }
             const auto kind = hasWpnGroup && is_firearm_weapon(c.lastEquippedWeapon) ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
             const auto gun = kind == joaat("GROUP_SNIPER") ? coop_tactics::Gun::Sniper : kind == joaat("GROUP_RIFLE") ? coop_tactics::Gun::Rifle : coop_tactics::Gun::Other;
-            split.camera.aimFov = coop_tactics::aim_fov(gun, coop_split::FollowCamera::kAimFov);
+            split.camera.aimFov = coop_crew::sight(crew.role, coop_tactics::aim_fov(gun, coop_split::FollowCamera::kAimFov));
             split.camera.aimDistance = coop_tactics::aim_distance(gun);
             split.camera.drop = !riding && (c.crouch.on || (c.cover.active && c.cover.manual)) ? 0.34f : 0.0f;
             split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
@@ -9049,6 +9212,12 @@ void run(void*) {
             if (!A::DOES_ENTITY_EXIST(person)) return false;
             if (hasIsDead && A::IS_ENTITY_DEAD(person)) {
                 ++fallen;
+                crew.down(person, player, clones, mark.alert);
+                return false;
+            }
+            if (holdups.tied(person)) { // As good as down.
+                ++fallen;
+                crew.tied_up();
                 return false;
             }
             mark.alert = hasPedInCombat && (A::IS_PED_IN_COMBAT(person, player) ||
@@ -9056,10 +9225,16 @@ void run(void*) {
             return true;
         });
         using News = coop_tactics::Raid::News;
+        if (!raid.startedMs) crew.begin_job();
+        crew.hurt(0, valid(player) ? A::GET_ENTITY_HEALTH(player) : 0);
+        if (!clones.empty() && valid(clones[0].actor)) crew.hurt(1, A::GET_ENTITY_HEALTH(clones[0].actor));
         if (const auto news = raid.update(static_cast<int>(marks.marks().size()), marks.alerted(), fallen, tNow); news == News::Noticed) {
             toast = {"They know you are here!", tNow + 2600, true};
+            crew.slow_down(0.35f, 1100, extra(Extra::SlowMoments), tNow);
         } else if (news == News::Done) {
-            toast = {raid.summary(tNow), tNow + 6000, false};
+            if (extra(Extra::JobScore)) crew.finish_job(raid.noticed, tNow - raid.startedMs, tNow);
+            else toast = {raid.summary(tNow), tNow + 6000, false};
+            crew.slow_down(0.30f, 900, extra(Extra::SlowMoments), tNow);
             raid = {};
         }
         if (canAim && coopCam.active) {
@@ -9360,7 +9535,7 @@ void run(void*) {
             std::snprintf(line, sizeof(line), "story_probe: %s drove at up to %.0f km/h, the car's own limit is %.0f",
                           coop_menu::slot_tag(c.slotId), c.fastest * 3.6f, c.carLimit * 3.6f);
             api->log(line);
-            if (there && hasTopSpeed && carPower) A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, 0.0f);
+            if (there && hasTopSpeed && coop_crew::car_power(crew.role, carPower)) A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, 0.0f);
             c.boostedCar = {};
         }
         for (auto& c : clones) {
@@ -9394,8 +9569,18 @@ void run(void*) {
             const auto name = [&](coop_keyboard::Action a) { return coop_keyboard::key_name(cloneKeys.bindings[a]); };
             const bool p1Shot = hasShootingCheck && A::IS_PED_SHOOTING(player);
             if (keyboardInput.teamPressed) {
-                if (c.wasAiming) syncShot.toggle(tNow);
-                else countdown.toggle(tNow);
+                if (c.wasAiming) {
+                    syncShot.toggle(tNow);
+                } else {
+                    countdown.toggle(tNow);
+                    const Vec3 goal{ping.x, ping.y, ping.z};
+                    crew.race.cancel();
+                    if (countdown.running(tNow) && extra(Extra::Races) && ping.shown(tNow) && finite(ppos) && finite(clonePositions[i]) &&
+                        dist_sq(goal, ppos) > coop_crew::Race::kFar * coop_crew::Race::kFar && dist_sq(goal, clonePositions[i]) > coop_crew::Race::kFar * coop_crew::Race::kFar) {
+                        crew.race.prepare(ping.x, ping.y, ping.z);
+                        toast = {"Race to the mark!", tNow + 2400, false};
+                    }
+                }
             }
             syncFire = syncShot.update(c.wasAiming, p1Shot, tNow);
             if (keyboardInput.shoulderPressed && split.live) split.camera.side = -split.camera.side;
@@ -9445,6 +9630,72 @@ void run(void*) {
                     show_notice(c, "Nobody around to hear that", tNow);
                 }
             }
+        }
+        {
+            CrewFrame f;
+            const auto it = std::find_if(clones.begin(), clones.end(), [&](const CloneSlot& c) {
+                return activeDevice(c) == InputDevice::Keyboard && !same(c.actor, player) && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor);
+            });
+            if (it != clones.end() && !(hasIsDead && A::IS_ENTITY_DEAD(it->actor))) {
+                const auto index = static_cast<std::size_t>(it - clones.begin());
+                f.p2 = &*it;
+                f.p2At = clonePositions[index];
+                f.p2Riding = cloneInVehList[index];
+                f.quiet = !it->wasAiming && !valid(it->brawl.target) && !it->tackle.running(tNow) && !menu.IsOpen();
+            }
+            f.player = player;
+            f.p1At = ppos;
+            f.dx = split.live ? split.p2.forward.x : camFx, f.dy = split.live ? split.p2.forward.y : camFy;
+            if (const float length = std::hypot(f.dx, f.dy); length > 0.01f) f.dx /= length, f.dy /= length;
+            f.p1Riding = playerInVeh;
+            f.p1Down = protDeadNow;
+            f.p1Calm = finite(ppos) && split.p1Carried.known && split.p1Carried.speed() < 2.2f && tNow >= split.p1BusyUntilMs;
+            f.p1Player = !protDeadNow && valid(player);
+            f.hints = extra(Extra::Hints);
+            f.now = tNow;
+            const auto begin = [&](const char* setting) {
+                if (crewTried.insert(setting).second) trial.begin(setting, tNow);
+            };
+            crew.key = coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Grab]);
+            crew.takeKey = coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Interact]);
+            if (holdups.count()) {
+                holdups.watch(f.p2At, f.dx, f.dy, ppos, tNow);
+                if (std::exchange(holdups.ran, false)) toast = {"Someone runs! Keep an eye on them", tNow + 3000, true};
+            }
+            const bool leaves = keyboardInput.vehTogglePressed || keyboardInput.jumpPressed;
+            if (crew.burdened() && leaves) crew.let_go(holdups, f, true);
+            crew.grab(f, gameFocused && !navigating && keyboardInput.grabDown, holdups, extra(Extra::Bodies), extra(Extra::Hostages), clones, begin);
+            if (crew.dragging()) { // Both hands are full.
+                keyboardInput.aim = keyboardInput.fire = keyboardInput.mouseAim = keyboardInput.sprint = keyboardInput.crouchPressed = keyboardInput.coverPressed = false;
+                keyboardInput.walk = true;
+            } else if (crew.shielded()) {
+                keyboardInput.sprint = keyboardInput.crouchPressed = keyboardInput.coverPressed = false;
+            }
+            const bool takes = f.p2 && keyboardInput.interactPressed && crew.offering();
+            if (!crew.watches && extra(Extra::Loot) && split.live && tNow - split.liveSinceMs > 62000 && !trial.active()) {
+                trial.begin("p2_bag", tNow);
+                crew.watches = true;
+            }
+            crew.loot(f, extra(Extra::Loot) && clonePickupsEnabled, f.p2 && keyboardInput.interactPressed && f.quiet && !holdups.count(), begin);
+            if (takes) keyboardInput.interactPressed = false;
+            crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
+            if (f.p2) crew.apply_role(f.p2->actor);
+            g_takedownReach = coop_crew::takedown_reach(crew.role);
+            if (crew.race.ready && !countdown.running(tNow)) crew.race.cancel();
+            if (crew.race.ready && std::string_view(countdown.words(tNow)) == "GO") crew.race.go(tNow);
+            if (crew.race.running) {
+                ping = {crew.race.x, crew.race.y, crew.race.z, tNow};
+                const Vec3 goal{crew.race.x, crew.race.y, crew.race.z};
+                const auto away = [&](Vec3 at, bool riding) { return finite(at) ? std::max(0.0f, std::sqrt(dist_sq(at, goal)) - (riding ? 5.0f : 0.0f)) : 1e9f; };
+                if (const int won = crew.race.update(away(ppos, playerInVeh), away(f.p2At, f.p2Riding), tNow); won >= 0) {
+                    char words[80];
+                    std::snprintf(words, sizeof(words), "P%d wins the race!  %d : %d", won + 1, crew.race.wins[0], crew.race.wins[1]);
+                    toast = {words, tNow + 6000, false};
+                    api->log((std::string("story_probe: ") + words).c_str());
+                    ping = {};
+                }
+            }
+            if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
         }
         if (lure.state != coop_tactics::Lure::State::None) {
             const bool there = valid(lured) && A::DOES_ENTITY_EXIST(lured) && !(hasIsDead && A::IS_ENTITY_DEAD(lured));
@@ -9522,12 +9773,14 @@ void run(void*) {
             }
 
             // Ground item pickups for clones (optional team sharing from Co-op menu)
+            const bool pickupsToBag = activeDevice(c) == InputDevice::Keyboard && extra(Extra::Loot) && split.p1Carried.known &&
+                (playerInVeh || protDeadNow || split.p1Carried.speed() > 7.5f || (finite(cpos) && finite(ppos) && dist_sq(cpos, ppos) > 40.0f * 40.0f));
             if (!inVeh && clonePickupsEnabled && !menu.IsOpen() && finite(cpos)) {
                 bool scheduleSync = false;
                 if (try_clone_ground_pickup(c, cpos, player, ppos, clones, sharePickupsEnabled, tNow,
                                             hasPickupObjExist, hasIsAttached, hasDeleteObj, hasSetMission,
                                             hasSetVisible, hasSetHealth, hasGiveWpnCol, hasSetAmmoByType,
-                                            hasRecAmmo, hasRefill, scheduleSync) && scheduleSync) {
+                                            hasRecAmmo, hasRefill, scheduleSync, &crew, pickupsToBag) && scheduleSync) {
                     pendingTeamWeaponSyncAtMs = tNow + 450;
                 }
             }
@@ -9937,7 +10190,7 @@ void run(void*) {
                     if (try_clone_ground_pickup(c, cpos, player, ppos, clones, sharePickupsEnabled, tNow,
                                                 hasPickupObjExist, hasIsAttached, hasDeleteObj, hasSetMission,
                                                 hasSetVisible, hasSetHealth, hasGiveWpnCol, hasSetAmmoByType,
-                                                hasRecAmmo, hasRefill, scheduleSync) && scheduleSync) {
+                                                hasRecAmmo, hasRefill, scheduleSync, &crew, pickupsToBag) && scheduleSync) {
                         c.wantsPickedUpGun = keyboardClone;
                         pendingTeamWeaponSyncAtMs = tNow + 450;
                     }
@@ -10393,9 +10646,9 @@ void run(void*) {
                             c.boostedCar = veh;
                             c.fastest = 0.0f;
                             c.carLimit = hasEstimatedSpeed ? A::GET_VEHICLE_ESTIMATED_MAX_SPEED(veh) : 0.0f;
-                            if (hasTopSpeed && carPower) {
+                            if (const int power = coop_crew::car_power(crew.role, carPower); hasTopSpeed && power) {
                                 log_first_use("extra car power");
-                                A::MODIFY_VEHICLE_TOP_SPEED(veh, static_cast<float>(carPower));
+                                A::MODIFY_VEHICLE_TOP_SPEED(veh, static_cast<float>(power));
                             }
                         }
                         // Apply speed-sensitive, rate-limited steering after each task refresh.
@@ -10703,7 +10956,7 @@ void run(void*) {
                     sprinting, !hasIsSprinting || (sprinting && A::IS_PED_SPRINTING(c.actor)), tNow);
                 const bool running = steering && !in.walk && !c.crouch.on && c.wasMoving && hasEntitySpeed;
                 const float keep = c.steady.update(running ? A::GET_ENTITY_SPEED(c.actor) : 0.0f, running, dt);
-                const float wantRate = std::min((c.sprintBoost.active ? 1.3f : 1.0f) * keep, 1.5f);
+                const float wantRate = std::min((c.sprintBoost.active ? 1.3f : 1.0f) * keep * (crew.rushes() ? 1.45f : coop_crew::move_rate(crew.role)), 1.6f);
                 if (rate || std::fabs(wantRate - c.moveRate) > 0.01f) {
                     c.moveRate = wantRate;
                     A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, wantRate);
@@ -11019,20 +11272,41 @@ void run(void*) {
                         if (extra(Extra::Toasts) && friendSlot.gauge.maximum && friendSlot.gauge.fraction > 0.0f && friendSlot.gauge.fraction < 0.45f) {
                             const float x = place.x + 0.014f, y = place.y + 0.030f;
                             const auto accent = kPlayerColors[eye ? 0 : c.slotId + 1];
-                            reticles.push_back({shvi::ui::DrawCmd::Text, x, y - 0.010f, 0, 0, accent, std::string(eye ? "P1" : "P2") + " is hurt", 0.26f, shvi::ui::font::Bold, shvi::ui::Align::Left});
-                            reticles.push_back({shvi::ui::DrawCmd::Rect, x, y + 0.013f, 0.052f, 0.0045f, {0, 0, 0, 120}, {}});
-                            reticles.push_back({shvi::ui::DrawCmd::Rect, x, y + 0.013f, 0.052f * friendSlot.gauge.fraction, 0.0045f, {235, 72, 66, 255}, {}});
+                            const coop_style::Painter paint{reticles};
+                            paint.round(x, y - 0.016f, 0.066f, 0.040f, 0.007f, coop_style::glassTop, coop_style::glass, 3);
+                            paint.words(std::string(eye ? "P1" : "P2") + " is hurt", x + 0.006f, y - 0.002f, 0.25f, accent, shvi::ui::font::Bold);
+                            paint.rect(x + 0.006f, y + 0.013f, 0.054f, 0.0045f, {255, 255, 255, 34});
+                            paint.sunset(x + 0.006f, y + 0.013f, 0.054f * friendSlot.gauge.fraction, 0.0045f, coop_style::bad, coop_style::orange, 6);
                         }
                         const auto announce = [&](const std::string& words, float height, float size, shvi::ui::Color ink) {
-                            reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * height, 0, 0, ink, words, size, shvi::ui::font::Bold, shvi::ui::Align::Center});
+                            coop_style::Painter{reticles}.shadowed(words, place.x + place.w * 0.5f, place.y + place.h * height, size, ink);
+                        };
+                        const auto box = [&](const std::string& words, float height, float scale, shvi::ui::Color accent, std::uint64_t untilMs) {
+                            const float left = untilMs > tNow ? static_cast<float>(untilMs - tNow) / 300.0f : 0.0f;
+                            coop_style::Painter{reticles, std::min(1.0f, left)}.pill(words, place.x + place.w * 0.5f, place.y + place.h * height, scale, accent);
                         };
                         if (countdown.running(tNow)) {
                             const float left = 1.0f - countdown.phase(tNow);
                             announce(countdown.words(tNow), 0.26f, 0.80f + 0.35f * left, {255, 255, 255, static_cast<unsigned char>(90.0f + 160.0f * left)});
                         }
-                        if (syncShot.armed()) announce(eye ? "Fires when P1 fires" : "P2 fires with you", 0.66f, 0.30f, {96, 220, 255, 240});
+                        if (syncShot.armed()) box(eye ? "Fires when P1 fires" : "P2 fires with you", 0.67f, 0.29f, coop_style::blue, tNow + 1000);
                         if (extra(Extra::Toasts) && tNow < toast.untilMs)
-                            announce(toast.words, 0.17f, 0.38f, toast.bad ? shvi::ui::Color{255, 84, 70, 255} : shvi::ui::Color{150, 236, 150, 255});
+                            box(toast.words, 0.19f, 0.34f, toast.bad ? coop_style::bad : coop_style::good, toast.untilMs);
+                        if (crew.card && tNow < crew.cardUntilMs) append_job_card(reticles, *crew.card, crew.jobsWon, place, static_cast<float>(crew.cardUntilMs - tNow) / 400.0f);
+                        if (eye) {
+                            // What P2 has on his hands, at the bottom left of his half.
+                            float y = place.y + place.h - 0.034f;
+                            const auto chip = [&](const std::string& words, shvi::ui::Color accent) {
+                                const coop_style::Painter paint{reticles};
+                                const float wide = coop_style::width_of(words, 0.25f, shvi::ui::font::Bold) + 0.015f, x = place.x + 0.016f;
+                                paint.round(x, y - 0.013f, wide, 0.026f, 0.006f, coop_style::glassTop, coop_style::glass, 3);
+                                paint.rect(x + 0.0030f, y - 0.0065f, 0.0014f, 0.013f, accent);
+                                paint.words(words, x + 0.0085f, y, 0.25f, coop_style::white, shvi::ui::font::Bold);
+                                y -= 0.031f;
+                            };
+                            if (const auto things = crew.bag.carried()) chip("Bag  " + std::to_string(things) + " / " + std::to_string(coop_crew::Bag::kMost), coop_style::orange);
+                            if (const auto held = holdups.count()) chip(holdups.nervous ? "Watch them!" : std::to_string(held) + " held up", holdups.nervous ? coop_style::bad : coop_style::good);
+                        }
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
                                                 "Low frame rate, and each player gets half of it. Try less traffic and fewer people in F10", 0.32f, 0, shvi::ui::Align::Center});
@@ -11080,9 +11354,6 @@ void run(void*) {
                                 coop_menu::Menu::AppendReticle(reticles, sx, sy, color, coop_menu::slot_tag(c.slotId));
                         }
                         const auto& s = pane.source;
-                        const auto say = [&](const std::string& words, float height, shvi::ui::Color ink) {
-                            reticles.push_back({shvi::ui::DrawCmd::Text, s.x + s.w * 0.5f, s.y + s.h * height, 0, 0, ink, words, 0.35f, 0, shvi::ui::Align::Center});
-                        };
                         if (extra(Extra::TargetInfo) && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
                             const auto body = hunger_of(c.lastAimLock, hasMaxHealth);
                             const Vec3 there = A::GET_ENTITY_COORDS(c.lastAimLock, true);
@@ -11100,18 +11371,15 @@ void run(void*) {
                             using Key = coop_keyboard::Action;
                             const auto key = [&](Key a) { return coop_keyboard::key_name(cloneKeys.bindings[a]); };
                             if (c.wasAiming && c.reloadCapacity > 3 && c.shotsSinceReload * 4 >= c.reloadCapacity * 3 && tNow >= c.reloadUntilMs)
-                                say(key(Key::Reload) + ": reload", 0.60f, {255, 192, 104, 255});
+                                coop_style::Painter{reticles}.pill(key(Key::Reload) + ": reload", s.x + s.w * 0.5f, s.y + s.h * 0.62f, 0.28f, coop_style::orange);
                             else if (c.wasAiming && !syncShot.armed() && valid(c.lastAimLock) && !marks.marks().empty() && !marks.alerted())
-                                say(key(Key::Team) + ": fire together with P1", 0.66f, {200, 204, 212, 200});
+                                coop_style::Painter{reticles}.pill(key(Key::Team) + ": fire together with P1", s.x + s.w * 0.5f, s.y + s.h * 0.67f, 0.28f, coop_style::blue);
                         }
-                        if (tNow < c.noticeUntilMs) say(c.notice, 0.80f, color);
-                        if (c.underCloseAttack) say("Space: break free!", 0.72f, {255, 230, 80, 255});
+                        if (tNow < c.noticeUntilMs) coop_style::Painter{reticles}.pill(c.notice, s.x + s.w * 0.5f, s.y + s.h * 0.81f, 0.31f, color);
+                        if (c.underCloseAttack) coop_style::Painter{reticles}.pill("Space: break free!", s.x + s.w * 0.5f, s.y + s.h * 0.72f, 0.33f, coop_style::orange);
                     });
                     if (keyboardPlays && keyboardInput.helpHeld) {
-                        const auto first = reticles.size();
-                        append_key_help(reticles, cloneKeys.bindings, color);
-                        if (split.layout != coop_split::Layout::Stacked)
-                            for (std::size_t i = first; i < reticles.size(); ++i) reticles[i].x += 0.5f;
+                        append_key_help(reticles, cloneKeys.bindings, color, coop_split::pane(split.layout, 1).screen);
                     }
                 }
                 // The picture is drawn after everything has moved one more step.
@@ -11276,7 +11544,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: split screen build 6.4");
+    api->log("story_probe: split screen build 7");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {

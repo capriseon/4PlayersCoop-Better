@@ -83,6 +83,17 @@ The game still draws one view per frame, so the two take turns. Each half update
 
 It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss`, `split_p2_world` and `stop_frame_warp` in `coop.ini`.
 
+## Crew
+
+**F8 → Crew**. Each of these has its own switch.
+
+- **P2's role**: Ghost (faster, longer takedowns, a little less health), Heavy (much more health, slower), Sniper (closer zoom), Driver (faster cars).
+- **Job score**: mark at least two people. When the last one is down or tied up, both see a grade, the time, who did what and who carried. Being noticed, noise, damage and a very slow pace cost points.
+- **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
+- **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
+- **Drag bodies**, **Hostages (test)**: see the keys below. With a body P2 only walks. People with their hands up run after about 12 seconds in which neither of you watches them. Tied ones stay.
+- **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
+
 ## P1 Native Controls
 
 With the standard camera, P1 uses the game prompts and VODKA's `bindings.ini` layout (editable live via `F10 → Controls`). These are the common defaults:
@@ -143,6 +154,11 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Fire together with P1 | Y while aiming. The gun goes off with P1's next shot. Again calls it off |
 | Mark a place for the team | Middle mouse button with nobody under the crosshair (split screen) |
 | Whistle someone over | J. The nearest person who has not noticed the team comes to look |
+| Drag a body / put it down (test) | Caps Lock next to it |
+| Take someone with his hands up as a shield / let go (test) | Caps Lock next to him |
+| Tie him up (test) | Hold Caps Lock next to him |
+| Put loot in the bag (test) | E next to it |
+| Race to a mark | Mark a place at least 30 m away, then Y |
 | Sit down | U, on a free seat nearby or on the ground. Move to get up |
 | Work out (test) | Shift+U does an exercise on the spot. Again for the next one, move to stop |
 | Camera on the other shoulder | K (split screen) |

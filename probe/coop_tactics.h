@@ -15,26 +15,37 @@ namespace coop_tactics {
 inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
-enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows, Count };
+enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
+                   JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
+enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
     const char* setting;
     const char* label;
     const char* hint;
-    bool splitPage; // On the split screen page, otherwise under Teamwork.
+    Place page;
+    bool startsOff = false;
 };
 inline constexpr std::array<Switch, kExtras> switches{{
-    {"p2_see_everyone", "P2 sees everyone (test)", "Also draws the people P1 is not looking at. Off while P1 aims. Turn it off if P1's camera or steering acts up", true},
-    {"p2_keep_detail", "Full detail around P2 (test)", "People, cars and textures near P2 keep their detail when P1 is somewhere else", true},
-    {"split_even_light", "Even out brightness", "Helps when one of you is indoors and the other is in the sun", true},
-    {"p2_compass", "P2 compass", "A strip at the top of P2's half with P1, marked people and the marked place", false},
-    {"p2_hints", "P2 key hints", "Shows a key when it would do something right now", false},
-    {"p2_target_info", "P2 target info", "Health and distance of whoever is under P2's crosshair", false},
-    {"team_messages", "Team messages", "Says when you are noticed and when everybody you marked is down", false},
-    {"p2_whistle", "P2 whistle (test)", "J brings the nearest person who has not noticed you over to P2", false},
-    {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", false},
-    {"split_own_light", "Separate lighting (test)", "Reflections and bounced light no longer build on the other player's picture. Needs Ray Reconstruction to stay smooth", true},
-    {"split_own_shadows", "Separate shadows (test)", "Shadows, fog and whatever else builds up over time get a last frame per player. Costs some video memory", true},
+    {"p2_see_everyone", "P2 sees everyone (test)", "Also draws the people P1 is not looking at. Off while P1 aims. Turn it off if P1's camera or steering acts up", Place::Split},
+    {"p2_keep_detail", "Full detail around P2 (test)", "People, cars and textures near P2 keep their detail when P1 is somewhere else", Place::Split},
+    {"split_even_light", "Even out brightness", "Helps when one of you is indoors and the other is in the sun", Place::Split},
+    {"p2_compass", "P2 compass", "A strip at the top of P2's half with P1, marked people and the marked place", Place::Teamwork},
+    {"p2_hints", "P2 key hints", "Shows a key when it would do something right now", Place::Teamwork},
+    {"p2_target_info", "P2 target info", "Health and distance of whoever is under P2's crosshair", Place::Teamwork},
+    {"team_messages", "Team messages", "Says when you are noticed and when everybody you marked is down", Place::Teamwork},
+    {"p2_whistle", "P2 whistle (test)", "J brings the nearest person who has not noticed you over to P2", Place::Teamwork},
+    {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", Place::Teamwork},
+    {"split_own_light", "Separate lighting (test)", "Reflections and bounced light no longer build on the other player's picture. Needs Ray Reconstruction to stay smooth", Place::Split},
+    {"split_own_shadows", "Separate shadows (test)", "Shadows, fog and whatever else builds up over time get a last frame per player. Costs some video memory", Place::Split},
+    {"job_score", "Job score", "Mark everybody first. When the last one is down you get a grade, and who carried", Place::Crew},
+    {"slow_moments", "Slow moments", "Time slows down when you are first noticed and when the last marked one falls", Place::Crew},
+    {"p2_bag", "P2's bag (test)", "P2 takes money and loot too. Stand together and it goes to P1, so it can be sold as usual", Place::Crew},
+    {"p2_bodies", "Drag bodies (test)", "Caps Lock next to a body. Again puts it down", Place::Crew},
+    {"p2_hostages", "Hostages (test)", "Caps Lock next to someone with his hands up: a shield. Hold it to tie him up. Unwatched people run", Place::Crew},
+    {"limp", "P2 limps when hurt (test)", "Below a third of his health, until he is better", Place::Crew},
+    {"races", "Races", "P2 marks a place far away and presses Y: 3-2-1-go, and whoever gets there first wins", Place::Crew},
+    {"chaos", "Chaos (test)", "Every minute or so something happens to the whole world for 20 seconds", Place::Crew, true},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
