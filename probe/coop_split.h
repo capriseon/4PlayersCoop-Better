@@ -603,6 +603,15 @@ bool StopFrameWarp(Log log, bool on);
 void Sharpen(bool on);
 // Hair and detail in P2's frames by P2's camera instead of P1's.
 void PlaceWorld(coop_scene::Mode mode);
+// The objects near a place, the nearest first (coop_things.h). Only from the game's script thread. -1 until
+// LearnObjects() has been told where a few of them are. `refs` takes two numbers for each.
+struct SeenObject {
+    const void* object = nullptr;
+    std::uint64_t ref[2]{};
+    Point3 at{};
+};
+bool LearnObjects(const std::vector<SeenObject>& seen, Log log);
+int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 // Reflections and bounced light start afresh in every frame instead of building on the other player's.
 void OwnLighting(bool on);
 // Where the game's code is loaded. 0 before the first split.

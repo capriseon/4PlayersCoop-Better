@@ -40,8 +40,8 @@ private:
     }
     void look(Vec3 from, std::uint64_t now) {
         nextMs_ = now + 1500;
-        static std::array<Ref, 768> things;
-        const int count = std::min(shvi::world_get_all(SHVI_ENTITY_OBJECT, things.data(), static_cast<int>(things.size())), static_cast<int>(things.size()));
+        std::array<Ref, 128> things{};
+        const int count = objects_near(from, kNear, kFar, things.data(), 24);
         float best = kFar * kFar;
         for (int i = 0; i < count; ++i) {
             const Ref thing = things[static_cast<std::size_t>(i)];

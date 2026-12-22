@@ -2,6 +2,7 @@
 // The hooks sit on top of the ones coop_camera_bridge.inl installs. That bridge passes a call
 // through untouched unless it comes straight from the engine, so the two never both adjust a frame.
 #include "coop_split.h"
+#include "coop_things.h"
 #include "coop_dlss.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
@@ -1874,6 +1875,75 @@ const shvi_api* KeepNotes(const shvi_api* api) { return coop_notes::start(api, f
 void DropNotes() { coop_notes::stop(); }
 
 std::uintptr_t GameImage() { return image; }
+
+namespace {
+// The game's list of objects, and what turns one into a reference. Build 1794606036.
+constexpr std::uintptr_t kObjectPoolRva = 0xABBE2E8, kMakeRefRva = 0x2A6520;
+using MakeRefFn = void (*)(const void* object, std::uint64_t* out, int mode);
+coop_things::Finder objects;
+
+// Remembers the stretch of memory it saw last, since the answer is mostly the same one.
+struct Readable {
+    mutable std::uintptr_t begin = 1, end = 0;
+    bool operator()(std::uintptr_t at, std::size_t bytes) const {
+        while (true) {
+            if (at < begin || at >= end) {
+                MEMORY_BASIC_INFORMATION info{};
+                constexpr DWORD kFine = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+                if (!VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info)) || info.State != MEM_COMMIT || !(info.Protect & kFine) || (info.Protect & PAGE_GUARD)) return false;
+                begin = reinterpret_cast<std::uintptr_t>(info.BaseAddress), end = begin + info.RegionSize;
+            }
+            if (bytes <= end - at) return true;
+            bytes -= end - at, at = end;
+        }
+    }
+};
+} // namespace
+
+bool LearnObjects(const std::vector<SeenObject>& seen, Log logger) {
+    if (objects.learned()) return true;
+    char line[240];
+    const auto say = [&](const char* words) { if (logger) logger(words); };
+    if (!image || !bytes_are(image + kMakeRefRva, {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0xC5, 0xF8, 0x57, 0xC0, 0x48, 0x89, 0xD6, 0x48, 0x89, 0xCF})) {
+        say("split screen: things nearby: this is not the game I know");
+        return false;
+    }
+    const Readable readable;
+    coop_things::Pool pool;
+    if (!coop_things::open(image + kObjectPoolRva, readable, pool)) {
+        say("split screen: things nearby: the game's list cannot be read");
+        return false;
+    }
+    std::vector<coop_things::Known> known;
+    for (const auto& s : seen) known.push_back({reinterpret_cast<std::uintptr_t>(s.object), {s.at.x, s.at.y, s.at.z}});
+    bool ok = objects.learn(known, pool, readable);
+    // It has a reference already, so asking again must bring the same one.
+    if (ok && !seen.empty()) {
+        std::uint64_t again[2]{};
+        reinterpret_cast<MakeRefFn>(image + kMakeRefRva)(seen.front().object, again, 2);
+        if (again[0] != seen.front().ref[0] || again[1] != seen.front().ref[1]) objects = {}, ok = false, say("split screen: things nearby: the references differ");
+    }
+    const auto& w = objects.where();
+    std::snprintf(line, sizeof(line), "split screen: things nearby: %s, %d of %d where the game says, kept at %d+%d form %d; room for %u, %u bytes each", ok ? "learned" : "not learned",
+                  objects.agreed(), objects.asked(), w.through, w.offset, static_cast<int>(w.form), pool.capacity, pool.stride);
+    say(line);
+    return ok;
+}
+
+int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most) {
+    if (!image || !objects.learned() || !refs || most <= 0) return -1;
+    const Readable readable;
+    coop_things::Pool pool;
+    if (!coop_things::open(image + kObjectPoolRva, readable, pool)) return -1;
+    const auto& found = objects.near_to(pool, {at.x, at.y, at.z}, from, to, static_cast<std::size_t>(most), readable);
+    int n = 0;
+    for (const auto& o : found) {
+        refs[2 * n] = refs[2 * n + 1] = 0;
+        reinterpret_cast<MakeRefFn>(image + kMakeRefRva)(reinterpret_cast<const void*>(o.object), refs + 2 * n, 2);
+        if (refs[2 * n] || refs[2 * n + 1]) ++n;
+    }
+    return n;
+}
 
 bool NoteCode(Log logger) {
     static coop_study::CodeNotes notes;

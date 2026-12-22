@@ -794,8 +794,7 @@ public:
             std::ifstream file(path_);
             std::getline(file, name);
         }
-        std::error_code error;
-        std::filesystem::remove(path_, error);
+        wipe();
         return name;
     }
 
@@ -814,13 +813,23 @@ public:
 
     void clear() {
         if (!std::exchange(untilMs_, 0)) return;
-        std::error_code error;
-        std::filesystem::remove(path_, error);
+        wipe();
     }
 
 private:
+    // Taking the file away failed without a word on one PC, and the last new thing of every session got the blame for
+    // a crash that never was. An empty file blames nobody.
+    void wipe() {
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+        if (!std::filesystem::exists(path_, error)) return;
+        std::ofstream(path_, std::ios::trunc).flush();
+        const auto left = std::filesystem::file_size(path_, error);
+        if (!std::exchange(said_, true)) shvi::api()->log(left ? "story_probe: the crash mark could not be taken away" : "story_probe: the crash mark was emptied, since it could not be taken away");
+    }
     std::filesystem::path path_;
     std::uint64_t untilMs_ = 0;
+    bool said_ = false;
 };
 
 // One log line ahead of the first use of an engine call, so a crash log names the last thing tried.
@@ -897,6 +906,40 @@ std::uint64_t now_ms() {
 bool valid(Ref ref) { return ref.lo || ref.hi; }
 bool same(Ref a, Ref b) { return a.lo == b.lo && a.hi == b.hi; }
 bool finite(Vec3 v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// The objects between `from` and `to` metres of a place, the nearest first. Every reference the game hands out takes
+// a slot in a table its own scripts need, so only as many as asked for, and never the whole world: 2048 at once filled
+// it and took the game down twice. Until the places are known it is the first few of the game's list, in no order.
+int objects_near(Vec3 at, float from, float to, Ref* out, int most) {
+    static_assert(sizeof(Ref) == 16);
+    static std::uint64_t askedMs = 0;
+    static int tries = 0;
+    static bool learned = false;
+    if (!finite(at) || most <= 0) return 0;
+    const auto now = now_ms();
+    if (!learned && tries < 6 && now - askedMs > 4000 && coop_split::GameImage()) {
+        askedMs = now, ++tries;
+        std::array<Ref, 48> some{};
+        const int n = std::clamp(shvi::world_get_all(SHVI_ENTITY_OBJECT, some.data(), static_cast<int>(some.size())), 0, static_cast<int>(some.size()));
+        std::vector<coop_split::SeenObject> seen;
+        for (int i = 0; i < n; ++i) {
+            const Ref o = some[static_cast<std::size_t>(i)];
+            if (!valid(o) || !A::DOES_ENTITY_EXIST(o)) continue;
+            const Vec3 there = A::GET_ENTITY_COORDS(o, true);
+            if (const void* object = finite(there) ? shvi::entity_ptr(o) : nullptr) seen.push_back({object, {o.lo, o.hi}, {there.x, there.y, there.z}});
+        }
+        learned = coop_split::LearnObjects(seen, shvi::api()->log);
+    }
+    if (learned) {
+        std::array<std::uint64_t, 512> refs{};
+        const int n = coop_split::ObjectsNear({at.x, at.y, at.z}, from, to, refs.data(), std::min(most, 256));
+        for (int i = 0; i < n; ++i) out[i] = {refs[static_cast<std::size_t>(2 * i)], refs[static_cast<std::size_t>(2 * i + 1)]};
+        if (n >= 0) return n;
+    }
+    most = std::min(most, 128);
+    return std::clamp(shvi::world_get_all(SHVI_ENTITY_OBJECT, out, most), 0, most);
+}
+
 bool key_down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -2880,7 +2923,7 @@ struct GunSpotter {
 void remove_dropped_gun(Vec3 at, bool hasPickupObjExist, bool hasIsAttached, bool hasSetMission, bool hasDeleteObj) {
     if (!hasPickupObjExist || !hasDeleteObj) return;
     std::array<Ref, 128> objects{};
-    const int n = shvi::world_get_all(SHVI_ENTITY_OBJECT, objects.data(), static_cast<int>(objects.size()));
+    const int n = objects_near(at, 0.0f, 4.0f, objects.data(), 48);
     Ref nearest{};
     float best = 3.0f * 3.0f;
     for (int i = 0; i < n && i < static_cast<int>(objects.size()); ++i) {
@@ -4628,7 +4671,7 @@ bool try_clone_ground_pickup(CloneSlot& c, Vec3 cpos, Ref player, Vec3 ppos,
     c.lastPickupCheckMs = now;
 
     std::array<Ref, 128> objects{};
-    const int n = shvi::world_get_all(SHVI_ENTITY_OBJECT, objects.data(), static_cast<int>(objects.size()));
+    const int n = objects_near(cpos, 0.0f, 3.0f, objects.data(), 48);
     Ref bestObj{};
     float bestDist = 1.85f;
     for (int i = 0; i < n && i < static_cast<int>(objects.size()); ++i) {
@@ -6688,13 +6731,13 @@ void run(void*) {
     g_playerPrefersSight = hasSight;
     TrialMark trial(coopIni.parent_path() / "coop_trial.txt");
     auto lastTrial = trial.take_last();
-    // Build 8 stopped here because of something that is mended now. Both of these deserve another try.
-    if (!coop_setting_is(coopIni, "last_build", "10")) {
-        save_coop_setting(coopIni, "last_build", "10");
-        // The blip took the game down, and this got the blame because it was next.
-        if (lastTrial == "contract_goods") lastTrial = {};
-        if (coop_setting_is(coopIni, "contract_goods", "off")) save_coop_setting(coopIni, "contract_goods", "on");
-        if (lastTrial == "code_notes" || lastTrial == "split_full_faces") lastTrial = {};
+    // The crash mark could stay behind when nothing had gone wrong, and what really took the game down was the list of
+    // every object in the world. So nobody is to blame this once.
+    if (!coop_setting_is(coopIni, "last_build", "12")) {
+        save_coop_setting(coopIni, "last_build", "12");
+        lastTrial = {};
+        for (const char* name : {"contract_goods", "notice_brake", "notice_voice"})
+            if (coop_setting_is(coopIni, name, "off")) save_coop_setting(coopIni, name, "on");
     }
     if (lastTrial == coop_scene::setting) {
         split.world = coop_scene::Mode::Off;

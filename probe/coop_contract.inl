@@ -46,7 +46,7 @@ public:
         if (order_ != coop_contract::Order::None) obey(f, house, [&](const char* name) { return steps.ready(name, false, begin); });
         follow_marks(f);
         if (now >= peopleMs_ && f.crew.p1Player && first("contract_people")) peopleMs_ = now + 500, people(f, clones, house);
-        if (now >= thingsMs_ && f.crew.p1Player && placeNear_ && first("contract_goods")) thingsMs_ = now + 3000, things(f, crew, house);
+        if (now >= thingsMs_ && f.crew.p1Player && placeNear_ && first("contract_goods")) thingsMs_ = now + 5000, things(f, crew, house);
         rides(f);
         bag(f, crew);
         if (c_) contract(f, crew, house);
@@ -279,9 +279,9 @@ private:
         if (!here) return;
         const Vec3 middle{here->x, here->y, here->z};
         const auto about = [&](Vec3 at, float reach) { return finite(at) && coop_contract::apart(at.x, at.y, middle.x, middle.y) < reach && std::fabs(at.z - middle.z) < 25.0f; };
-        static std::vector<Ref> all(2048);
+        static std::vector<Ref> all(256);
         int goods = 0, cars = 0, pickups = 0;
-        int n = std::clamp(shvi::world_get_all(SHVI_ENTITY_OBJECT, all.data(), static_cast<int>(all.size())), 0, static_cast<int>(all.size()));
+        int n = objects_near(middle, 0.0f, 45.0f, all.data(), 160);
         for (int i = 0; i < n; ++i) {
             const Ref o = all[static_cast<std::size_t>(i)];
             if (!valid(o) || !A::DOES_ENTITY_EXIST(o) || !about(A::GET_ENTITY_COORDS(o, true), 60.0f) || !loaded(o) || crew.bag.has(o.lo, o.hi) || (natives.attached && A::IS_ENTITY_ATTACHED(o))) continue;

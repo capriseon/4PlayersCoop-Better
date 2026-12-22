@@ -2786,6 +2786,7 @@ void test_crew() {
 #include "coop_house_tests.inl"
 #include "coop_contract_tests.inl"
 #include "coop_more_tests.inl"
+#include "coop_things_tests.inl"
 
 void test_solo_camera_and_testing() {
     using shvi::ui::Action;
@@ -4486,5 +4487,6 @@ int main(int argc, char** argv) {
         }
         expect(!std::filesystem::exists(file), "Leaving normally clears the mark.");
     }
+    test_things();
     std::puts("All co-op regression checks passed.");
 }
