@@ -1,4 +1,4 @@
-Split screen NEO 4, for VODKA 0.9.0
+Split screen NEO 4.1, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,11 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.1
+  The crash shortly after coming near guards or a gang is gone.
+  P2 finds guns, money and bags at his feet in busy places too.
+  A new feature is no longer switched off at the next start when nothing went wrong.
 
 New in NEO 4
   Smoother halves no longer tears the picture in the dark or pulls people apart. F8, Split screen turns it on or off.
