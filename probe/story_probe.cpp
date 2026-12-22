@@ -3530,21 +3530,17 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
 }
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
-void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace, float heading) {
+void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
     using Mode = coop_keyboard::WalkTrial::Mode;
     if (mode == Mode::Relative) {
         // Straight to a fixed offset from P1, the one direct task whose arguments are fully known.
         const Vec3 offset = A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(player, dest);
         if (dispatched() && finite(offset)) {
             log_first_use("direct walking");
-            A::TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY(c.actor, player, offset, pace, -1, -1);
+            // This is the time before the engine teleports the character to the goal. -1 does it at once.
+            constexpr int kTimeBeforeWarpMs = 20000;
+            A::TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY(c.actor, player, offset, pace, kTimeBeforeWarpMs, kTimeBeforeWarpMs);
         }
-    } else if (mode == Mode::Packed) {
-        // This build passes vectors in two cells, which the SDK's wrapper for this one does not.
-        const auto xy = shvi_f2u(dest.x) | (shvi_f2u(dest.y) << 32);
-        shvi::invoke<void>(shvi_engine_hash("TASK_GO_STRAIGHT_TO_COORD"), c.actor.lo, c.actor.hi, xy, shvi_f2u(dest.z),
-                           shvi_f2u(pace), std::int32_t{-1}, shvi_f2u(heading), shvi_f2u(0.5f),
-                           std::uint64_t{0}, std::uint64_t{0}, std::uint64_t{0}, std::uint64_t{0});
     } else {
         A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
     }
@@ -5427,9 +5423,12 @@ void run(void*) {
     const BrawlNatives brawlNatives{hasCombatPed, hasEntityHealth, hasApplyDmg, hasApplyForce, hasHeading, hasClearTask};
     const bool hasCrouch = has("FORCE_PED_MOTION_STATE") && has("TASK_FORCE_MOTION_STATE") && has("TASK_DUCK");
     coop_keyboard::WalkTrial walkTrial;
-    if (!has("TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY") || !has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS"))
-        walkTrial.mode = coop_keyboard::WalkTrial::Mode::Path;
+    const bool canWalkDirect = has("TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY") &&
+        has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
+    if (canWalkDirect && coop_setting_is(coopIni, coop_keyboard::direct_walk_setting, "on"))
+        walkTrial.mode = coop_keyboard::WalkTrial::Mode::Relative;
     coop_keyboard::DetourGuard detour;
+    coop_keyboard::WarpGuard warp;
     bool walkLogged = false, crouchLogged = false;
     std::optional<bool> weaponCheckLies;
     coop_keyboard::HoldKey getUp;
@@ -5993,6 +5992,7 @@ void run(void*) {
                 view.ammoDisplay = ammoDisplay;
                 view.infiniteAmmo = infiniteAmmo;
                 view.mouseAim = mouseAimSetting;
+                view.directWalk = walkTrial.mode == coop_keyboard::WalkTrial::Mode::Relative;
                 view.lookAim = lookAimSetting;
                 view.teammateTags = teammateTags;
                 view.teammateBlips = teammateBlips;
@@ -6176,6 +6176,18 @@ void run(void*) {
                         if (!save_coop_setting(coopIni, "p1_look_aim", lookAimSetting ? "on" : "off"))
                             set_status("Look aim changed, save failed");
                         break;
+                    case coop_menu::Operation::ToggleDirectWalk: {
+                        using Mode = coop_keyboard::WalkTrial::Mode;
+                        const bool turnOn = canWalkDirect && walkTrial.mode == Mode::Path;
+                        walkTrial = {};
+                        walkTrial.mode = turnOn ? Mode::Relative : Mode::Path;
+                        walkLogged = false;
+                        warp.reset();
+                        detour.reset();
+                        if (!save_coop_setting(coopIni, coop_keyboard::direct_walk_setting, turnOn ? "on" : "off"))
+                            set_status("Direct walk changed, save failed");
+                        break;
+                    }
                     case coop_menu::Operation::ToggleMouseAim:
                         mouseAimSetting = !mouseAimSetting;
                         if (!save_coop_setting(coopIni, coop_keyboard::mouse_aim_setting, mouseAimSetting ? "on" : "off"))
@@ -7078,6 +7090,7 @@ void run(void*) {
             c.cover = {};
             c.push.reset();
             clear_clone_veh_target(c);
+            warp.reset();
             return true;
         };
         const bool manualBring = g_reqBring.exchange(false);
@@ -8575,6 +8588,7 @@ void run(void*) {
 
                 if (update_traversal_and_cover(c, in, cpos, faceDx, faceDy, steering, traversalNatives, hasClearTask, tNow, headHeight)) {
                     detour.reset();
+                    warp.reset();
                     walkTrial.stop();
                     if (!c.cover.manual) continue;
                 }
@@ -8763,6 +8777,21 @@ void run(void*) {
                                       walkTrial.mode != before ? "is next, the last one did not move" : "works");
                         api->log(line);
                     }
+                    if (walkTrial.mode == Mode::Path) {
+                        warp.reset();
+                    } else if (warp.update(at, tNow)) {
+                        // Undo the jump and go back to the walking that is known to work.
+                        teleport_ped_safe(c.actor, {warp.last.x, warp.last.y, cpos.z});
+                        if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                        walkTrial = {};
+                        warp.reset();
+                        detour.reset();
+                        c.lastTaskHdgRad = -10.0f;
+                        save_coop_setting(coopIni, coop_keyboard::direct_walk_setting, "off");
+                        show_notice(c, "Direct walk off", tNow);
+                        api->log("story_probe: direct walking teleported the character; switched it off");
+                        continue;
+                    }
                     // A goal relative to P1 would drive off with P1's car.
                     const auto walkMode = playerInVeh && walkTrial.current() == Mode::Relative ? Mode::Path : walkTrial.current();
                     if (walkMode == Mode::Path && detour.update(at, direction, tNow)) {
@@ -8777,7 +8806,7 @@ void run(void*) {
                     reissue |= refresh_walk_task(c, heading, targetPace, tNow);
                     if (reissue) {
                         const float reach = walkMode == Mode::Path ? keyboard_walk_reach(targetPace, c.push.blocked(tNow)) : 14.0f;
-                        issue_keyboard_walk(c, walkMode, player, {cpos.x + dx * reach, cpos.y + dy * reach, cpos.z}, targetPace, heading);
+                        issue_keyboard_walk(c, walkMode, player, {cpos.x + dx * reach, cpos.y + dy * reach, cpos.z}, targetPace);
                         c.lastWalkTaskMs = tNow;
                         c.lastTaskHdgRad = heading;
                         c.lastWalkPace = targetPace;
@@ -8815,6 +8844,7 @@ void run(void*) {
                 c.push.reset();
                 if (keyboardClone) {
                     detour.reset();
+                    warp.reset();
                     walkTrial.stop();
                 }
                 c.lastTaskHdgRad = -10.0f;

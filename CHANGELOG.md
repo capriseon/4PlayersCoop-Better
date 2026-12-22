@@ -28,7 +28,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.
-- Keyboard movement goes straight where the keys point when the game allows it, and otherwise stops instead of walking around an obstacle.
+- Keyboard movement stops at an obstacle instead of walking around it. An optional direct walk without pathfinding is under **Weapons & pickups**, and switches itself off if the game teleports the character.
 - Changing weapon checks what the character really holds, asks again if needed, and says so when a weapon is not available.
 - Changing weapon no longer interrupts getting into a vehicle.
 - Typing in another window no longer moves a keyboard player, and Alt+Tab no longer switches weapons.

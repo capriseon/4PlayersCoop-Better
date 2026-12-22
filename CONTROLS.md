@@ -101,6 +101,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Show the key list on screen | Hold H |
 | Pause game (host fallback) | Esc or P |
 
+**Direct walk (test).** Under **Weapons & pickups → Direct keyboard walk (test)**. The character walks without pathfinding. Off by default, and it switches itself off if the game teleports the character.
+
 **Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Turn it off under **Weapons & pickups → Keyboard mouse aim**, or with `mouse_aim = off` in `runtime/shvi/coop.ini`, to use the automatic lock on the mouse buttons too.
 
 Point at the head to aim at the head. Between two people near the crosshair, the one in clear view is preferred. The crosshair turns red on a target, flashes white on a hit and red on a kill, and shows your ammo while aiming.

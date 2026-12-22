@@ -1669,23 +1669,34 @@ void test_keyboard_fallbacks() {
     using Mode = coop_keyboard::WalkTrial::Mode;
     using coop_keyboard::Point;
     // Walking: speeds along the keys for each mode, and which one is left in use.
-    const auto walk = [](float relative, float packed, float path) {
+    const auto walk = [](float relative, float path) {
         coop_keyboard::WalkTrial trial;
+        trial.mode = Mode::Relative;
         for (int hold = 0; hold < 3; ++hold) {
             Point at{};
             trial.stop();
             for (std::uint64_t now = 1000; now < 4000; now += 16) {
                 trial.update(at, {0, 1}, now);
                 const auto mode = trial.current();
-                at.y += 0.016f * (mode == Mode::Relative ? relative : mode == Mode::Packed ? packed : path);
+                at.y += 0.016f * (mode == Mode::Relative ? relative : path);
             }
         }
         return trial;
     };
-    expect(walk(4, 4, 4).mode == Mode::Relative && walk(4, 4, 4).proven, "A direct task that works is kept.");
-    expect(walk(0, 4, 4).mode == Mode::Packed && walk(0, 4, 4).proven && walk(0, 0, 4).mode == Mode::Path,
-           "Direct tasks that do not move are dropped in turn.");
-    expect(walk(0, 0, 0).mode == Mode::Relative, "A wall says nothing about the task.");
+    expect(coop_keyboard::WalkTrial{}.mode == Mode::Path, "Walking starts with the task that is known to work.");
+    expect(walk(4, 4).mode == Mode::Relative && walk(4, 4).proven, "A direct task that works is kept.");
+    expect(walk(0, 4).mode == Mode::Path, "A direct task that does not move is dropped.");
+    expect(walk(0, 0).mode == Mode::Relative, "A wall says nothing about the task.");
+
+    coop_keyboard::WarpGuard warp;
+    bool jumped = false;
+    Point runner{};
+    for (std::uint64_t now = 1000; now < 3000; now += 33, runner.y += 0.033f * 9.0f) jumped |= warp.update(runner, now);
+    expect(!jumped, "A sprint is not a teleport.");
+    expect(warp.update({runner.x, runner.y + 14.0f}, 3010) && warp.last.y < runner.y + 1.0f,
+           "A jump to the goal is noticed, and the spot before it is kept.");
+    warp.reset();
+    expect(!warp.update({500, 500}, 3020), "A teleport the player asked for is not counted.");
 
     coop_keyboard::DetourGuard guard;
     Point at{};
