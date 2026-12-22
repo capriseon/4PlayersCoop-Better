@@ -113,6 +113,7 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
   - What P2 puts in his bag for a contract stays there until you are home together. Without a safe house, getting away from there is enough.
   - If it goes wrong you keep the haul. Get more than 300 m away and the contract is on again.
   - The bonus lies at P1's feet at home. The choice of places, the level and what you brought home are kept in `coop_house.txt`. Parts that were new when the game closed are off afterwards (`contract_people`, `contract_goods`, `contract_blip`, `contract_waypoint`).
+- **Race tracks**: **Crew → Race tracks → New track**, then drive the way. The middle mouse button puts a gate where P2 is, whoever drives, and Y saves the track with three to ten gates. To race, pick the track, go to its first gate and press Y. Everybody at the start on GO takes part, alone it is a race against the clock. Each half shows its own next gate, the time and your best. Up to six tracks are kept in `coop_house.txt`.
 - **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
 
 ## P1 Native Controls

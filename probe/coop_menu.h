@@ -38,7 +38,7 @@ enum class Operation {
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
     ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
-    ToggleExtra, HouseOrder, ContractOrder, CycleRole, CycleSharpness, CycleFrameCap
+    ToggleExtra, HouseOrder, ContractOrder, TrackOrder, CycleRole, CycleSharpness, CycleFrameCap
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -125,6 +125,7 @@ struct View {
     coop_crew::Role role = coop_crew::Role::None;
     coop_house::Shown house;
     coop_contract::Shown contracts;
+    coop_track::Shown tracks;
     int sharpness = 1, frameCap = 60, splitFov = 1;
     coop_prompts::Mode prompts = coop_prompts::Mode::Automatic;
     bool holdups = true, tackles = true;
@@ -152,7 +153,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && extras == other.extras && role == other.role && house == other.house && contracts == other.contracts && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && extras == other.extras && role == other.role && house == other.house && contracts == other.contracts && tracks == other.tracks && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -393,6 +394,31 @@ public:
         coop_contract::fill_page(contracts, view.contracts, [&](auto& page, const char* label, coop_contract::Order order) -> auto& {
             return Button(page, label, {Operation::ContractOrder, static_cast<std::size_t>(order)});
         });
+        auto& tracks = menu_->AddPage("Race tracks");
+        crew.Submenu("Race tracks", tracks).Tag(view.tracks.recording ? "Recording" : view.tracks.racing ? "On" : "", kTagOn).Hint("Mark a way once, then race it. The best time of each of you is kept");
+        {
+            using coop_track::Order;
+            const auto row = [&](shvi::ui::Page& page, const char* label, Order order, std::size_t track = 0) -> shvi::ui::Page& {
+                return Button(page, label, {Operation::TrackOrder, static_cast<std::size_t>(order) + coop_track::kPerTrack * track});
+            };
+            const auto& t = view.tracks;
+            if (!t.on) {
+                tracks.Section("Switched off on the Crew page");
+            } else if (t.recording) {
+                row(tracks, "Save the track", Order::Save).Hint("Three gates or more. P2 can also press Y");
+                row(tracks, "Throw it away", Order::Discard);
+            } else {
+                if (t.racing) row(tracks, "Call the race off", Order::Stop);
+                row(tracks, "New track", Order::New).Hint("Drive the way, whoever is at the wheel. P2 puts a gate wherever you are with the middle mouse button, and Y saves it");
+                for (std::size_t i = 0; i < t.tracks.size(); ++i) {
+                    auto& one = menu_->AddPage(t.tracks[i].first);
+                    tracks.Submenu(t.tracks[i].first, one).Hint("Best times: " + t.tracks[i].second);
+                    one.Section("Best times: " + t.tracks[i].second);
+                    row(one, "Race it", Order::Race, i + 1).Hint("Go to the start. Then P2 presses Y, and 3-2-1-go. Alone at the start it is a race against the clock");
+                    row(one, "Delete it", Order::Delete, i + 1);
+                }
+            }
+        }
         extras(crew, coop_tactics::Place::Crew);
         Button(split, "Sharpness", {Operation::CycleSharpness})
             .Tag(coop_split::sharp_labels[static_cast<std::size_t>(view.sharpness)], view.sharpness ? kTagOn : kTagMuted)

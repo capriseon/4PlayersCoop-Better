@@ -4121,6 +4121,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_crew.inl"
 #include "coop_presence.inl"
 #include "coop_house.inl"
+#include "coop_track.inl"
 #include "coop_contract.inl"
 #include "coop_clean.inl"
 #include "coop_breach.inl"
@@ -6151,6 +6152,8 @@ void run(void*) {
     crew.load(coopIni.parent_path() / "coop_loot.txt");
     House house;
     house.load(coopIni, crew);
+    Tracks tracks;
+    tracks.load(coopIni);
     Contracts contracts;
     contracts.load(coopIni);
     Ref lured{};
@@ -6692,6 +6695,8 @@ void run(void*) {
         n.carriable = has("GET_IS_CARRIABLE_ENTITY"), n.pickups = has("DOES_PICKUP_OBJECT_EXIST"), n.attached = has("IS_ENTITY_ATTACHED"), n.carHealth = house.natives.carHealth;
         n.using_ = hasGetVehUsing, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.blips = house.natives.blips, n.hours = house.natives.hours;
     }
+    tracks.blips = house.natives.blips;
+    if (tracks.steps.crashed(lastTrial)) set_status("The race track's blip was new when the game closed, so it is now off");
     if (contracts.steps.crashed(lastTrial)) set_status("Part of the contracts was new when the game closed, so that part is now off");
     if (house.steps.crashed(lastTrial)) set_status("Part of the safe house was new when the game closed, so that part is now off");
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
@@ -7424,6 +7429,7 @@ void run(void*) {
                 view.role = crew.role;
                 view.house = house.shown();
                 view.contracts = contracts.shown(house);
+                view.tracks = tracks.shown(house);
                 view.sharpness = split.sharpness;
                 view.splitFov = split.fov;
                 view.prompts = split.prompts;
@@ -7702,6 +7708,10 @@ void run(void*) {
                     case coop_menu::Operation::HouseOrder:
                         house.order(static_cast<coop_house::Order>(command->slot));
                         menu.SetOpen(false); // What it does is out in the world.
+                        break;
+                    case coop_menu::Operation::TrackOrder:
+                        tracks.order(command->slot);
+                        menu.SetOpen(false);
                         break;
                     case coop_menu::Operation::ContractOrder:
                         contracts.order(static_cast<coop_contract::Order>(command->slot));
@@ -9919,6 +9929,9 @@ void run(void*) {
                 mood == Voice::Mood::Friendly && !std::exchange(silentSaid, true))
                 show_notice(c, "This character has nothing to say", tNow);
         }
+        // While a track is made, two of P2's keys are for that.
+        const bool madeTrack = tracks.recording() && gameFocused && !navigating;
+        const bool gateHere = madeTrack && std::exchange(keyboardInput.markPressed, false), trackDone = madeTrack && std::exchange(keyboardInput.teamPressed, false);
         // Things only the keyboard player starts, for both.
         bool syncFire = false;
         for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -10221,6 +10234,12 @@ void run(void*) {
             HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
             cleanScene.update(extra(Extra::CleanScene), raid.startedMs != 0, f, marks, clones, crew, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
             if (!cleanScene.toast.empty()) toast = {std::exchange(cleanScene.toast, {}), tNow + 3500, true};
+            {
+                const bool counts = countdown.running(tNow);
+                const Tracks::Frame laps{{ppos, f.p2At}, f.p2 != nullptr, protDeadNow, gateHere, trackDone, counts, counts && std::string_view(countdown.words(tNow)) == "GO", trial.active(), tNow};
+                tracks.update(extra(Extra::Tracks), laps, house, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (tracks.waits()) crew.race.cancel(); // At the start of a track Y is for the track.
+            }
             const ContractFrame deal{f, extra(Extra::Contracts), menu.IsOpen(), trial.active(), at.wanted, marks, raid, ping};
             contracts.update(deal, clones, crew, house, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
             house.update(at, clones, crew, [&](const char* setting) { trial.begin(setting, tNow); });
@@ -12020,6 +12039,8 @@ void run(void*) {
                             if (const auto held = holdups.count()) chip(holdups.nervous ? "Watch them!" : std::to_string(held) + " held up", holdups.nervous ? coop_style::bad : coop_style::good);
                         }
                         contracts.draw(reticles, place, tNow);
+                        tracks.draw(reticles, place, static_cast<std::size_t>(eye), coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Mark]),
+                                    coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Team]));
                         house.draw(reticles, place, tNow, crew.card && tNow < crew.cardUntilMs);
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
@@ -12032,6 +12053,7 @@ void run(void*) {
                         append_ping(reticles, ping, ppos, tNow);
                         house.draw_world(reticles, ppos, false);
                         contracts.draw_world(reticles, ppos, false);
+                        tracks.draw_world(reticles, 0, ppos, false);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
@@ -12047,6 +12069,7 @@ void run(void*) {
                                 add(A::GET_ENTITY_COORDS(Ref{mark.lo, mark.hi}, true), mark.alert ? shvi::ui::Color{255, 74, 62, 250} : shvi::ui::Color{255, 214, 70, 245}, {});
                             if (!contracts.leads()) house.compass(add);
                             contracts.compass(add);
+                            tracks.compass(add);
                             if (ping.shown(tNow)) add({ping.x, ping.y, ping.z}, {96, 220, 255, 245}, {});
                             if (!nearby) add(ppos, kPlayerColors[0], "P1");
                             append_compass(reticles, pane.source, std::atan2(-split.p2.forward.x, split.p2.forward.y), items);
@@ -12054,6 +12077,7 @@ void run(void*) {
                         append_ping(reticles, ping, here, tNow, c.wasAiming);
                         house.draw_world(reticles, here, c.wasAiming);
                         contracts.draw_world(reticles, here, c.wasAiming);
+                        tracks.draw_world(reticles, 1, here, c.wasAiming);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
