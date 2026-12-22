@@ -18,6 +18,7 @@ struct ContractFrame {
 class Contracts {
     friend class Guards; // Both ask who belongs to a gang.
     friend class CleanScene;
+    friend class WantedWatch;
 public:
     ContractNatives natives{};
     FirstSteps steps;

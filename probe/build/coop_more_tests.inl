@@ -219,3 +219,51 @@ void test_season() {
     Season r;
     expect(r.read("season", out.substr(9)) && r.number == 2 && r.points[0] == 2 && r.won[1] == 1 && !r.read("jobs", "1"), "It is remembered.");
 }
+
+#include "../coop_wanted.h"
+
+void test_wanted() {
+    using namespace coop_wanted;
+    const auto has = [](const std::string& line, const char* words) { return line.find(words) != std::string::npos; };
+    Watch w;
+    View v;
+    std::uint64_t now = 1000;
+    expect(w.update(2, 50, v, 5, now).empty() && !w.rises[0], "Stars from before say nothing.");
+    w = {};
+    w.update(0, 0, v, 5, now);
+    w.shot(1, now += 1000);
+    w.killed(1, false, now);
+    v.police = 3, v.onP1 = 1, v.nearP1 = 40, v.nearP2 = 12, v.seesP2 = true;
+    auto line = w.update(1, 30, v, 60, now += 4000);
+    expect(has(line, "0 -> 1 stars") && has(line, "P1 shot never") && has(line, "P2 shot 4 s ago, killed 4 s ago. So: P2.") && has(line, "Police 3: 1 fight P1") && has(line, "60 m apart") && w.rises[2] == 1, "P2's crime, and whom they fight.");
+    for (int i = 0; i < 9; ++i) expect(w.update(1, 30, v, 60, now += 1000).empty(), "Not every second.");
+    line = w.update(1, 30, v, 60, now += 1000);
+    expect(has(line, "1 stars for 10 s (score 30)") && has(line, "P2 only 10 s"), "Once in a while, with who was in sight.");
+    w.shot(0, now += 2000);
+    line = w.update(1, 45, v, 60, now);
+    expect(has(line, "score 30 -> 45 at 1 stars") && has(line, "So: P1"), "The score tells more than the stars. P2 was too long ago.");
+    w.shot(1, now);
+    expect(has(w.update(2, 80, v, 60, now += 1000), "So: both") && w.rises[3] == 1, "Both could be it.");
+    line = w.update(0, 0, v, 60, now += 3000);
+    expect(has(line, "2 -> 0 stars") && has(line, "2 at most") && has(line, "P1 alone 0, P2 alone 1, both 1, neither 0"), "The whole of it at the end.");
+    now += 60000;
+    w.update(0, 0, v, 60, now);
+    w.killed(1, true, now);
+    v.held = true;
+    expect(w.update(0, 0, v, 60, now += 1000).empty(), "Wait for it.");
+    v.held = false, v.sent = 2;
+    line = w.update(0, 0, v, 60, now += 30000);
+    expect(has(line, "no star in the 30 s after P2 killed a police officer") && has(line, "held crimes back") && has(line, "2 sent after P2 by the mod") && w.silent[2] == 1, "Nothing came of it, and the mod's own part in that.");
+    expect(w.update(0, 0, v, 60, now += 40000).empty(), "Once.");
+    w.killed(1, false, now), w.killed(0, false, now);
+    expect(w.update(0, 0, v, 60, now += 31000).empty() && w.silent[2] == 1, "Two at once say nothing about either.");
+    w = {};
+    v = {};
+    v.looked = false, v.police = 1;
+    w.update(2, 0, v, 5, now);
+    for (int i = 0; i < 9; ++i) w.update(2, 0, v, 5, now += 1000);
+    expect(has(w.update(2, 0, v, 5, now += 1000), "both 0 s, neither 0 s"), "Not asked is not the same as not seen.");
+    w = {};
+    w.update(0, -1, v, 5, now);
+    expect(w.update(0, 20, v, 5, now += 1000).empty(), "A score that was not known did not go up.");
+}
