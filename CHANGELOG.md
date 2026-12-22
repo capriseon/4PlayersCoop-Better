@@ -18,6 +18,9 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
 - Experimental split screen for P1 and one keyboard player, always or only when far apart. Off by default.
 - Split screen: each player's picture has its own DLSS history, both halves show their own player's health, ammo and the wanted level, and P2 aims freely unless **P2 auto aim** is on. The mod keeps VODKA's Frame Warp off.
+- Split screen stays on in a shared car, and P2 aims with the crosshair from any seat. Ray Reconstruction gets a history per player too.
+- Keyboard players take a gun P1 dropped, or get a copy of the one in his hands, with E. V talks and B insults (test).
+- Optional extra top speed for cars driven by teammates (test). Their aim, driving skill and time in water are no longer an NPC's.
 - A downed keyboard player holds E to get up.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
@@ -31,6 +34,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 - Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
 - P1 can pull an NPC out of a car again. The mod took any occupied car for a teammate's, asked for the passenger seat and cancelled the carjacking halfway.
+- With Infinite Ammo, teammates fired bullets without a gun, so the gunshots were cut off. They now fire the real gun.
+- Teammates' cars keep the gas down while the driving task is renewed, and with the handbrake.
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.

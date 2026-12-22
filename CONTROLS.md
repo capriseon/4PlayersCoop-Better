@@ -61,11 +61,12 @@ P1 plays with the game's normal camera and aim. P2 gets a camera behind the shou
 The game still draws one view per frame, so the two take turns. Each half updates at half the game's frame rate, so set VODKA's frame rate cap to 60. **Turn off Motion blur in VODKA**: it takes the switch between the two cameras for movement and smears both pictures. **Turn off Frame generation too.** It shows frames that belong to neither player, and split screen stops itself when it notices them. The mod keeps Frame Warp off by itself (**Keep Frame Warp off**).
 
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
-- **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It works with normal DLSS only, so leave Ray Reconstruction off.
+- **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It covers Ray Reconstruction as well, which may clean up grainy shadows and reflections now that each player has their own.
 - Known problems, because the game keeps one set of data for both cameras: hair can float in P2's half, shadows look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower hair and ray-traced shadow settings help.
+- **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
 
-It pauses for the menu, the phone, cutscenes, a shared vehicle and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_dlss` and `stop_frame_warp` in `coop.ini`.
+It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss` and `stop_frame_warp` in `coop.ini`.
 
 ## P1 Native Controls
 
@@ -116,7 +117,10 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8) |
 | Silent takedown | Fists or a melee weapon, left mouse button close behind someone who has not noticed the team |
 | Mark an enemy for the team | Middle mouse button on them. Again removes the mark |
-| Take a downed enemy's gun | E next to them |
+| Take a downed enemy's gun, or one P1 dropped | E next to it |
+| Get a copy of the gun in P1's hands | E right next to P1, if you do not have that gun |
+| Say something | V. The words depend on whether there is a fight |
+| Insult someone | B |
 | Crouch | Tap Ctrl, or Z |
 | Aim / fire with the automatic lock | C / G |
 | Previous / next target | Hold right mouse button or C, then tap Q / E |
@@ -132,6 +136,12 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Show the key list on screen | Hold H |
 | Pause game (host fallback) | Esc or P |
 
+**Driving.** The gas pedal follows the key or trigger directly and stays down with the handbrake. **Weapons & pickups → P2-P4 car power (test)** adds top speed to the car a teammate drives.
+
+**Real gunfire.** With Infinite Ammo, teammates fire their real gun and get the round back. Turn it off with **P2-P4 real gunfire** to use plain bullets as before.
+
+**Voice (test).** The character uses its own voice, so some have less to say. If the game closes while this is first tried, it is off the next time.
+
 **Direct walk (test).** Under **Weapons & pickups → Direct keyboard walk (test)**. The character walks without pathfinding. Off by default, and it switches itself off if the game teleports the character.
 
 **Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Turn it off under **Weapons & pickups → Keyboard mouse aim**, or with `mouse_aim = off` in `runtime/shvi/coop.ini`, to use the automatic lock on the mouse buttons too.
@@ -140,7 +150,7 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 
 **Weapon keys.** Press the same number again to step through weapons of that kind. Number keys work on foot and as a passenger.
 
-**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
+**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_talk`, `key_insult`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
 
 **Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 

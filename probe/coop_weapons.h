@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
+
 #include "coop_keyboard.h"
 
 #include <cstdint>
@@ -55,5 +58,49 @@ inline const Weapon* find(std::uint32_t hash) {
     }
     return nullptr;
 }
+
+// Notices when P1 lets go of a gun, so that a teammate can take it.
+struct DropWatch {
+    struct Drop {
+        std::uint32_t weapon = 0;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        std::uint64_t untilMs = 0;
+    };
+    static constexpr std::uint64_t kSettleMs = 300, kLastsMs = 180000;
+    std::optional<Drop> drop;
+
+    // `held` is the gun in P1's hands, 0 for none. `owns(weapon)` asks whether P1 still has it at all:
+    // putting a gun away is not dropping it.
+    template <typename Owns>
+    void update(std::uint32_t held, float x, float y, float z, std::uint64_t now, const Owns& owns) {
+        if (drop && (now >= drop->untilMs || held == drop->weapon)) drop.reset();
+        if (last_ && held != last_) {
+            letGo_ = {last_, x, y, z, 0};
+            checkMs_ = now + kSettleMs;
+        }
+        last_ = held;
+        if (!checkMs_ || now < checkMs_) return;
+        checkMs_ = 0;
+        if (letGo_.weapon == held || owns(letGo_.weapon)) return;
+        drop = letGo_;
+        drop->untilMs = now + kLastsMs;
+    }
+
+    bool in_reach(float x, float y, float z) const {
+        const auto square = [](float v) { return v * v; };
+        return drop && square(x - drop->x) + square(y - drop->y) < 2.6f * 2.6f && square(z - drop->z) < 1.8f * 1.8f;
+    }
+
+    std::uint32_t take() {
+        const auto weapon = drop ? drop->weapon : 0;
+        drop.reset();
+        return weapon;
+    }
+
+private:
+    std::uint32_t last_ = 0;
+    Drop letGo_{};
+    std::uint64_t checkMs_ = 0;
+};
 
 } // namespace coop_weapons

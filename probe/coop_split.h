@@ -25,6 +25,7 @@ inline constexpr std::array<const char*, 3> layout_keys{"sides", "stacked", "who
 
 inline constexpr char map_setting[] = "split_minimap";
 inline constexpr char aim_setting[] = "split_auto_aim";
+inline constexpr char car_setting[] = "split_same_car";
 inline constexpr char warp_setting[] = "stop_frame_warp";
 inline constexpr char mouse_setting[] = "split_mouse_speed";
 inline constexpr std::array<int, 6> mouse_speeds{50, 75, 100, 125, 150, 200}; // Percent.
@@ -145,7 +146,8 @@ struct FollowCamera {
     static constexpr float kMinPitch = -1.15f, kMaxPitch = 0.95f;
 
     float yaw = 0.0f, pitch = -0.12f;
-    float distance = 0.0f, shoulder = 0.45f, fov = 55.0f;
+    float distance = 0.0f, shoulder = 0.45f, fov = 55.0f, lift = 0.62f;
+    float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
     Point3 anchor{};
     bool placed = false;
@@ -174,10 +176,12 @@ struct FollowCamera {
     template <typename Blocked>
     View place(Point3 at, bool vehicle, bool aiming, float dt, float widening, float aspect, const Blocked& blocked) {
         const float settle = 1.0f - std::exp(-9.0f * dt);
-        const float wantDistance = vehicle ? 7.2f : aiming ? 1.9f : 3.3f;
-        const float wantShoulder = vehicle ? 0.0f : aiming ? 0.55f : 0.45f;
-        const float wantFov = aiming && !vehicle ? 46.0f : 55.0f;
-        const Point3 target{at.x, at.y, at.z + (vehicle ? 1.15f : 0.62f)};
+        const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? 1.9f : 3.3f;
+        const float wantShoulder = vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f;
+        const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
+        const float wantFov = aiming ? (vehicle ? 50.0f : 46.0f) : 55.0f + rush;
+        lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
+        const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
         if (!placed || jump > 12.0f) {
             anchor = target;

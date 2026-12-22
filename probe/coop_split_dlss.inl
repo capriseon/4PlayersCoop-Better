@@ -37,7 +37,7 @@ using ReleaseFn = std::uint32_t (*)(void*);
 CreateFn createFeature = nullptr;
 EvaluateFn nextEvaluate = nullptr;
 ReleaseFn nextRelease = nullptr;
-constexpr int kSuperResolution = 1;
+constexpr int kSuperResolution = 1, kRayReconstruction = 13;
 bool ok(std::uint32_t result) { return (result & 0xFFF00000u) != 0xBAD00000u; }
 
 constexpr char kMotionShader[] = R"(
@@ -74,7 +74,8 @@ void main(uint3 id : SV_DispatchThreadID) {
         float2 own = here + told - pixel(o, before.zw);
         if (dot(told, told) < dot(own, own)) own = told; // It took the change of view for a cut.
         float moved = length(own);
-        if (moved > 0.35 && moved < size.y * 0.12) {
+        // The game stores this with 11 bits, so a long way brings a rounding error with it.
+        if (moved > 0.35 + length(told) * 0.003 && moved < size.y * 0.12) {
             o.xy += own * float2(2, -2) / size * -o.z / before.zw * steps;
             q = carry(sameFromOther, o);
         }
@@ -110,6 +111,7 @@ UINT heapStep = 0, heapNext = 0;
 constexpr UINT kHeapSets = 64;
 std::uint64_t frames = 0;
 bool resumed = true, refused = false;
+const void* lastHandle = nullptr;
 std::atomic<bool> wanted{false}, stopWarp{false};
 std::atomic<bool> warpLogged{false};
 bool attached = false;
@@ -274,9 +276,10 @@ struct Asked {
     unsigned width = 0, height = 0;
     float scaleX = 1.0f, scaleY = 1.0f, frameMs = 0.0f;
     int engineReset = 0;
+    bool denoise = false; // Ray Reconstruction.
 };
 
-// DLSS upscaling and nothing else: frame generation, warp and denoising use the same entry point.
+// DLSS upscaling, with or without Ray Reconstruction. Frame generation and warp use the same entry point.
 bool read_request(const Map& map, Asked& out) {
     ID3D12Resource *color = nullptr, *picture = nullptr;
     int flags = 0, denoise = 0;
@@ -284,7 +287,7 @@ bool read_request(const Map& map, Asked& out) {
     if (!map.get("Color", color) || !map.get("Output", picture) || !map.get("Depth", out.depth) || !map.get("MotionVectors", out.told) ||
         !map.get("DLSS.Feature.Create.Flags", flags) || !map.get("OutWidth", full) || !map.get("Width", most) ||
         !map.get("DLSS.Render.Subrect.Dimensions.Width", out.width) || !map.get("DLSS.Render.Subrect.Dimensions.Height", out.height)) return false;
-    if (map.get("DLSS.Denoise.Mode", denoise) && denoise) return false;
+    out.denoise = map.get("DLSS.Denoise.Mode", denoise) && denoise;
     constexpr int kLowResolutionMotion = 2, kJitteredMotion = 4, kInvertedDepth = 8;
     if (!(flags & kLowResolutionMotion) || (flags & kJitteredMotion) || !(flags & kInvertedDepth)) return false;
     const auto motionSize = out.told->GetDesc(), depthSize = out.depth->GetDesc();
@@ -348,6 +351,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         refuse("the motion pass could not be made");
         return nextEvaluate(list, handle, params, progress);
     }
+    // Switched between DLSS and Ray Reconstruction, or made again: whatever it remembers is old.
+    if (std::exchange(lastHandle, handle) != handle) history.clear();
     const void* use = handle;
     bool fresh = false;
     if (player == 1) {
@@ -355,7 +360,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         if (it == twins.end()) {
             log("split screen: first use of P2's own DLSS history");
             void* second = nullptr;
-            const auto result = createFeature(list, kSuperResolution, const_cast<void*>(params), &second);
+            const auto result = createFeature(list, asked.denoise ? kRayReconstruction : kSuperResolution, const_cast<void*>(params), &second);
             if (!ok(result) || !second) {
                 char why[64];
                 std::snprintf(why, sizeof(why), "a second DLSS feature was refused, %08X", result);
@@ -365,7 +370,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
             twins.push_back({const_cast<void*>(handle), second});
             it = std::prev(twins.end());
             fresh = true;
-            log("split screen: each player has a DLSS history now (%ux%u)", asked.width, asked.height);
+            log("split screen: each player has a %s history now (%ux%u)", asked.denoise ? "Ray Reconstruction" : "DLSS", asked.width, asked.height);
         }
         use = it->second;
     }
@@ -396,8 +401,13 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
             counts.players[0], counts.players[1], counts.unknown, counts.resets, counts.engineResets,
             counts.jitter[0][0], counts.jitter[0][1], counts.jitter[1][0], counts.jitter[1][1]);
     }
+    // Reflections move against the other player's picture as well. Without this one it works them out
+    // from the hit distance and the camera, which belong to the right player.
+    ID3D12Resource* mirrored = nullptr;
+    if (asked.denoise && map.get("GBuffer.SpecularMvec", mirrored)) map.set("GBuffer.SpecularMvec", static_cast<ID3D12Resource*>(nullptr));
     const auto result = nextEvaluate(list, use, params, progress);
     map.set("MotionVectors", asked.told);
+    if (mirrored) map.set("GBuffer.SpecularMvec", mirrored);
     if (!ok(result) && use != handle) refuse("P2's DLSS frame was refused");
     return result;
 }

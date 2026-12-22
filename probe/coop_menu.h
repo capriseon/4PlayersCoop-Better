@@ -32,7 +32,7 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -114,7 +114,8 @@ struct View {
     coop_split::Layout splitLayout = coop_split::Layout::Sides;
     bool splitMap = true;
     int splitMouse = 100;
-    bool splitAim = false, splitSharp = true, stopWarp = true;
+    bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, realGunfire = true, voice = true;
+    int carPower = 0;
     std::string splitProblem;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
@@ -137,7 +138,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitSharp == other.splitSharp && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitSharp == other.splitSharp && splitCar == other.splitCar && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -335,9 +336,12 @@ public:
         Button(split, "P2 auto aim", {Operation::ToggleSplitAim})
             .Tag(view.splitAim ? "On" : "Off", view.splitAim ? kTagOn : kTagMuted)
             .Hint("Off: shots go exactly where the crosshair is. For P1, use Targeting in the game's own settings");
+        Button(split, "Split in the same car", {Operation::ToggleSplitCar})
+            .Tag(view.splitCar ? "On" : "Off", view.splitCar ? kTagOn : kTagMuted)
+            .Hint("Two pictures while you ride together. Off: one shared camera behind the car");
         Button(split, "Separate DLSS (test)", {Operation::ToggleSplitSharp})
             .Tag(view.splitSharp ? "On" : "Off", view.splitSharp ? kTagOn : kTagMuted)
-            .Hint("Gives each player's picture its own DLSS history. Compare with it off if something smears");
+            .Hint("Gives each player's picture its own DLSS and Ray Reconstruction history. Compare with it off if something smears");
         Button(split, "Keep Frame Warp off", {Operation::ToggleStopWarp})
             .Tag(view.stopWarp ? "On" : "Off", view.stopWarp ? kTagOn : kTagMuted)
             .Hint("Frame Warp bends both pictures with P1's camera. Turning this off needs a restart");
@@ -369,6 +373,15 @@ public:
         Button(weapons, "P1 vibration", {Operation::ToggleVibration})
             .Tag(view.vibration ? "On" : "Off", view.vibration ? kTagOn : kTagMuted)
             .Hint("Feel P1's shots, hits and kills with Dynamic Camera");
+        Button(weapons, "P2-P4 real gunfire", {Operation::ToggleRealGunfire})
+            .Tag(view.realGunfire ? "On" : "Off", view.realGunfire ? kTagOn : kTagMuted)
+            .Hint("With Infinite Ammo, fire the real gun and give the round back. Fixes cut-off gun sounds");
+        Button(weapons, "P2-P4 car power (test)", {Operation::CycleCarPower})
+            .Tag(view.carPower ? "+" + std::to_string(view.carPower) + "%" : "Normal", view.carPower ? kTagOn : kTagMuted)
+            .Hint("Extra top speed for the car a teammate drives. It goes back to normal when they get out");
+        Button(weapons, "P2 voice (test)", {Operation::ToggleVoice})
+            .Tag(view.voice ? "On" : "Off", view.voice ? kTagOn : kTagMuted)
+            .Hint("The keyboard player says something with V and insults with B");
         Button(weapons, "Keyboard mouse aim", {Operation::ToggleMouseAim})
             .Tag(view.mouseAim ? "On" : "Off", view.mouseAim ? kTagOn : kTagMuted)
             .Hint("P2-P4 on keyboard aim at the mouse. Off: automatic lock on every button");

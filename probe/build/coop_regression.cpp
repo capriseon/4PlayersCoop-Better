@@ -1517,6 +1517,7 @@ void test_key_bindings() {
     expect(!press({}).crouchPressed, "A Ctrl shortcut does not.");
     expect(press({'Z'}).crouchPressed && !press({'Z'}).crouchPressed, "Z crouches once per press.");
     expect(press({0x04}).markPressed && !press({0x04}).markPressed, "The middle mouse button marks once per press.");
+    expect(press({'V'}).talkPressed && !press({'V'}).talkPressed && press({'B'}).insultPressed, "V talks and B insults, once per press.");
     const auto moving = press({kVkCtrl, 'W', kVkF});
     expect(moving.moveFwd == 1.0f && !moving.vehicleDown, "Ctrl keeps movement and holds back everything else.");
     expect(press({kVkTab}).nextWeaponDown && !press({kVkTab, kVkAlt}).nextWeaponDown, "Alt+Tab is not a weapon change.");
@@ -1991,6 +1992,27 @@ void test_split_screen() {
         }
     }
 
+    {
+        coop_weapons::DropWatch watch;
+        bool owned = true;
+        const auto owns = [&](std::uint32_t) { return owned; };
+        watch.update(51, 10, 20, 1, 1000, owns);
+        watch.update(0, 10, 20, 1, 1100, owns);
+        watch.update(0, 11, 20, 1, 1500, owns);
+        expect(!watch.drop, "Putting a gun away is not dropping it.");
+        watch.update(51, 10, 20, 1, 2000, owns);
+        owned = false;
+        watch.update(0, 10, 20, 1, 2100, owns);
+        expect(!watch.drop, "It waits a moment to be sure.");
+        watch.update(0, 14, 20, 1, 2500, owns);
+        expect(watch.drop && watch.in_reach(11, 20, 1) && !watch.in_reach(14, 20, 1), "A dropped gun stays where it fell.");
+        expect(watch.take() == 51 && !watch.take(), "It can be taken once.");
+        watch.update(51, 10, 20, 1, 3000, owns);
+        watch.update(0, 10, 20, 1, 3100, owns);
+        watch.update(0, 10, 20, 1, 3500, owns);
+        watch.update(51, 10, 20, 1, 3600, owns);
+        expect(!watch.drop, "Picked up again by P1: nothing left to take.");
+    }
     ApartGate gate;
     expect(!gate.update(20) && gate.update(25) && gate.update(18) && !gate.update(14) && !gate.update(20), "Splitting and joining do not flicker.");
 
@@ -2549,6 +2571,46 @@ void test_ammo() {
     fire(7000, false);
     observe_clone_shot(c, natives, false, c.lastShotMs + 16);
     expect(stock == 7 && ammoWrites == 2, "Live OFF stops restoration immediately.");
+    {
+        // Infinite Ammo with the real gun: same trigger as finite mode, and the round comes back.
+        const auto keepStock = stock;
+        const auto rays = shotOwners.size();
+        const auto pulls = triggerCalls, writes = ammoWrites;
+        const auto real = [&](int time) {
+            fire_clone_weapon(c, 51, {}, time, false, true, true, false, false, true, natives, true, {}, {}, false, true);
+        };
+        stock = 30;
+        c.silentTriggers = 0;
+        debitTrigger = true;
+        debitRay = false;
+        real(7050 + 250);
+        expect(triggerCalls == pulls + 1 && stock == 29 && c.pendingShot.refill, "Infinite Ammo fires the real gun.");
+        observe_clone_shot(c, natives, true, c.lastShotMs + 16);
+        expect(stock == 30 && ammoWrites == writes + 1 && !c.pendingShot.type && !c.silentTriggers, "The round is given back.");
+        debitTrigger = false;
+        for (int i = 0; i < 3; ++i) {
+            real(7600 + i * 600);
+            expect(c.pendingShot.refill, "Still trying the real gun.");
+            observe_clone_shot(c, natives, true, c.lastShotMs + 100);
+            expect(c.pendingShot.type != 0, "The charge may arrive late.");
+            observe_clone_shot(c, natives, true, c.lastShotMs + 260);
+        }
+        const auto before = shotOwners.size();
+        c.shotsSinceReload = 0;
+        real(9600);
+        expect(c.silentTriggers == 3 && triggerCalls == pulls + 4 && shotOwners.size() == before + 1,
+               "A gun that never answers goes back to bare bullets, so no shot is lost for long.");
+        observe_clone_shot(c, natives, true, c.lastShotMs + 16);
+        c.silentTriggers = 0;
+        debitTrigger = true;
+        c.lastShotMs = 7016;
+        c.reloadUntilMs = 0;
+        c.shotsSinceReload = 0;
+        stock = keepStock;
+        triggerCalls = pulls;
+        ammoWrites = writes;
+        shotOwners.resize(rays);
+    }
     const Ref target{8, 2};
     auto aimed = [&](int time) {
         fire_clone_weapon(c, 51, {10, 2, 1}, time, false, true, true, false, true, true, natives, false, target);

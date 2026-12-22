@@ -297,6 +297,7 @@ struct CloneInput {
     bool lastWeaponPressed = false;
     bool crouchPressed = false;
     bool markPressed = false;
+    bool talkPressed = false, insultPressed = false;
     bool catchUpHeld = false;
     bool accel = false;
     bool reverse = false;
@@ -334,6 +335,7 @@ struct PendingShot {
     Ref target{};
     int health = -1;
     bool hitBefore = false;
+    bool refill = false; // Infinite Ammo: the real gun fired, give the round back.
 };
 
 struct DriverSpeed {
@@ -399,6 +401,9 @@ struct CloneSlot {
     int lastDriveAction = -1;
     float currentSteerBias = 0.0f;
     DriverSpeed driveSpeed{};
+    bool pedalWritten = false;
+    Ref boostedCar{};
+    float fastest = 0.0f, carLimit = 0.0f;
     std::uint64_t deadSinceMs = 0;
     std::uint64_t nextReviveAttemptMs = 0;
     std::uint64_t reviveGraceUntilMs = 0;
@@ -428,6 +433,7 @@ struct CloneSlot {
     std::uint64_t settlePosUntilMs = 0;
     std::uint32_t clipWeapon = 0;
     PendingShot pendingShot{};
+    int silentTriggers = 0; // Trigger pulls in a row that the engine never charged for.
     int shotsSinceReload = 0;
     int reloadCapacity = 0;
     std::uint64_t reloadUntilMs = 0;
@@ -1862,6 +1868,8 @@ struct CloneKeyboardEdges {
         in.nextWeaponDown = is(Key::NextWeapon) && !(bindings[Key::NextWeapon] == kVkTab && down(kVkAlt)); // Not Alt+Tab.
         in.lastWeaponPressed = pressed(Key::LastWeapon);
         in.markPressed = pressed(Key::Mark);
+        in.talkPressed = pressed(Key::Talk);
+        in.insultPressed = pressed(Key::Insult);
         in.reloadPressed = pressed(Key::Reload);
         in.catchUpHeld = is(Key::CatchUp);
         in.helpHeld = is(Key::Help);
@@ -2782,6 +2790,105 @@ struct GunSpotter {
         offer.reset();
         return weapon;
     }
+};
+
+// The gun P1 dropped lies there as a pickup. Take it away, so that there is only one of it.
+void remove_dropped_gun(Vec3 at, bool hasPickupObjExist, bool hasIsAttached, bool hasSetMission, bool hasDeleteObj) {
+    if (!hasPickupObjExist || !hasDeleteObj) return;
+    std::array<Ref, 128> objects{};
+    const int n = shvi::world_get_all(SHVI_ENTITY_OBJECT, objects.data(), static_cast<int>(objects.size()));
+    Ref nearest{};
+    float best = 3.0f * 3.0f;
+    for (int i = 0; i < n && i < static_cast<int>(objects.size()); ++i) {
+        const Ref object = objects[i];
+        if (!valid(object) || !A::DOES_ENTITY_EXIST(object) || !A::DOES_PICKUP_OBJECT_EXIST(object)) continue;
+        if (hasIsAttached && A::IS_ENTITY_ATTACHED(object)) continue;
+        const Vec3 there = A::GET_ENTITY_COORDS(object, true);
+        if (!finite(there) || dist_sq(there, at) >= best) continue;
+        best = dist_sq(there, at);
+        nearest = object;
+    }
+    if (!valid(nearest)) return;
+    if (hasSetMission) A::SET_ENTITY_AS_MISSION_ENTITY(nearest, true, true);
+    A::DELETE_OBJECT(shvi_p2u(&nearest));
+}
+
+// Lets P2 speak with his character's own voice. How this game wants the request filled in is not
+// documented, so it starts with the least and stops at the first form that makes a sound.
+class Voice {
+public:
+    enum class Mood { Friendly, Fighting, Rude };
+    static constexpr char setting[] = "p2_voice";
+    bool enabled = true, supported = false, proven = false;
+
+    // False when this character has nothing to say. `begin` runs right before the first untested calls.
+    template <typename Begin>
+    bool say(Ref actor, Mood mood, std::uint64_t now, const Begin& begin) {
+        if (!enabled || !supported || now < quietUntilMs_ || form_ >= kForms) return false;
+        if (!same(actor, checkedFor_)) check(actor);
+        const auto& lines = known_[static_cast<std::size_t>(mood)];
+        if (lines.empty()) return false;
+        if (!proven) begin();
+        log_first_use("P2's voice");
+        next_ = (next_ + 1 + static_cast<std::size_t>(std::rand()) % lines.size()) % lines.size();
+        // More room than any known layout needs, all zero apart from what is set.
+        alignas(16) static std::uint64_t request[32];
+        std::fill(std::begin(request), std::end(request), 0);
+        request[0] = reinterpret_cast<std::uintptr_t>(lines[next_]);
+        if (form_ == 1) request[3] = joaat("SPEECH_PARAMS_FORCE");
+        A::PLAY_PED_AMBIENT_SPEECH_NATIVE(actor, shvi_p2u(&request));
+        speaker_ = actor;
+        said_ = lines[next_];
+        quietUntilMs_ = now + 900;
+        listenUntilMs_ = now + 700;
+        return true;
+    }
+
+    void update(std::uint64_t now) {
+        if (!listenUntilMs_) return;
+        const bool heard = A::DOES_ENTITY_EXIST(speaker_) && A::IS_ANY_SPEECH_PLAYING(speaker_) && dispatched();
+        if (!heard && now < listenUntilMs_) return;
+        listenUntilMs_ = 0;
+        if (proven) return;
+        char line[128];
+        std::snprintf(line, sizeof(line), "story_probe: P2's voice, form %d, %s: %s", form_, said_, heard ? "heard" : "silent");
+        shvi::api()->log(line);
+        if (heard) proven = true;
+        else if (++silent_ % 3 == 0) ++form_;
+    }
+    bool gave_up() const { return form_ >= kForms; }
+
+private:
+    static constexpr int kForms = 2;
+    static constexpr std::array<std::array<const char*, 6>, 3> kLines{{
+        {"GENERIC_HI", "GENERIC_HOWS_IT_GOING", "GENERIC_THANKS", "GENERIC_CHEER", "CHAT_STATE", "GENERIC_YES"},
+        {"GENERIC_WAR_CRY", "FIGHT", "CHALLENGE_THREATEN", "GENERIC_CURSE_HIGH", "PROVOKE_GENERIC", "GENERIC_CURSE_MED"},
+        {"GENERIC_INSULT_HIGH", "GENERIC_INSULT_MED", "GENERIC_FUCK_YOU", "GENERIC_FUCK_OFF", "GENERIC_INSULT", "GENERIC_CURSE_HIGH"},
+    }};
+
+    void check(Ref actor) {
+        checkedFor_ = actor;
+        std::size_t found = 0;
+        for (std::size_t mood = 0; mood < kLines.size(); ++mood) {
+            known_[mood].clear();
+            for (const char* name : kLines[mood])
+                if (A::DOES_CONTEXT_EXIST_FOR_THIS_PED(actor, joaat(name), false) && dispatched()) known_[mood].push_back(name);
+            found += known_[mood].size();
+        }
+        // An engine that denies everything may just not answer. The common names are worth a try.
+        if (!found) for (std::size_t mood = 0; mood < kLines.size(); ++mood) known_[mood].assign(kLines[mood].begin(), kLines[mood].begin() + 2);
+        char line[128];
+        std::snprintf(line, sizeof(line), "story_probe: P2's voice knows %zu friendly, %zu fighting, %zu rude lines%s",
+                      known_[0].size(), known_[1].size(), known_[2].size(), found ? "" : " (guessed)");
+        shvi::api()->log(line);
+    }
+
+    std::array<std::vector<const char*>, 3> known_;
+    Ref checkedFor_{}, speaker_{};
+    const char* said_ = "";
+    std::size_t next_ = 0;
+    int form_ = 0, silent_ = 0;
+    std::uint64_t quietUntilMs_ = 0, listenUntilMs_ = 0;
 };
 
 // Puts a gun in the character's hands: this model when a known weapon set has it, otherwise its kind.
@@ -4232,7 +4339,23 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
     if (shot.infinite != infinite) return;
     const int next = ammo_stock(c.actor, shot.type);
     const char* outcome = "unconfirmed";
-    if (infinite) {
+    if (shot.refill && next >= 0 && next < shot.before) {
+        A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
+        c.silentTriggers = 0;
+        if (native_hit(c.actor, shot)) {
+            outcome = "real gun";
+        } else if (emit_clone_ray(c.actor, shot.weapon, shot.ray)) {
+            outcome = "real gun, assisted";
+            const int after = ammo_stock(c.actor, shot.type);
+            if (after >= 0 && after < shot.before) A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
+        }
+    } else if (shot.refill && now - c.lastShotMs < 250) {
+        c.pendingShot = shot; // The charge arrives a little later than the shot.
+        return;
+    } else if (shot.refill) {
+        ++c.silentTriggers;
+        outcome = "the gun did not fire";
+    } else if (infinite) {
         if (ammo.write && next >= 0 && next < shot.before)
             A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
         outcome = "infinite";
@@ -4269,7 +4392,7 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
 void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std::uint64_t now,
                        bool hasWpnGroup, bool hasMaxClip, bool hasReload, bool hasWpnEnt,
                        bool hasShootIgnore, bool hasShootBullet, AmmoNatives ammo, bool infinite, Ref target = {},
-                       Ref vehicle = {}, bool omitOwner = false) {
+                       Ref vehicle = {}, bool omitOwner = false, bool realGun = false) {
     const bool vehicleShot = valid(vehicle);
     if (c.pendingShot.type || !weaponHash || now < c.reloadUntilMs || !finite(aimPos)) return;
     if ((!hasShootIgnore && !hasShootBullet) || (!infinite && (!ammo.read || !ammo.trigger))) return;
@@ -4303,7 +4426,11 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
     weaponHash = equipped;
     const auto before = ammo.read ? read_ammo(c.actor, weaponHash) : AmmoSample{};
     if (!infinite && before.total <= 0) return;
-    if (vehicleShot || infinite) {
+    // A bare bullet has no gunshot of its own, so Infinite Ammo pulls the real trigger too when it can.
+    constexpr int kGiveUpAfter = 3;
+    const bool refill = infinite && realGun && ammo.trigger && ammo.write && before.type && before.total > 0 &&
+        c.silentTriggers < kGiveUpAfter;
+    if (vehicleShot || (infinite && !refill)) {
         // The assisted rays do not expose an inventory UID. Preserve the existing
         // reload cadence only with a real capacity. Never use it as a HUD count.
         if (weaponHash != c.clipWeapon) {
@@ -4322,13 +4449,14 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
             return;
         }
     }
-    if (!infinite) {
+    if (!infinite || refill) {
         // Let the native trigger debit the active inventory, then fill in a
         // missed projectile only after observing that debit.
         PendingShot shot{weaponHash, before.type, before.total};
         shot.ray = {clone_ray_origin(c.actor, hasWpnEnt), aimPos, pellets, spread,
                     hasShootIgnore, hasShootBullet, vehicle, omitOwner};
         shot.target = target;
+        shot.infinite = shot.refill = refill;
         if (valid(target) && ammo.damageSource) {
             shot.health = A::GET_ENTITY_HEALTH(target);
             if (!dispatched()) return;
@@ -5213,6 +5341,9 @@ void run(void*) {
     std::uint64_t aimModeNoticeUntilMs = 0;
     coop_marks::Board marks;
     GunSpotter gunSpotter;
+    coop_weapons::DropWatch dropWatch;
+    Voice voice;
+    voice.enabled = !coop_setting_is(coopIni, Voice::setting, "off");
     std::string aimNotice;
     auto aimAssist = coop_aim::parse(load_coop_setting(coopIni, coop_aim::assist_setting));
     bool vibrationSetting = !coop_setting_is(coopIni, coop_aim::vibration_setting, "off");
@@ -5232,7 +5363,7 @@ void run(void*) {
         coop_split::ApartGate gate;
         coop_split::FollowCamera camera;
         coop_split::View p1, p2, decoy;
-        bool autoAim = false, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
+        bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
         std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0;
         bool slowSaid = false;
     } split;
@@ -5241,6 +5372,11 @@ void run(void*) {
     split.minimap = !coop_setting_is(coopIni, coop_split::map_setting, "off");
     split.mouseSpeed = coop_split::parse_speed(load_coop_setting(coopIni, coop_split::mouse_setting));
     split.autoAim = coop_setting_is(coopIni, coop_split::aim_setting, "on");
+    split.sameCar = !coop_setting_is(coopIni, coop_split::car_setting, "off");
+    int carPower = 0;
+    for (const int percent : {15, 30, 50})
+        if (coop_setting_is(coopIni, "p2_car_power", std::to_string(percent).c_str())) carPower = percent;
+    bool realGunfire = !coop_setting_is(coopIni, "real_gunfire", "off");
     split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
@@ -5307,6 +5443,13 @@ void run(void*) {
     const bool hasDesBlend      = has("SET_PED_DESIRED_MOVE_BLEND_RATIO");
     const bool hasMoveRate      = has("SET_PED_MOVE_RATE_OVERRIDE");
     const bool hasBlockAI       = has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS");
+    const bool hasAccuracy      = has("SET_PED_ACCURACY");
+    const bool hasWaterTime     = has("SET_PED_MAX_TIME_IN_WATER");
+    const bool hasPlayerImpact  = has("SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT");
+    const bool hasGestures      = has("SET_PED_CAN_PLAY_GESTURE_ANIMS");
+    const bool hasDriverSkill   = has("SET_DRIVER_ABILITY") && has("SET_DRIVER_AGGRESSIVENESS") && has("SET_DRIVER_RACING_MODIFIER");
+    const bool hasTopSpeed      = has("MODIFY_VEHICLE_TOP_SPEED");
+    const bool hasEstimatedSpeed = has("GET_VEHICLE_ESTIMATED_MAX_SPEED");
     const bool hasKeepTask      = has("SET_PED_KEEP_TASK");
     const bool hasStand         = has("TASK_STAND_STILL");
     const bool hasClearTask     = has("CLEAR_PED_TASKS");
@@ -5509,6 +5652,16 @@ void run(void*) {
         if (hasBlockAI) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(ped, true);
         if (hasKeepTask) A::SET_PED_KEEP_TASK(ped, true);
         if (hasAmbientAnims) A::SET_PED_CAN_PLAY_AMBIENT_ANIMS(ped, false);
+        // The lines above keep the NPC's own mind out of it. These lift what an NPC cannot do as well as a player.
+        if (hasAccuracy) A::SET_PED_ACCURACY(ped, 100);
+        if (hasWaterTime) A::SET_PED_MAX_TIME_IN_WATER(ped, 100000.0f);
+        if (hasPlayerImpact) A::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(ped, false);
+        if (hasGestures) A::SET_PED_CAN_PLAY_GESTURE_ANIMS(ped, true, 0);
+        if (hasDriverSkill) {
+            A::SET_DRIVER_ABILITY(ped, 1.0f);
+            A::SET_DRIVER_AGGRESSIVENESS(ped, 1.0f);
+            A::SET_DRIVER_RACING_MODIFIER(ped, 1.0f);
+        }
         const auto playerRel = player_relationship(curPlayer);
         apply_clone_relationship(ped, playerRel);
         damageRules.ApplyProtagonist(curPlayer, playerRel, friendlyFireEnabled);
@@ -5657,6 +5810,13 @@ void run(void*) {
         save_coop_setting(coopIni, coop_dlss::setting, "off");
         set_status("Separate DLSS was starting when the game closed, so it is now off");
         api->log("story_probe: the game closed while separate DLSS histories were starting; they are now off");
+    }
+    voice.supported = has("PLAY_PED_AMBIENT_SPEECH_NATIVE") && has("DOES_CONTEXT_EXIST_FOR_THIS_PED") && has("IS_ANY_SPEECH_PLAYING");
+    if (lastTrial == Voice::setting) {
+        voice.enabled = false;
+        save_coop_setting(coopIni, Voice::setting, "off");
+        set_status("P2's voice was being tried when the game closed, so it is now off");
+        api->log("story_probe: the game closed while P2's voice was being tried; it is now off");
     }
     if (lastTrial == "stop_frame_warp") {
         split.stopWarp = false;
@@ -6232,6 +6392,10 @@ void run(void*) {
                 view.splitMap = split.minimap;
                 view.splitMouse = split.mouseSpeed;
                 view.splitAim = split.autoAim;
+                view.splitCar = split.sameCar;
+                view.realGunfire = realGunfire;
+                view.voice = voice.enabled;
+                view.carPower = carPower;
                 view.splitSharp = split.sharp;
                 view.stopWarp = split.stopWarp;
                 view.splitProblem = split.problem;
@@ -6440,6 +6604,31 @@ void run(void*) {
                         for (auto& c : clones) c.lastAimLock = {};
                         if (!save_coop_setting(coopIni, coop_split::aim_setting, split.autoAim ? "on" : "off"))
                             set_status("P2 auto aim changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleSplitCar:
+                        split.sameCar = !split.sameCar;
+                        if (!save_coop_setting(coopIni, coop_split::car_setting, split.sameCar ? "on" : "off"))
+                            set_status("Split screen in cars changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleCarPower:
+                        carPower = carPower == 0 ? 15 : carPower == 15 ? 30 : carPower == 30 ? 50 : 0;
+                        for (auto& c : clones) { // Applies at once to the car they are in.
+                            if (hasTopSpeed && valid(c.boostedCar) && A::DOES_ENTITY_EXIST(c.boostedCar))
+                                A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, static_cast<float>(carPower));
+                        }
+                        if (!save_coop_setting(coopIni, "p2_car_power", std::to_string(carPower).c_str()))
+                            set_status("Car power changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleVoice:
+                        voice.enabled = !voice.enabled;
+                        if (!save_coop_setting(coopIni, Voice::setting, voice.enabled ? "on" : "off"))
+                            set_status("P2's voice changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleRealGunfire:
+                        realGunfire = !realGunfire;
+                        for (auto& c : clones) c.silentTriggers = 0;
+                        if (!save_coop_setting(coopIni, "real_gunfire", realGunfire ? "on" : "off"))
+                            set_status("Gunfire changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleSplitSharp:
                         split.sharp = !split.sharp;
@@ -7708,7 +7897,7 @@ void run(void*) {
         const bool cinematicView = (hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING()) ||
             (hasIdleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
         const bool normalView = gameplayView || cinematicView;
-        const bool sharedVehicle = coopCam.selected && allInSameVeh;
+        const bool sharedVehicle = coopCam.selected && allInSameVeh && !(split.running && split.sameCar);
         const bool cameraReady = coopCam.selected && tNow >= recovery.cameraAt && finite(ppos) &&
             (clones.empty() || groupPositions.size() >= 2);
         const bool screenFadedIn = cameraReady && (!hasScreenFade || A::IS_SCREEN_FADED_IN());
@@ -7727,8 +7916,10 @@ void run(void*) {
         const std::uint32_t protCurWpn = valid(player)
             ? clone_current_weapon(player, hasGetCurWpn, hasHeldWpn, ammoDisplay && !clones.empty() ? &equippedP1 : nullptr) : 0;
         const bool playerHasFirearm = supports_player_aim(protCurWpn, hasGunCheck, hasBinocularCheck);
+        // With a picture each, P1 keeps the game's own passenger camera and aim whoever drives.
+        const bool splitInCar = split.running && split.sameCar && allInSameVeh;
         const bool suppressPassengerZoom = playerInVeh && vehicleDriverDev != InputDevice::None &&
-            !phoneOpen && !navigating;
+            !phoneOpen && !navigating && !splitInCar;
         const bool sharedPassenger = playerAimReady && suppressPassengerZoom;
         const bool assistPassengerAim = sharedPassenger && (playerHasFirearm || seated_firearm_fallback(protCurWpn));
         const bool suppressPassengerCombat = assistPassengerAim || (suppressPassengerZoom && g_demoTarget != 0);
@@ -7776,7 +7967,7 @@ void run(void*) {
                 api->log("story_probe: split screen needs exactly one other player, on keyboard and mouse");
             }
             wantSplit = wanted && keyboardP2 && placed && gameplayView && !cinematicView && !protDeadNow && !navigating &&
-                !appearanceRequest && !g_demoTarget && !allInSameVeh && tNow >= recovery.cameraAt &&
+                !appearanceRequest && !g_demoTarget && (split.sameCar || !allInSameVeh) && tNow >= recovery.cameraAt &&
                 hasCamCoord && hasCamRot && hasCamFov && hasForward && coop_input::GameHasFocus() &&
                 (!hasScreenFade || A::IS_SCREEN_FADED_IN()) &&
                 !(hasPhoneState && (shvi::invoke<std::int32_t>(kPhoneState) & coop_phone::kOpen));
@@ -7806,15 +7997,17 @@ void run(void*) {
             const auto& c = clones[0];
             const auto look = coop_input::TakeMouseLook();
             const bool riding = cloneInVehList[0];
-            const bool aiming = !riding && c.wasAiming;
+            const bool aiming = c.wasAiming;
             const float wide = coop_split::widening(split.layout);
             split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
             Ref carrier = c.actor;
+            split.camera.speed = 0.0f;
             if (riding && hasGetVehUsing) {
                 if (const Ref vehicle = A::GET_VEHICLE_PED_IS_USING(c.actor, false); valid(vehicle)) {
                     carrier = vehicle;
+                    if (hasEntitySpeed) split.camera.speed = A::GET_ENTITY_SPEED(vehicle);
                     const Vec3 ahead = A::GET_ENTITY_FORWARD_VECTOR(vehicle);
-                    if (finite(ahead)) split.camera.trail(std::atan2(-ahead.x, ahead.y), hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 2.5f, dt);
+                    if (finite(ahead) && !aiming) split.camera.trail(std::atan2(-ahead.x, ahead.y), hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 2.5f, dt);
                 }
             }
             const Vec3 at = clonePositions[0];
@@ -7863,7 +8056,7 @@ void run(void*) {
         const bool p1ThrowableAiming = sharedPassenger && !assistPassengerAim && hasFreeAimCheck &&
             A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
         inputBridge.SetCameraRoute(vehicle_camera_route(playerInVeh, p1WeaponWheelOpen || p1ThrowableAiming,
-                                                        vehicleDriverDev, useChase));
+                                                        splitInCar ? InputDevice::None : vehicleDriverDev, useChase));
         inputBridge.SetPassengerCombat(suppressPassengerCombat);
         if (suppressPassengerZoom && hasDisableControl) {
             A::DISABLE_CONTROL_ACTION(0, kCinematicCamControl, true);
@@ -8335,10 +8528,11 @@ void run(void*) {
         });
         coop_input::CaptureWheel(keyboardPlays && gameFocused && !navigating && !appearanceRequest);
         keyboardInput.wheel = coop_input::TakeWheel();
-        // Mouse aim belongs to a keyboard teammate on foot. In vehicles the host uses the mouse for the camera.
+        // Mouse aim belongs to a keyboard teammate on foot. In vehicles the host uses the mouse for the camera,
+        // except in split screen, where P2 has a camera of his own.
         std::optional<std::size_t> mouseSlot;
         for (std::size_t i = 0; i < clones.size(); ++i) {
-            if (activeDevice(clones[i]) == InputDevice::Keyboard && !cloneInVehList[i]) mouseSlot = clones[i].slotId;
+            if (activeDevice(clones[i]) == InputDevice::Keyboard && (!cloneInVehList[i] || split.live)) mouseSlot = clones[i].slotId;
         }
         const bool mouseReady = mouseAimSetting && hasScreenCoord && mouseSlot && gameFocused &&
             !navigating && !appearanceRequest;
@@ -8347,6 +8541,52 @@ void run(void*) {
         if (split.live) {
             if (mouseSlot) cursor = coop_input::Cursor{0.5f, 0.5f, split.p2.aspect};
             g_frameView = split.p2; // Until the players have moved. The only clone is P2.
+        }
+        // What P2's crosshair points at: along his view, at the depth of whoever or whatever is there.
+        const auto crosshair_point = [&](Ref ignore, Ref under, float extraClear) {
+            const float clear = split.camera.distance + extraClear;
+            const auto from = split.p2.along(clear), to = split.p2.along(80.0f);
+            const float part = traversalNatives.probe ? probe_free(ignore, from, to, 1 | 2 | 16) : 1.0f;
+            float reach = std::max(clear + (80.0f - clear) * part, clear + 1.0f);
+            // The gun is beside the camera, so the shot must cross the crosshair where that person is.
+            const Vec3 there = valid(under) ? A::GET_ENTITY_COORDS(under, true) : Vec3{};
+            if (valid(under) && finite(there)) {
+                const auto& eye = split.p2;
+                const float depth = (there.x - eye.position.x) * eye.forward.x + (there.y - eye.position.y) * eye.forward.y +
+                    (there.z - eye.position.z) * eye.forward.z;
+                if (depth > clear && depth < reach + 0.5f) reach = depth;
+            }
+            const auto point = split.p2.along(reach);
+            return Vec3{point.x, point.y, point.z};
+        };
+        if (hasHasWeapon && hasGetCurWpn && !clones.empty() && !protDeadNow && !playerInVeh && finite(ppos) && !weaponCheckLies.value_or(false)) {
+            const auto held = real_weapon(player, true);
+            const auto* gun = coop_weapons::find(held);
+            dropWatch.update(gun && gun->slot != coop_keyboard::WeaponSlot::Thrown ? held : 0, ppos.x, ppos.y, ppos.z, tNow,
+                             [&](std::uint32_t weapon) { return A::HAS_PED_GOT_WEAPON(player, weapon, 0, false) || !dispatched(); });
+        }
+        const auto person_under_crosshair = [&](const CloneSlot& c, const MouseAim& mouse, Vec3 at) {
+            return find_mouse_target(mouse, {}, c.actor, at, 80.0f, player, clones, hasIsDead, friendlyFireEnabled, hasHumanPed, false, 0.025f);
+        };
+        voice.update(tNow);
+        for (std::size_t i = 0; i < clones.size(); ++i) {
+            auto& c = clones[i];
+            if (!valid(c.boostedCar)) continue;
+            const bool there = A::DOES_ENTITY_EXIST(c.boostedCar);
+            if (there && cloneInVehList[i] && same(A::GET_PED_IN_VEHICLE_SEAT(c.boostedCar, kDriverSeat), c.actor)) continue;
+            char line[128];
+            std::snprintf(line, sizeof(line), "story_probe: %s drove at up to %.0f km/h, the car's own limit is %.0f",
+                          coop_menu::slot_tag(c.slotId), c.fastest * 3.6f, c.carLimit * 3.6f);
+            api->log(line);
+            if (there && hasTopSpeed && carPower) A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, 0.0f);
+            c.boostedCar = {};
+        }
+        for (auto& c : clones) {
+            if (activeDevice(c) != InputDevice::Keyboard || !(keyboardInput.talkPressed || keyboardInput.insultPressed) || same(c.actor, player)) continue;
+            const bool fighting = c.wasAiming || (hasPedInCombat && valid(c.lastAimLock) && A::IS_PED_IN_COMBAT(c.lastAimLock, c.actor));
+            const auto mood = keyboardInput.insultPressed ? Voice::Mood::Rude : fighting ? Voice::Mood::Fighting : Voice::Mood::Friendly;
+            if (!voice.say(c.actor, mood, tNow, [&] { trial.begin(Voice::setting, tNow); }) && voice.gave_up())
+                show_notice(c, "This character stays silent", tNow);
         }
         for (std::size_t i = 0; i < clones.size() && keyboardInput.markPressed && cursor && mouseSlot; ++i) {
             auto& c = clones[i];
@@ -8547,7 +8787,37 @@ void run(void*) {
                     set_status(msg);
                     continue;
                 }
-                if (keyboardClone && clonePickupsEnabled && hasGetCurWpn && hasIsDead) {
+                // P1's gun: one he dropped, or the one in his hands when both stand together.
+                std::uint32_t fromP1 = 0;
+                bool handOver = false;
+                if (keyboardClone && clonePickupsEnabled && !in.aim && !in.fire) {
+                    const auto held = real_weapon(player, true);
+                    const auto* gun = coop_weapons::find(held);
+                    if (dropWatch.in_reach(cpos.x, cpos.y, cpos.z)) {
+                        fromP1 = dropWatch.drop->weapon;
+                    } else if (gun && gun->slot != coop_keyboard::WeaponSlot::Thrown && !protDeadNow && !playerInVeh && finite(ppos) &&
+                               dist_sq(cpos, ppos) < 1.7f * 1.7f &&
+                               std::none_of(c.arsenal.begin(), c.arsenal.end(), [&](const auto& item) { return item.weaponHash == held; })) {
+                        fromP1 = held;
+                        handOver = true;
+                    }
+                    if (fromP1 && tNow >= c.noticeUntilMs) {
+                        show_notice(c, coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Interact]) +
+                                           (handOver ? ": get P1's " : ": take P1's ") + weapon_display_name(fromP1), tNow);
+                        c.noticeUntilMs = tNow + 400;
+                    }
+                }
+                if (fromP1 && in.interactPressed) {
+                    if (!handOver) {
+                        dropWatch.take();
+                        remove_dropped_gun(cpos, hasPickupObjExist, hasIsAttached, hasSetMission, hasDeleteObj);
+                    }
+                    take_gun(c, fromP1, hasGiveWpnCol, hasSetWeapon, hasWpnGroup, tNow);
+                    show_notice(c, std::string("Got ") + weapon_display_name(fromP1), tNow);
+                    api->log(handOver ? "story_probe: P1's gun copied to P2" : "story_probe: P2 took the gun P1 dropped");
+                    continue;
+                }
+                if (keyboardClone && !fromP1 && clonePickupsEnabled && hasGetCurWpn && hasIsDead) {
                     gunSpotter.update(cpos, c.actor, player, clones, hasHumanPed, tNow);
                     if (gunSpotter.offer && tNow >= c.noticeUntilMs && !in.aim && !in.fire) {
                         show_notice(c, coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Interact]) + ": take " +
@@ -8807,7 +9077,14 @@ void run(void*) {
                             }
                             if (supports_player_aim(w, hasGunCheck, hasBinocularCheck)) {
                                 float aimDx = camFx, aimDy = camFy;
-                                const Ref target = update_aim_lock(
+                                // Split screen aims with the crosshair, the same as on foot.
+                                const auto mouse = split.live && in.mouseAim ? resolve_mouse_aim(cursor, cpos, camFx, camFy, camRx, camRy)
+                                                                              : std::nullopt;
+                                if (mouse && !split.autoAim) c.lastAimLock = person_under_crosshair(c, *mouse, cpos);
+                                const Ref target = mouse && !split.autoAim ? Ref{} : mouse
+                                    ? update_mouse_lock(c, *mouse, switchDir, cpos, camRx, camRy, 45.0f, player, clones, hasIsDead,
+                                                        friendlyFireEnabled, hasHumanPed, tNow, hasSight)
+                                    : update_aim_lock(
                                     c.lastAimLock, c.aimStickHeld, c.actor, cpos,
                                     in.aimRight, in.aimUp, camFx, camFy, camRx, camRy,
                                     45.0f, player, clones, hasForward, hasIsDead, friendlyFireEnabled,
@@ -8820,6 +9097,9 @@ void run(void*) {
                                         return;
                                     }
                                     aimPos = tp;
+                                } else if (mouse) {
+                                    // Start past the car, so it is never in the way of its own passengers.
+                                    aimPos = crosshair_point(veh, c.lastAimLock, 3.0f);
                                 } else if (driving && fire && hasForward && valid(veh)) {
                                     const auto forward = horizontal_vehicle_forward(A::GET_ENTITY_FORWARD_VECTOR(veh));
                                     if (forward) aimPos = {cpos.x + forward->x * 25.0f, cpos.y + forward->y * 25.0f, cpos.z + 0.4f};
@@ -8829,8 +9109,9 @@ void run(void*) {
                                 }
                                 if (fire) {
                                     fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt,
-                                                      hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo, target,
-                                                      veh, team_aim(target, player, clones, friendlyFireEnabled));
+                                                      hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo,
+                                                      mouse ? c.lastAimLock : target,
+                                                      veh, team_aim(target, player, clones, friendlyFireEnabled), realGunfire);
                                 }
                             }
                         } else if (c.wasAiming) {
@@ -8905,6 +9186,11 @@ void run(void*) {
                         // Action 40 runs the centered steering helper without writing pedal values.
                         // Clear the pedals explicitly while coasting. Action 24 applies the foot brake.
                         constexpr int kCenteredSteeringAction = 40;
+                        constexpr std::uint64_t kThrottleChannel = 0xEA0151DC00000000ull;
+                        constexpr std::uint64_t kBrakeChannel = 0x0E83633C00000000ull;
+                        constexpr std::uint64_t kHandbrakeChannel = 0x281E61A500000000ull;
+                        constexpr int kScriptInputMode = 2;
+                        using shvi::nativedb::_UNNAMED::_0x67ECBD982B3D09A5;
                         const bool coastWithCenteredSteering = hasVehicleControlFloat && action == 0;
                         const bool releasedThrottle = !keyboard && hasVehTempAction &&
                             driver_released_throttle(c.lastDriveAction, action);
@@ -8923,14 +9209,29 @@ void run(void*) {
                             if (coastWithCenteredSteering) {
                                 // The native rotates the 64-bit selector by 32 bits and adds flag
                                 // 0x1000. Mode 2 gives the same flags as SET_VEHICLE_STEER_BIAS.
-                                constexpr std::uint64_t kThrottleChannel = 0xEA0151DC00000000ull;
-                                constexpr std::uint64_t kBrakeChannel = 0x0E83633C00000000ull;
-                                constexpr std::uint64_t kHandbrakeChannel = 0x281E61A500000000ull;
-                                constexpr int kScriptInputMode = 2;
-                                using shvi::nativedb::_UNNAMED::_0x67ECBD982B3D09A5;
                                 _0x67ECBD982B3D09A5(veh, kThrottleChannel, 0.0f, kScriptInputMode);
                                 _0x67ECBD982B3D09A5(veh, kBrakeChannel, 0.0f, kScriptInputMode);
                                 _0x67ECBD982B3D09A5(veh, kHandbrakeChannel, 0.0f, kScriptInputMode);
+                            }
+                        }
+                        // The task alone lets go of the gas while it is renewed, and with the handbrake. Hold the pedal
+                        // itself down too, as far as the player does.
+                        if (hasVehicleControlFloat && action != 0) {
+                            const bool gas = in.throttle > 0.15f && (action == 34 || action == 9 || action == 6);
+                            if (gas) _0x67ECBD982B3D09A5(veh, kThrottleChannel, action == 34 ? 1.0f : in.throttle, kScriptInputMode);
+                            else if (c.pedalWritten) _0x67ECBD982B3D09A5(veh, kThrottleChannel, 0.0f, kScriptInputMode);
+                            c.pedalWritten = gas;
+                        } else {
+                            c.pedalWritten = false;
+                        }
+                        c.fastest = std::max(c.fastest, std::fabs(fwdSpeed));
+                        if (!same(c.boostedCar, veh)) {
+                            c.boostedCar = veh;
+                            c.fastest = 0.0f;
+                            c.carLimit = hasEstimatedSpeed ? A::GET_VEHICLE_ESTIMATED_MAX_SPEED(veh) : 0.0f;
+                            if (hasTopSpeed && carPower) {
+                                log_first_use("extra car power");
+                                A::MODIFY_VEHICLE_TOP_SPEED(veh, static_cast<float>(carPower));
                             }
                         }
                         // Apply speed-sensitive, rate-limited steering after each task refresh.
@@ -9118,8 +9419,7 @@ void run(void*) {
                     aimDy = mouse->dy;
                     // Without auto aim nobody is taken. Whoever is right under the crosshair only colors it and gets hit marks.
                     if (split.live && !split.autoAim)
-                        c.lastAimLock = find_mouse_target(*mouse, {}, c.actor, cpos, 80.0f, player, clones, hasIsDead,
-                                                          friendlyFireEnabled, hasHumanPed, false, 0.025f);
+                        c.lastAimLock = person_under_crosshair(c, *mouse, cpos);
                     else target = update_mouse_lock(c, *mouse, in.manualSwitchDir, cpos, camRx, camRy, 42.0f, player, clones,
                                                     hasIsDead, friendlyFireEnabled, hasHumanPed, tNow, hasSight);
                 } else {
@@ -9132,23 +9432,7 @@ void run(void*) {
                 Vec3 aimPos{cpos.x + aimDx * 25.0f, cpos.y + aimDy * 25.0f, cpos.z + 0.45f};
                 if (split.live && mouse) {
                     // Shoot at what is under the crosshair, not along a line beside it.
-                    const float clear = split.camera.distance + 0.6f;
-                    const auto from = split.p2.along(clear), to = split.p2.along(80.0f);
-                    const float part = traversalNatives.probe ? probe_free(c.actor, from, to, 1 | 2 | 16) : 1.0f;
-                    float reach = std::max(clear + (80.0f - clear) * part, clear + 1.0f);
-                    if (!split.autoAim) {
-                        // The gun is beside the camera, so the shot must cross the crosshair where that person stands.
-                        const Ref under = c.lastAimLock;
-                        const Vec3 there = valid(under) ? A::GET_ENTITY_COORDS(under, true) : Vec3{};
-                        if (valid(under) && finite(there)) {
-                            const auto& eye = split.p2;
-                            const float depth = (there.x - eye.position.x) * eye.forward.x + (there.y - eye.position.y) * eye.forward.y +
-                                (there.z - eye.position.z) * eye.forward.z;
-                            if (depth > clear && depth < reach + 0.5f) reach = depth;
-                        }
-                    }
-                    const auto point = split.p2.along(reach);
-                    aimPos = {point.x, point.y, point.z};
+                    aimPos = crosshair_point(c.actor, split.autoAim ? Ref{} : c.lastAimLock, 0.6f);
                 }
                 if (valid(target)) {
                     Vec3 tp = target_aim_point(target);
@@ -9197,7 +9481,8 @@ void run(void*) {
 
                 if (in.fire) {
                     fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt,
-                                      hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo, target);
+                                      hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo,
+                                      valid(target) ? target : split.live ? c.lastAimLock : Ref{}, {}, false, realGunfire);
                 }
                 continue;
             }
