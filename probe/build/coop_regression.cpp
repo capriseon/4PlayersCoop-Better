@@ -2069,7 +2069,7 @@ using Way = coop_scene::Mode;
             expect(why(m) == Reason::Controls, "An activity comes first.");
             Watch w;
             expect(!w.update(Reason::Person, false, 1000) && !w.update(Reason::Person, false, 1400) && w.update(Reason::Person, false, 1500), "It waits a moment.");
-            expect(w.update(Reason::None, false, 2600) && !w.update(Reason::None, false, 2700), "And stays a moment.");
+            expect(w.update(Reason::None, false, 4400) && !w.update(Reason::None, false, 4500), "And stays a moment.");
             w.update(Reason::Activity, false, 3000);
             expect(w.update(Reason::Activity, false, 3300) && !w.update(Reason::None, true, 3316), "Guns out: gone at once.");
             // The game's table of buttons, laid out in a small memory of our own.
@@ -2356,6 +2356,9 @@ using Way = coop_scene::Mode;
         m.fired();
         expect(!m.counts(7) && !m.empty(), "Single rounds are the game's business.");
         expect(door_like({0.12f, 1.0f, 2.1f}) && door_like({0.9f, 0.08f, 2.0f}) && !door_like({1.0f, 1.0f, 2.0f}) && !door_like({0.1f, 1.0f, 1.0f}) && !door_like({0.2f, 4.0f, 3.0f}), "What a door looks like.");
+        coop_keyboard::Squeeze squeeze;
+        expect(!squeeze.start(500, true, 1000) && !squeeze.start(900, false, 1000) && squeeze.start(900, true, 1000) && squeeze.pushing(1100) && !squeeze.pushing(1300), "Stuck with a free way: a push.");
+        expect(!squeeze.start(900, true, 1300) && squeeze.start(900, true, 1500) && squeeze.start(900, true, 2000) && !squeeze.start(900, true, 3000) && squeeze.start(900, true, 7100), "Three, then a rest.");
         QuickExit quick;
         expect(!quick.second(900), "Not without a first one.");
         quick.first(1000);
@@ -2572,6 +2575,7 @@ void test_vehicle_ammo() {
     triggerCalls = ammoWrites = reloadCalls = 0;
     debitTrigger = true;
     const auto fire = [&](std::uint64_t now) {
+        update_magazine(driver, {true, true}, false, true, true, now);
         fire_clone_weapon(driver, 51, {8, 0, 0.5f}, now, false, true, true, false,
                           true, false, natives, false, {}, vehicle);
         observe_clone_shot(driver, natives, false, now + 1);
@@ -2846,6 +2850,8 @@ void test_ammo() {
     auto& c = clones.front();
     c.actor = {2, 2};
     c.slotId = 2;
+    g_magazines = false; // These count what the game charges, round by round.
+    struct Again { ~Again() { g_magazines = true; } } again;
     PlayerIndicators hud;
     shvi::ui::DrawList draw;
     auto render = [&](bool infinite = false, bool dead = false) {
@@ -2866,7 +2872,16 @@ void test_ammo() {
     stock = 9;
     reloading = true;
     render();
-    expect(draw.back().text == "RELOAD 9", "A reload with stock is distinct from exhaustion.");
+    expect(draw.back().text == "RELOADING", "A reload with stock is distinct from exhaustion.");
+    reloading = false;
+    g_magazines = true;
+    clones.front().magazine.hold(51, 6);
+    clones.front().magazine.fired();
+    render();
+    expect(draw.back().text == "5 / 4", "The magazine, and what is left besides.");
+    clones.front().magazine.forget();
+    g_magazines = false;
+    reloading = true;
     reloading = false;
     equipped = joaat("WEAPON_UNARMED");
     render();
@@ -2941,20 +2956,20 @@ void test_ammo() {
     observe_clone_shot(c, natives, true, c.lastShotMs + 16);
     expect(stock == 5 && ammoWrites == 1 && same(ammoOwner, c.actor), "Only restore the clone debit.");
     fire(4300, true);
-    expect(shotOwners.size() == 5 && c.magazine.capacity() > 0, "Unlimited reserve still counts a magazine.");
+    expect(shotOwners.size() == 6, "Unlimited keeps firing.");
     debitRay = false;
     fire(6400, true);
     --stock;
     observe_clone_shot(c, natives, true, c.lastShotMs + 16);
-    expect(stock == 5 && ammoWrites == 2, "A delayed clone debit is restored once.");
+    expect(stock == 5 && ammoWrites == 3, "A delayed clone debit is restored once.");
     fire(6700, true);
     stock = 8;
     observe_clone_shot(c, natives, true, c.lastShotMs + 16);
-    expect(stock == 8 && ammoWrites == 2, "Preserve pickups across observation.");
+    expect(stock == 8 && ammoWrites == 3, "Preserve pickups across observation.");
     debitTrigger = true;
     fire(7000, false);
     observe_clone_shot(c, natives, false, c.lastShotMs + 16);
-    expect(stock == 7 && ammoWrites == 2, "Live OFF stops restoration immediately.");
+    expect(stock == 7 && ammoWrites == 3, "Live OFF stops restoration immediately.");
     {
         // Infinite Ammo with the real gun: same trigger as finite mode, and the round comes back.
         const auto keepStock = stock;
@@ -3014,7 +3029,7 @@ void test_ammo() {
     debitRay = true;
     fire(8200, false);
     observe_clone_shot(c, natives, false, 8220);
-    expect(stock == 3 && ammoWrites == 3 && same(ammoOwner, c.actor), "Restore only a second synchronous debit.");
+    expect(stock == 3 && ammoWrites == 4 && same(ammoOwner, c.actor), "Restore only a second synchronous debit.");
     debitRay = false;
     debitTrigger = false;
     fire(8500, false);

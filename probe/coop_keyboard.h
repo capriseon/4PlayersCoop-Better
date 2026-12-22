@@ -209,6 +209,26 @@ struct PushDetector {
     }
 
     bool blocked(std::uint64_t now) const { return blockedSinceMs && now - blockedSinceMs >= 300; }
+    std::uint64_t stuck(std::uint64_t now) const { return blockedSinceMs ? now - blockedSinceMs : 0; }
+};
+
+// Running on the spot although nothing can be seen in the way: the rest of a broken window, a door frame, a kerb.
+// The player's own character slips past those, others get stuck. A few short pushes, then a rest.
+struct Squeeze {
+    static constexpr std::uint64_t kStuckMs = 700, kPushMs = 260, kPauseMs = 450, kRestMs = 5000;
+    static constexpr int kTries = 3;
+    std::uint64_t untilMs = 0, nextMs = 0;
+    int tries = 0;
+
+    // `open`: the way ahead is free at every height that was looked at.
+    bool start(std::uint64_t stuckMs, bool open, std::uint64_t now) {
+        if (stuckMs < kStuckMs || !open || now < nextMs) return false;
+        untilMs = now + kPushMs;
+        if (++tries >= kTries) tries = 0, nextMs = now + kRestMs;
+        else nextMs = now + kPauseMs;
+        return true;
+    }
+    bool pushing(std::uint64_t now) const { return now < untilMs; }
 };
 
 struct Cover {

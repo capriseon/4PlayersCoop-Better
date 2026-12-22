@@ -120,10 +120,11 @@ inline Pane towards_whole(const Pane& usual, float part) {
     const Pane all = whole_in(usual);
     if (part >= 1.0f) return all;
     const float t = part * part * (3.0f - 2.0f * part);
-    const auto mix = [t](const Rect& a, const Rect& b) {
-        return Rect{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t};
-    };
-    return {mix(usual.screen, all.screen), mix(usual.source, all.source)};
+    // One size for both directions, so nothing is stretched on the way.
+    const float size = usual.scale() + (all.scale() - usual.scale()) * t;
+    const float w = std::min(usual.screen.w, size), h = std::min(usual.screen.h, size);
+    return {{usual.screen.x + (usual.screen.w - w) * 0.5f, usual.screen.y + (usual.screen.h - h) * 0.5f, w, h},
+            {0.5f - w / size * 0.5f, 0.5f - h / size * 0.5f, w / size, h / size}};
 }
 
 // The minimap in the bottom-left corner of P1's frame, which the crop would cut away. Only the map itself.

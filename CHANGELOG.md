@@ -23,6 +23,12 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: one picture while the pause menu or the map is open.
 - Split screen: a field of view for both players, 90 degrees across.
 - Keyboard players stop running before they get into a car. After a crash the log says what the mod did last.
+- Magazines for teammates' guns, with the game's own sizes. R reloads, and an empty gun reloads by itself.
+- F twice as the driver gets out fast and leaves the engine running. Sprinting into a door busts it open (test).
+- People P2 points a gun at put their hands up and run once he looks away, and armed people fight back (test).
+- Split screen: characters keep their detail when the two players are far apart (test).
+- Keyboard players push past things nobody can see, such as the rest of a broken window, and are told when Space would climb over.
+- Notes for the log: pieces of the game's code, once, and a line about both players every 15 seconds.
 - New look for the menu, messages, health and ammo and the key list. Long menu hints are no longer cut off.
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
@@ -57,6 +63,10 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - A keyboard player getting into a teammate's car could pull that teammate out. Stopping it wiped his tasks halfway and froze the game. He now only gets in from the side of a free seat, and nobody's tasks are wiped at once any more.
 - Catching up with P1 (T) and **Reunite team** could freeze the game while the character was stuck. The game's own walking task moves him now.
 - In split screen P2's shots are his gun's alone. The mod used to add a second bullet to each one, which was in the air during several crashes.
+- Split screen: the two pictures could start the wrong way round after a guess. It now looks again until it is sure, and puts them right by itself.
+- Split screen: P2's hair and detail waited for P1's camera to move first.
+- Split screen: P1's whole picture stays up longer, glides in and has soft sides instead of black bars.
+- P2's camera backs off further behind trucks and other large vehicles.
 - People held up while sitting, as on a train, are no longer pulled out of their seats, and they are let go one at a time.
 - P2 aims straight on trains and other moving ground, and his camera no longer trails behind at speed, which looked like stutter while driving.
 - Split screen: moving things smeared in P2's half whenever the two looked at different things, because an earlier hair fix changed the camera the game measures motion from.

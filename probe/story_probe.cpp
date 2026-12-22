@@ -480,6 +480,7 @@ struct CloneSlot {
     // Keyboard and mouse
     coop_keyboard::Traversal traversal{};
     coop_keyboard::PushDetector push{};
+    coop_keyboard::Squeeze squeeze{};
     coop_keyboard::Cover cover{};
     Vec3 coverPos{};
     coop_keyboard::SprintBoost sprintBoost{};
@@ -4083,6 +4084,7 @@ private:
         std::uint64_t extendedMs = 0;
     };
     std::uint64_t nextFreeMs_ = 0;
+public:
     bool holds(Ref person) const {
         return std::any_of(held_.begin(), held_.end(), [&](const Held& h) { return same(h.person, person); });
     }
@@ -4091,6 +4093,8 @@ private:
         if (natives.armed && A::IS_PED_ARMED(person, 4)) return false;
         return !natives.combat || (!A::IS_PED_IN_COMBAT(person, actor) && !A::IS_PED_IN_COMBAT(person, player));
     }
+
+private:
     std::vector<Held> held_;
     std::size_t name_ = 0;
     bool paid_ = false;
@@ -4113,6 +4117,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 }};
 
 #include "coop_crew.inl"
+#include "coop_presence.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
@@ -6611,6 +6616,11 @@ void run(void*) {
     }
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
     const TackleNatives tackleNatives{hasJump, has("TASK_KNOCKED_OUT"), hasApplyForce, has("SET_PED_CAN_RAGDOLL"), hasApplyDmg, hasHeading};
+    Presence presence;
+    presence.natives = {has("TASK_HANDS_UP"), has("TASK_FLEE_PED"), hasCombatPed, hasFleeing, hasPedInCombat, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
+                        hasHumanPed, hasMissionCheck, has("IS_PED_USING_ANY_SCENARIO"), hasClearTask};
+    bool noticedTried = false;
+    std::uint64_t heardShotMs = 0;
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
     const bool hasLoadGround = has("SET_ENTITY_LOAD_COLLISION_FLAG"), hasMoreGround = has("REQUEST_ADDITIONAL_COLLISION_AT_COORD"),
         hasGround = has("REQUEST_COLLISION_AT_COORD"), hasGroundCheck = has("HAS_COLLISION_LOADED_AROUND_ENTITY"),
@@ -6638,7 +6648,8 @@ void run(void*) {
     std::set<std::uint32_t> knownDoors, notDoors; // By model.
     int doorLines = 0;
     bool doorTried = false;
-    int studyLines = 0;
+    int studyLines = 0, stuckLines = 0;
+    const bool hasPushAlong = has("SET_ENTITY_VELOCITY");
     const bool hasHeadingGet = has("GET_ENTITY_HEADING");
     std::uint64_t statusMs = 0, bodyWaitMs = 0, walkedAfterMs = 0;
     Ref measuredCar{};
@@ -9904,6 +9915,15 @@ void run(void*) {
             }
             crew.loot(f, extra(Extra::Loot) && clonePickupsEnabled, f.p2 && keyboardInput.interactPressed && f.quiet && !holdups.count(), begin);
             if (takes) keyboardInput.interactPressed = false;
+            if (f.p2 && extra(Extra::Noticed)) {
+                const auto& c = *f.p2;
+                const bool pointing = c.wasAiming && !c.fists && !f.p2Riding && is_firearm_weapon(c.lastEquippedWeapon) && !crew.burdened() && gameFocused && !navigating;
+                presence.aim(pointing, c.actor, f.p2At, f.dx, f.dy, c.lastAimLock, player, clones, holdups, hasIsDead, tNow, [&] {
+                    if (!std::exchange(noticedTried, true)) trial.begin(coop_tactics::switches[coop_tactics::at(Extra::Noticed)].setting, tNow);
+                    log_first_use("people noticing P2's gun");
+                });
+                if (c.lastShotMs != std::exchange(heardShotMs, c.lastShotMs) && heardShotMs) presence.shot(c.actor, f.p2At, player, clones, tNow);
+            }
             crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
             if (f.p2) crew.apply_role(f.p2->actor);
             g_takedownReach = coop_crew::takedown_reach(crew.role);
@@ -10592,9 +10612,10 @@ void run(void*) {
                         // Jump out of a moving car (0x1000) instead of waiting for it to stop (0x40).
                         const bool jumpOut = keyboardClone && hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 6.0f;
                         if (jumpOut) log_first_use("jumping out of a car");
+                        const bool wasDriving = same(A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat), c.actor);
                         A::TASK_LEAVE_VEHICLE(c.actor, vehicle, jumpOut ? 0x1040 : 0, Ref{}, 0, 0);
                         if (!dispatched()) continue;
-                        if (same(A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat), c.actor)) {
+                        if (wasDriving) {
                             c.leftCar = vehicle;
                             c.quickExit.first(tNow);
                         }
@@ -11256,6 +11277,21 @@ void run(void*) {
                             split.camera.kick(1.6f, (std::rand() & 1) ? 0.9f : -0.9f);
                         }
                     }
+                    if (hasPushAlong && traversalNatives.probe && c.push.stuck(tNow) >= coop_keyboard::Squeeze::kStuckMs && tNow >= c.squeeze.nextMs) {
+                        const auto open = [&](float height) { return !probe_obstacle(c.actor, {cpos.x, cpos.y, cpos.z + height}, dx, dy, 1.5f); };
+                        const bool low = open(-0.45f), middle = open(0.1f), high = open(0.6f);
+                        const bool pushes = c.squeeze.start(c.push.stuck(tNow), low && middle && high, tNow);
+                        if (pushes) log_first_use("squeezing past something");
+                        if (!pushes) c.squeeze.nextMs = tNow + 500;
+                        if (!low && high) show_notice(c, coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Jump]) + ": climb over", tNow);
+                        if (stuckLines++ < 30) {
+                            char line[160];
+                            std::snprintf(line, sizeof(line), "story_probe: P2 is stuck at %.1f %.1f %.1f, ahead: low %s, middle %s, high %s%s", cpos.x, cpos.y, cpos.z,
+                                          low ? "free" : "blocked", middle ? "free" : "blocked", high ? "free" : "blocked", pushes ? ", pushing through" : "");
+                            api->log(line);
+                        }
+                    }
+                    if (c.squeeze.pushing(tNow)) A::SET_ENTITY_VELOCITY(c.actor, Vec3{dx * 3.6f, dy * 3.6f, 1.1f});
                     const auto before = walkTrial.mode;
                     bool reissue = walkTrial.update(at, direction, tNow);
                     if (walkTrial.mode != before || (walkTrial.proven && !std::exchange(walkLogged, true))) {

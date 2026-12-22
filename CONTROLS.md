@@ -172,10 +172,12 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Select a weapon | 1 unarmed, 2 pistol, 3 SMG, 4 shotgun, 5 rifle, 6 sniper, 7 heavy, 8 melee, 9 throwable |
 | Cycle every weapon | Mouse wheel, or Tab for the next one |
 | Switch to the last weapon | X |
-| Reload | R |
+| Reload | R. An empty gun reloads by itself |
 | Interact with a nearby pickup | E outside aim, with pickups enabled |
 | Break free during a close attack | Space |
 | Enter, carjack NPC, or exit vehicle | F |
+| Get out fast and leave the engine running | F twice, quickly, as the driver |
+| Bust a door open (test) | Sprint into it. Locked doors stay shut |
 | Get back up when downed | Hold E |
 | Catch up with P1, or get in P1's car | Hold T. From inside another car only when P1 is more than 120 m away |
 | Show the key list on screen | Hold H |
@@ -184,6 +186,10 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 **Driving.** The gas pedal follows the key or trigger directly and stays down with the handbrake. **Weapons & pickups → P2-P4 car power (test)** adds top speed to the car a teammate drives.
 
 **Real gunfire.** With Infinite Ammo, teammates fire their real gun and get the round back. Turn it off with **P2-P4 real gunfire** to use plain bullets as before.
+
+**Magazines.** Teammates' guns hold as many rounds as the game says, and the display shows what is left in the magazine next to the rest. With Infinite Ammo the rest never runs out, but the gun still has to be reloaded. Turn it off under **Teamwork → Magazines and reloading**.
+
+**People fear P2's gun (test).** Whoever P2 points a gun at puts his hands up, and runs once P2 looks away. Armed people fight back, and people who belong to a mission or a shop keep to their script. Hold-ups with V work as before.
 
 **Hold-ups and tackles (test).** Turn them off under **Weapons & pickups**. People keep their hands up for about 25 seconds while the keyboard player stays near. The cash is made as a pickup at P1's feet, if the game has one. On a train or in a car P1 gets it once he stands still. People who sit stay in their seats. Food does not touch P1's own inventory, and the game's shops still serve P1 only.
 
