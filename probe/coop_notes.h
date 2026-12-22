@@ -11,18 +11,31 @@
 #include <cstring>
 #include <string>
 
-// Notes for the log when the game goes down: what the mod last asked of it, and what the broken code was holding.
-// Nothing is changed or caught; the game's own crash handling goes on as before.
+// Notes for the log when the game trips: what the mod last asked of it, and what the broken code was holding.
+// When it trips inside something the mod asked for, that one request is given up. Every request takes a lock of the
+// game's at its start and gives it back at its end. Left as it was, the lock stayed taken and the whole game stood
+// still, which is what "crashed" looked like on 22 December, twice. Any other crash goes its way as before.
 namespace coop_notes {
 
 struct Call {
     std::atomic<std::uint64_t> native{0}, first{0};
     std::atomic<std::uint32_t> at{0}; // Milliseconds, as GetTickCount counts.
 };
+struct Tripped {
+    std::uint64_t native = 0;
+    int times = 0;
+    std::uint64_t restUntil = 0;
+};
 struct State {
+    static constexpr int kMostTimes = 3, kMostCaught = 200, kRestMs = 10000;
     std::array<Call, 64> calls{};
     std::atomic<std::uint32_t> count{0};
     std::atomic<bool> inside{false}, wantsFirst{false};
+    std::atomic<DWORD> thread{0};
+    std::array<Tripped, 32> tripped{}; // By request. Only the script's thread touches it.
+    std::atomic<int> caught{0};
+    bool skip = false;                 // This request tripped too often and rests for a while. Walking is one of them, so never for good.
+    std::array<std::uint64_t, 16> nothing{};
     std::atomic<int> written{0};
     const shvi_api* real = nullptr;
     shvi_api table{};
@@ -39,13 +52,20 @@ inline void on_init(std::uint64_t native) {
     call.first = 0;
     call.at = GetTickCount();
     state.wantsFirst = true;
-    state.real->native_init(native);
+    state.skip = std::any_of(state.tripped.begin(), state.tripped.end(), [&](const Tripped& t) { return t.native == native && t.restUntil > GetTickCount64(); });
+    if (!state.skip) state.real->native_init(native);
 }
 inline void on_push(std::uint64_t value) {
+    if (state.skip) return;
     if (state.wantsFirst.exchange(false)) state.calls[(state.count.load() - 1) % state.calls.size()].first = value;
     state.real->native_push64(value);
 }
 inline std::uint64_t* on_call() {
+    if (state.skip) {
+        state.nothing.fill(0);
+        return state.nothing.data();
+    }
+    state.thread = GetCurrentThreadId();
     state.inside = true;
     auto* out = state.real->native_call();
     state.inside = false;
@@ -94,6 +114,52 @@ inline void write_notes(const EXCEPTION_RECORD& what, const CONTEXT& context) {
     }
 }
 
+// Goes back to the start of the request: the game's own function that was called from outside the game. It carries on as
+// if what it had called came back with nothing, gives its lock back and returns.
+inline bool give_up_request(CONTEXT& context) {
+    const auto in_game = [](std::uint64_t at) { return at >= state.image && at < state.end; };
+    CONTEXT at = context;
+    for (int depth = 0; depth < 96; ++depth) {
+        const CONTEXT inner = at;
+        DWORD64 base = 0;
+        const auto entry = in_game(at.Rip) ? RtlLookupFunctionEntry(at.Rip, &base, nullptr) : nullptr;
+        if (entry) {
+            void* data = nullptr;
+            DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, at.Rip, entry, &at, &data, &frame, nullptr);
+        } else {
+            // A function without a frame, or a jump to nowhere at the very beginning.
+            if (!in_game(at.Rip) && depth) return false;
+            if (!peek(at.Rsp, &at.Rip, sizeof(at.Rip))) return false;
+            at.Rsp += 8;
+        }
+        if (at.Rsp <= inner.Rsp) return false;
+        if (in_game(at.Rip)) continue;
+        if (!depth) return false; // The request's own function tripped. There is nobody to go back to.
+        context = inner;
+        context.Rax = 0;
+        return true;
+    }
+    return false;
+}
+
+inline void count_trip() {
+    const auto native = state.calls[(state.count.load() - 1) % state.calls.size()].native.load();
+    for (auto& t : state.tripped) {
+        if (t.native && t.native != native) continue;
+        t.native = native;
+        const bool rests = ++t.times >= State::kMostTimes;
+        if (rests) t.restUntil = GetTickCount64() + State::kRestMs;
+        if (t.times <= 20) {
+            char line[160];
+            std::snprintf(line, sizeof(line), "crash notes: caught, the game goes on. Request %016llX tripped %d times%s", static_cast<unsigned long long>(native), t.times,
+                          rests ? " and rests for 10 seconds" : "");
+            state.real->log(line);
+        }
+        return;
+    }
+}
+
 inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     const auto& what = *info->ExceptionRecord;
     const auto at = static_cast<std::uintptr_t>(info->ContextRecord->Rip);
@@ -103,7 +169,11 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     MEMORY_BASIC_INFORMATION memory{};
     const auto wanted = what.ExceptionInformation[1];
     if (VirtualQuery(reinterpret_cast<const void*>(wanted), &memory, sizeof(memory)) && memory.State == MEM_COMMIT) return EXCEPTION_CONTINUE_SEARCH;
-    if (state.written.fetch_add(1) < 2) write_notes(what, *info->ContextRecord);
+    if (state.written.fetch_add(1) < 6) write_notes(what, *info->ContextRecord);
+    if (state.inside.load() && state.thread.load() == GetCurrentThreadId() && state.caught.fetch_add(1) < State::kMostCaught && give_up_request(*info->ContextRecord)) {
+        count_trip();
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

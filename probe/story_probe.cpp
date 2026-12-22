@@ -5254,20 +5254,22 @@ void append_ping(shvi::ui::DrawList& out, const coop_tactics::Ping& ping, Vec3 f
 // around P2, and checks what the game thinks can be seen.
 struct DetailKeeper {
     struct Natives {
-        bool area = false, reach = false, carReach = false, onScreen = false, looks = false;
+        bool area = false, reach = false, carReach = false, onScreen = false, looks = false, drawable = false;
     } natives;
     std::uint64_t looksMs = 0;
-    int plain = 0; // People given more detail in the last round.
 
     // Characters choose how detailed they are by the camera, and with two cameras taking turns everybody is far from
-    // one of them. The factor stretches the distances they go by. (The game's own name for this is not certain; it
+    // one of them. Only for the two players: somebody further off who was not loaded for drawing took the game down in
+    // build 8. The factor stretches the distances they go by. (The game's own name for this is not certain; it
     // sits right where the one for characters' detail belongs, and is the only one there.)
     static void looks(Ref ped, float factor) { shvi::nativedb::PED::_0x438EF01B6A17C8D7(ped, factor, 0); }
     void both(bool on, Ref player, Ref p2, std::uint64_t now) {
         if (!natives.looks || now < looksMs) return;
         looksMs = now + 2000;
-        if (valid(player)) looks(player, on ? 12.0f : 1.0f);
-        if (valid(p2) && A::DOES_ENTITY_EXIST(p2)) looks(p2, on ? 12.0f : 1.0f);
+        // The game looks up a part of the character that is only there while he is loaded for drawing.
+        const auto loaded = [&](Ref who) { return valid(who) && A::DOES_ENTITY_EXIST(who) && natives.drawable && A::DOES_ENTITY_HAVE_DRAWABLE(who); };
+        if (loaded(player)) looks(player, on ? 12.0f : 1.0f);
+        if (loaded(p2)) looks(p2, on ? 12.0f : 1.0f);
         if (!on) looksMs = UINT64_MAX;
     }
     std::uint64_t nextMs = 0;
@@ -5284,14 +5286,13 @@ struct DetailKeeper {
         std::memset(seen, 0, sizeof(seen));
         reported = false;
     }
-    void update(bool on, bool faces, const coop_split::View& p1, const coop_split::View& p2, Vec3 at, Ref self, Ref player, std::uint64_t now) {
+    void update(bool on, const coop_split::View& p1, const coop_split::View& p2, Vec3 at, Ref self, Ref player, std::uint64_t now) {
         if (now < nextMs || !finite(at)) return;
         nextMs = now + 500;
         const Vec3 eye1{p1.position.x, p1.position.y, p1.position.z}, eye2{p2.position.x, p2.position.y, p2.position.z};
         const bool apart = dist_sq(eye1, eye2) > 14.0f * 14.0f;
         around.clear();
         int changed = 0, first = 0, wanted = 0;
-        plain = 0;
         const auto care = [&](std::uint32_t kind, float radius) {
             std::array<Ref, 128> things{};
             const int count = std::clamp(shvi::world_get_all(kind, things.data(), static_cast<int>(things.size())), 0, static_cast<int>(things.size()));
@@ -5301,13 +5302,6 @@ struct DetailKeeper {
                 const Vec3 there = A::GET_ENTITY_COORDS(thing, true);
                 if (!finite(there) || dist_sq(there, at) > radius * radius) continue;
                 if (kind == SHVI_ENTITY_PED) around.push_back(thing);
-                if (kind == SHVI_ENTITY_PED && faces && natives.looks && apart && plain < 24) {
-                    const float closer = std::sqrt(std::min(dist_sq(there, eye1), dist_sq(there, eye2))), further = std::sqrt(std::max(dist_sq(there, eye1), dist_sq(there, eye2)));
-                    if (closer < 40.0f && further > closer + 6.0f) {
-                        looks(thing, std::clamp(further / std::max(closer, 5.0f), 1.0f, 10.0f));
-                        ++plain;
-                    }
-                }
                 if (!on || !apart || !natives.reach || changed >= 24) continue;
                 const float toP1 = std::sqrt(dist_sq(there, eye1)), toP2 = std::sqrt(dist_sq(there, eye2));
                 const int now_ = A::GET_ENTITY_LOD_DIST(thing), want = coop_tactics::detail_reach(toP1, toP2, now_);
@@ -6554,7 +6548,12 @@ void run(void*) {
     const bool hasSightTo = has("HAS_ENTITY_CLEAR_LOS_TO_COORD");
     g_playerPrefersSight = hasSight;
     TrialMark trial(coopIni.parent_path() / "coop_trial.txt");
-    const auto lastTrial = trial.take_last();
+    auto lastTrial = trial.take_last();
+    // Build 8 stopped here because of something that is mended now. Both of these deserve another try.
+    if (!coop_setting_is(coopIni, "last_build", "8.1")) {
+        save_coop_setting(coopIni, "last_build", "8.1");
+        if (lastTrial == "code_notes" || lastTrial == "split_full_faces") lastTrial = {};
+    }
     if (lastTrial == coop_scene::setting) {
         split.world = coop_scene::Mode::Off;
         save_coop_setting(coopIni, coop_scene::setting, "off");
@@ -6627,12 +6626,12 @@ void run(void*) {
         hasWaitCheck = has("IS_ENTITY_WAITING_FOR_WORLD_COLLISION"), hasWake = has("ACTIVATE_PHYSICS"),
         hasCarLod = has("SET_VEHICLE_LOD_MULTIPLIER"), hasGroundCar = has("SET_VEHICLE_ON_GROUND_PROPERLY");
     detail.natives = {has("SET_HD_AREA") && has("CLEAR_HD_AREA"), hasLodDist && has("GET_ENTITY_LOD_DIST"), hasCarLod, has("IS_ENTITY_ON_SCREEN"),
-                      has("_0x438EF01B6A17C8D7")};
+                      has("_0x438EF01B6A17C8D7"), has("DOES_ENTITY_HAVE_DRAWABLE")};
     const bool hasObjectCheck = has("IS_ENTITY_AN_OBJECT") && has("GET_ENTITY_MODEL") && has("GET_MODEL_DIMENSIONS"), hasDrawableCheck = has("DOES_ENTITY_HAVE_DRAWABLE"),
         hasTaskCheck = has("GET_IS_TASK_ACTIVE"), hasReadyCheck = has("IS_PED_READY_TO_RENDER"), hasEngineOn = has("SET_VEHICLE_ENGINE_ON"),
         hasKeepEngine = has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED");
     bool codeNotes = false;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "8");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "8.1");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6678,7 +6677,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "8");
+        save_coop_setting(coopIni, "code_notes", "8.1");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -9127,7 +9126,7 @@ void run(void*) {
                 coop_split::SeeEveryone(seesAll);
                 // At driving speed the game has enough to load already.
                 const bool rushing = std::max(split.carried.speed(), split.p1Carried.speed()) > 12.0f;
-                detail.update(split.detailTried && extra(Extra::KeepDetail) && !rushing, faces, split.p1, split.p2, clonePositions[0], c.actor, player, tNow);
+                detail.update(split.detailTried && extra(Extra::KeepDetail) && !rushing, split.p1, split.p2, clonePositions[0], c.actor, player, tNow);
                 detail.watch(split.p1, split.p2, coop_split::NextIsP2(), seesAll);
                 // Each player gets every other frame. Say it once if that is a slideshow.
                 ++split.frames;
@@ -9821,16 +9820,16 @@ void run(void*) {
                 codeNotesDue = false;
                 trial.begin("code_notes", tNow);
                 codeNotes = true;
-                save_coop_setting(coopIni, "code_notes", "8");
+                save_coop_setting(coopIni, "code_notes", "8.1");
             }
             if (codeNotes && tNow % 4 == 0) codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
             if (tNow >= statusMs) {
                 statusMs = tNow + 15000;
                 char line[256];
                 const auto reach = [&](Ref who) { return detail.natives.reach && valid(who) ? A::GET_ENTITY_LOD_DIST(who) : -1; };
-                std::snprintf(line, sizeof(line), "story_probe: status: %.0f m apart, reach P1 %d P2 %d, ready P1 %d P2 %d, %zu people near P2, %d given detail, magazine %d of %d, health %d, whole picture %d",
+                std::snprintf(line, sizeof(line), "story_probe: status: %.0f m apart, reach P1 %d P2 %d, ready P1 %d P2 %d, %zu people near P2, magazine %d of %d, health %d, whole picture %d",
                               finite(ppos) && finite(clonePositions[0]) ? std::sqrt(dist_sq(ppos, clonePositions[0])) : -1.0f, reach(player), reach(c.actor),
-                              hasReadyCheck ? A::IS_PED_READY_TO_RENDER(player) : -1, hasReadyCheck ? A::IS_PED_READY_TO_RENDER(c.actor) : -1, detail.around.size(), detail.plain,
+                              hasReadyCheck ? A::IS_PED_READY_TO_RENDER(player) : -1, hasReadyCheck ? A::IS_PED_READY_TO_RENDER(c.actor) : -1, detail.around.size(),
                               c.magazine.left(), c.magazine.capacity(), hasEntityHealth ? A::GET_ENTITY_HEALTH(c.actor) : -1, split.promptSaid != coop_prompts::Reason::None);
                 api->log(line);
             }
@@ -11861,7 +11860,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: split screen build 8");
+    api->log("story_probe: split screen build 8.1");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {

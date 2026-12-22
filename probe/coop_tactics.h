@@ -38,7 +38,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", Place::Teamwork},
     {"split_own_light", "Separate lighting (test)", "Reflections and bounced light no longer build on the other player's picture. Needs Ray Reconstruction to stay smooth", Place::Split},
     {"split_own_shadows", "Separate shadows (test)", "Shadows, fog and whatever else builds up over time get a last frame per player. Costs some video memory", Place::Split},
-    {"split_full_faces", "Characters keep detail (test)", "You, your friend and people near you no longer turn plain when the two of you are far apart", Place::Split},
+    {"split_full_faces", "Characters keep detail (test)", "You and your friend no longer turn plain when the two of you are far apart", Place::Split},
     {"p2_magazines", "Magazines and reloading", "Teammates' guns hold as much as the game says. R reloads, and an empty gun reloads by itself", Place::Teamwork},
     {"p2_doors", "P2 busts doors open (test)", "Sprint into a door and it flies open. Locked ones stay shut", Place::Teamwork},
     {"p2_noticed", "People fear P2's gun (test)", "Point a gun at someone: hands go up, and he runs once you look away. Armed people fight back", Place::Teamwork},

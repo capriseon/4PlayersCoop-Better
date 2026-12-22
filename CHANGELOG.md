@@ -57,6 +57,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- Split screen froze about 20 seconds in. Giving people around P2 more detail could trip over someone who was not loaded, and the game then waited forever for a lock nobody gave back. Only the two players get it now.
+- When the game trips over something the mod asked for, the mod lets it finish and give its lock back, so it goes on instead of freezing.
 - E near someone, or Space in a fight, wiped a keyboard player's tasks at once and shoved whoever was close. Only being grabbed or knocked over counts as an attack now.
 - Turning the view while running costs a keyboard player less speed.
 - Teammates more than about 90 m from P1 keep the ground and physics around them instead of freezing.
