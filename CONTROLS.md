@@ -184,6 +184,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Work out (test) | Shift+U does an exercise on the spot. Again for the next one, move to stop |
 | Camera on the other shoulder | K (split screen) |
 | Car lights off / on, look back in a car | L / hold Left Alt (split screen) |
+| Ask P1 for the wheel, or give it back (test) | E, in the front seats of the same car |
 | Turn a car back over | Space, once it lies still on its roof |
 | Eat a snack | N. Gives back half of full health |
 | Share food | E right next to P1, when one of you is hurt |
@@ -231,6 +232,8 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 **Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 
 **Vehicles.** Press F again to get in at once. If the game never starts getting in, the character is seated after a few seconds.
+
+**Swapping seats (test).** Next to P1, P2 presses E and both read it. The moment P1 lets go of the gas, below about 60 km/h, they change seats while the car rolls on. P1 says no by driving on for 8 seconds, and E again takes it back. Driving, P2 gives the wheel to P1 with E at once. It needs a free back seat to climb over, so not in two-seaters. Turn it off under **Teamwork → Swap seats while driving**.
 
 ## P2–P4 Controller
 

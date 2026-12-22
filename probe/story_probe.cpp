@@ -10,6 +10,7 @@
 #include "coop_crew.h"
 #include "coop_house.h"
 #include "coop_notice.h"
+#include "coop_wheel.h"
 #include "coop_style.h"
 #include "coop_driving.h"
 #include "coop_fight.h"
@@ -5873,6 +5874,8 @@ void retain_passenger_driver_guard(bool playerInVeh, Ref playerVehicle, Ref whee
     }
 }
 
+#include "coop_wheel.inl"
+
 bool read_protagonist_accel(InputDevice dev, bool keyboardAvailable,
                             const XInputState padStates[4], const bool padConnected[4],
                             const WinMmPadInfo winmm[kMaxWinMmPads],
@@ -6705,6 +6708,11 @@ void run(void*) {
     guards.load(coopIni);
     guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                       hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    WheelSwap wheelSwap;
+    wheelSwap.load(coopIni);
+    wheelSwap.natives = {has("GET_PED_IN_VEHICLE_SEAT"), has("SET_PED_INTO_VEHICLE"), has("TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT"), has("GET_ENTITY_SPEED"), has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS"),
+                         has("DOES_ENTITY_HAVE_DRAWABLE")};
+    if (wheelSwap.steps.crashed(lastTrial)) set_status("Changing seats was new when the game closed, so it is now off");
     if (guards.steps.crashed(lastTrial)) set_status("Guards minding P2 was new when the game closed, so it is now off");
     const bool hasForceHd = has("SET_FORCE_HD_VEHICLE");
     std::uint64_t heardShotMs = 0;
@@ -10114,6 +10122,14 @@ void run(void*) {
                 const NoticeFrame around{f.p2, player, f.p2At, extra(Extra::Bystanders), f.p2Riding, split.live && split.carried.riding(pointing), pointing, trial.active(),
                                          hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
                 bystanders.update(around, clones, holdups, marks, [&](const char* setting) { trial.begin(setting, tNow); });
+            }
+            {
+                Ref car{};
+                if (f.p2 && f.p2Riding && playerInVeh && valid(playerVehicle) && hasGetVehUsing && same(A::GET_VEHICLE_PED_IS_USING(f.p2->actor, false), playerVehicle)) car = playerVehicle;
+                const bool gas = read_protagonist_accel(protActiveDev, keyboardAvailable, padStates, padConnected, winmmPads, key_down(kVkCtrl), key_down(kVkW));
+                const WheelSwap::Frame seats{f.p2, player, car, keyboardInput.interactPressed && !keyboardInput.aim && gameFocused && !navigating, gas, extra(Extra::Hints), trial.active(), crew.takeKey, tNow};
+                if (wheelSwap.update(extra(Extra::SwapSeats), seats, exclusiveDriver, clones, [&](const char* setting) { trial.begin(setting, tNow); })) keyboardInput.interactPressed = false;
+                if (!wheelSwap.toast.empty()) toast = {std::exchange(wheelSwap.toast, {}), tNow + 4000, wheelSwap.toastBad};
             }
             crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
             if (f.p2) crew.apply_role(f.p2->actor);
