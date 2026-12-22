@@ -58,9 +58,13 @@ The choices are saved as `teammate_tags`, `teammate_blips` and `teammate_xray` i
 
 P1 plays with the game's normal camera and aim. P2 gets a camera behind the shoulder: the mouse turns it, the crosshair stays in the middle of his half, and WASD follows the view.
 
-The game still draws one view per frame, so the two take turns. Each half updates at half the game's frame rate, and the picture is less sharp because upscalers rely on the previous frame. **Turn off Frame generation and Frame Warp in VODKA first.** They show frames that belong to neither player, and split screen stops itself when it notices them.
+The game still draws one view per frame, so the two take turns. Each half updates at half the game's frame rate, so set VODKA's frame rate cap to 60. **Turn off Motion blur in VODKA**: it takes the switch between the two cameras for movement and smears both pictures. **Turn off Frame generation too.** It shows frames that belong to neither player, and split screen stops itself when it notices them. The mod keeps Frame Warp off by itself (**Keep Frame Warp off**).
 
-It pauses for the menu, the phone, cutscenes, a shared vehicle and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap` and `split_mouse_speed` in `coop.ini`.
+- **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
+- **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail.
+- Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
+
+It pauses for the menu, the phone, cutscenes, a shared vehicle and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_dlss` and `stop_frame_warp` in `coop.ini`.
 
 ## P1 Native Controls
 
@@ -92,7 +96,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Look aim.** The gun follows the camera: turn with the right stick, and shots go where you look. The crosshair gently takes anyone near it and lets go when you look away. It is off by default. Hold R3 while aiming to switch, or under **Weapons & pickups → P1 look aim**. The choice is saved.
 
-**Aim assist.** Pulling the aim trigger grabs someone near where you look, and a kill reaches for the next target. The crosshair slides onto the target and stays with them while the camera rests. **Weapons & pickups → P1 aim assist** sets the strength: Light (no grab), Normal or Strong. It applies to look aim.
+**Aim assist.** Pulling the aim trigger grabs someone near where you look, and a kill reaches for the next target. The crosshair slides onto the target and stays with them while the camera rests. **Weapons & pickups → P1 aim assist** sets the strength: Off, Light (no grab), Normal or Strong. It applies to look aim.
 
 **Marks.** P1 and a keyboard player can mark up to nine people. Everyone sees the marks, through walls too: yellow while they have not noticed the team, red once they have. The line at the top of the screen counts both. A mark goes away when the person is down.
 

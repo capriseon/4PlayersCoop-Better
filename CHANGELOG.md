@@ -17,6 +17,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
 - **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
 - Experimental split screen for P1 and one keyboard player, always or only when far apart. Off by default.
+- Split screen: each player's picture has its own DLSS history, both halves show their own player's health, ammo and the wanted level, and P2 aims freely unless **P2 auto aim** is on. The mod keeps VODKA's Frame Warp off.
 - A downed keyboard player holds E to get up.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
@@ -29,6 +30,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 ### Fixed
 
 - Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
+- P1 can pull an NPC out of a car again. The mod took any occupied car for a teammate's, asked for the passenger seat and cancelled the carjacking halfway.
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.

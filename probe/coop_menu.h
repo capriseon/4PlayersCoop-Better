@@ -31,7 +31,8 @@ enum class Operation {
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
-    CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures
+    CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -113,6 +114,7 @@ struct View {
     coop_split::Layout splitLayout = coop_split::Layout::Sides;
     bool splitMap = true;
     int splitMouse = 100;
+    bool splitAim = false, splitSharp = true, stopWarp = true;
     std::string splitProblem;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
@@ -134,7 +136,8 @@ struct View {
             teammateTags == other.teammateTags && teammateBlips == other.teammateBlips &&
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
-            splitMouse == other.splitMouse && splitProblem == other.splitProblem &&
+            splitMouse == other.splitMouse && splitAim == other.splitAim &&
+            splitSharp == other.splitSharp && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -325,10 +328,19 @@ public:
             .Hint("Whole picture cuts nothing off, but is smaller");
         Button(split, "Minimap", {Operation::ToggleSplitMap})
             .Tag(view.splitMap ? "On" : "Off", view.splitMap ? kTagOn : kTagMuted)
-            .Hint("Keep the corner with the minimap on P1's side");
+            .Hint("Keep the minimap on P1's side");
         Button(split, "P2 mouse speed", {Operation::CycleSplitMouse})
             .Tag(std::to_string(view.splitMouse) + "%", kTagOn)
             .Hint("How fast P2's camera turns");
+        Button(split, "P2 auto aim", {Operation::ToggleSplitAim})
+            .Tag(view.splitAim ? "On" : "Off", view.splitAim ? kTagOn : kTagMuted)
+            .Hint("Off: shots go exactly where the crosshair is. For P1, use Targeting in the game's own settings");
+        Button(split, "Separate DLSS (test)", {Operation::ToggleSplitSharp})
+            .Tag(view.splitSharp ? "On" : "Off", view.splitSharp ? kTagOn : kTagMuted)
+            .Hint("Gives each player's picture its own DLSS history. Compare with it off if something smears");
+        Button(split, "Keep Frame Warp off", {Operation::ToggleStopWarp})
+            .Tag(view.stopWarp ? "On" : "Off", view.stopWarp ? kTagOn : kTagMuted)
+            .Hint("Frame Warp bends both pictures with P1's camera. Turning this off needs a restart");
         Button(split, "Swap pictures", {Operation::SwapSplitPictures})
             .Hint("Use this if P1 and P2 see each other's picture");
 

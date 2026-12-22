@@ -11,7 +11,7 @@ patches/minhook-coop.patch
 probe/CMakeLists.txt probe/coop_camera_core.cmake probe/coop_camera_bridge.inl
 probe/coop_camera_view.h probe/coop_spawn_bridge.inl probe/coop_phone.h
 probe/coop_phone_bridge.inl probe/coop_shortcuts.h probe/coop_menu.h probe/coop_health.h
-probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/coop_keyboard.h probe/coop_weapons.h probe/coop_locate.h probe/coop_aim.h probe/coop_marks.h probe/coop_split.h probe/coop_split.cpp
+probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/coop_keyboard.h probe/coop_weapons.h probe/coop_locate.h probe/coop_aim.h probe/coop_marks.h probe/coop_split.h probe/coop_split.cpp probe/coop_dlss.h probe/coop_split_dlss.inl
 probe/minhook/LICENSE.txt probe/minhook/include/MinHook.h probe/minhook/src/buffer.c probe/minhook/src/buffer.h
 probe/minhook/src/hook.c probe/minhook/src/trampoline.c probe/minhook/src/trampoline.h probe/minhook/src/hde/hde32.h
 probe/minhook/src/hde/hde64.c probe/minhook/src/hde/hde64.h probe/minhook/src/hde/pstdint.h

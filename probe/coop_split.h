@@ -24,6 +24,8 @@ inline constexpr std::array<const char*, 3> layout_labels{"Left and right", "Top
 inline constexpr std::array<const char*, 3> layout_keys{"sides", "stacked", "whole"};
 
 inline constexpr char map_setting[] = "split_minimap";
+inline constexpr char aim_setting[] = "split_auto_aim";
+inline constexpr char warp_setting[] = "stop_frame_warp";
 inline constexpr char mouse_setting[] = "split_mouse_speed";
 inline constexpr std::array<int, 6> mouse_speeds{50, 75, 100, 125, 150, 200}; // Percent.
 
@@ -74,13 +76,21 @@ inline Pane pane(Layout layout, int eye) {
     }
 }
 
-// The bottom-left corner of P1's frame holds the minimap, which the crop would cut away.
+// The whole frame, made to fit in the player's place. For moments when the game's own UI fills the screen.
+inline Pane whole_in(const Pane& place) {
+    const float scale = std::min(place.screen.w, place.screen.h);
+    return {{place.screen.x + (place.screen.w - scale) * 0.5f, place.screen.y + (place.screen.h - scale) * 0.5f, scale, scale},
+            {0.0f, 0.0f, 1.0f, 1.0f}};
+}
+
+// The minimap in the bottom-left corner of P1's frame, which the crop would cut away. Only the map itself.
 inline std::optional<Pane> map_inset(Layout layout) {
     if (layout == Layout::Whole) return {};
-    const Rect corner{0.0f, 0.73f, 0.20f, 0.27f};
+    const Rect corner{0.0165f, 0.814f, 0.1575f, 0.170f};
     const float scale = layout == Layout::Stacked ? 0.75f : 1.0f;
     const Rect home = pane(layout, 0).screen;
-    return Pane{{home.x, home.y + home.h - corner.h * scale, corner.w * scale, corner.h * scale}, corner};
+    const float gap = 0.012f; // From the edges, in window heights.
+    return Pane{{home.x + gap * 0.5625f, home.y + home.h - corner.h * scale - gap, corner.w * scale, corner.h * scale}, corner};
 }
 
 // Cropped panes lose width or height. Widen the lens a little to give some of it back.
@@ -361,6 +371,7 @@ struct FrameInput {
     View decoy{}; // Shown to P2's frames while learning which frames are his.
     Layout layout = Layout::Sides;
     bool minimap = true;
+    bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
     std::vector<Item> overlay;
 };
 
@@ -369,6 +380,11 @@ using Log = void (*)(const char*);
 // Installs the hooks the first time. False, with `why` set, when this game cannot be split.
 bool Start(const void* api, Log log, std::string& why);
 void Publish(FrameInput input);
+bool DlssLoaded();
+// Keeps VODKA's Frame Warp off, whatever settings.ini says. False while DLSS is not loaded yet.
+bool StopFrameWarp(Log log, bool on);
+// Gives each player a DLSS history of their own. Hooks DLSS the first time, once the split is live.
+void Sharpen(bool on);
 void SwapPictures();
 void Stop();
 Status Current();

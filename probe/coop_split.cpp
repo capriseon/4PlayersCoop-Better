@@ -2,6 +2,7 @@
 // The hooks sit on top of the ones coop_camera_bridge.inl installs. That bridge passes a call
 // through untouched unless it comes straight from the engine, so the two never both adjust a frame.
 #include "coop_split.h"
+#include "coop_dlss.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -54,6 +55,8 @@ std::atomic<std::uint64_t> publishedAt{0};
 std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
 
 void engage(bool on);
+namespace sharp { void built_for_p2(const View& view); }
+void drop_engine_hooks();
 
 void fail(const char* why) {
     {
@@ -181,6 +184,7 @@ void on_build_frame() {
         static std::atomic<bool> tried{false};
         if (now.p2 && !tried.exchange(true)) log("split screen: first use of P2's own frame");
     }
+    if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
     plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
     nextBuildFrame();
@@ -336,6 +340,20 @@ std::uintptr_t find_game() {
     return 0;
 }
 
+constexpr std::uintptr_t kHookedRvas[]{kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva};
+
+void wait_for_hooks() {
+    for (int wait = 0; insideHooks.load() && wait < 100; ++wait) Sleep(5);
+    Sleep(20); // A call may still be on its way in or out.
+}
+
+// Only these: the DLSS hooks are separate.
+void drop_engine_hooks() {
+    for (const auto rva : kHookedRvas) MH_DisableHook(reinterpret_cast<void*>(image + rva));
+    wait_for_hooks();
+    for (const auto rva : kHookedRvas) MH_RemoveHook(reinterpret_cast<void*>(image + rva));
+}
+
 bool install_hooks(std::string& why) {
     if (hooked) return true;
     image = find_game();
@@ -373,10 +391,11 @@ bool install_hooks(std::string& why) {
     create(kPrepareSceneRva, &on_prepare_scene, nextPrepareScene);
     create(kBuildFrustumRva, &on_build_frustum, nextBuildFrustum);
     create(kApplyViewRva, &on_apply_view, nextApplyView);
-    if (result == MH_OK) result = MH_EnableHook(MH_ALL_HOOKS);
+    for (const auto rva : kHookedRvas)
+        if (result == MH_OK) result = MH_EnableHook(reinterpret_cast<void*>(image + rva));
     if (result != MH_OK) {
         log("split screen: could not hook the engine (%s)", MH_StatusToString(result));
-        MH_Uninitialize();
+        drop_engine_hooks();
         why = "Could not hook the game's camera";
         return false;
     }
@@ -395,10 +414,7 @@ void remove_hooks() {
             !std::memcmp(patch.bytes, reinterpret_cast<const void*>(image + patch.rva), 5);
     }
     if (!ours) return;
-    MH_DisableHook(MH_ALL_HOOKS);
-    for (int wait = 0; insideHooks.load() && wait < 100; ++wait) Sleep(5);
-    Sleep(20); // A call may still be on its way in or out.
-    MH_Uninitialize();
+    drop_engine_hooks();
     hooked = false;
 }
 
@@ -923,12 +939,13 @@ void present(const shvi_present_info* info, void*) {
 
     using Step = Session::Step;
     Layout layout;
-    bool minimap, swap;
+    bool minimap, swap, whole;
     std::vector<Item> overlay;
     {
         std::lock_guard lock(stateMutex);
         layout = shared.layout;
         minimap = shared.minimap;
+        whole = shared.wholeP1;
         overlay = shared.overlay;
         swap = std::exchange(swapAsked, false);
     }
@@ -1007,8 +1024,11 @@ void present(const shvi_present_info* info, void*) {
         batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
     } else if (session.step == Step::Splitting && session.haveP1) {
         batch.solid({0, 0, 1, 1}, {0, 0, 0, 255});
-        for (int player = 0; player < 2; ++player) batch.picture(player, pane(layout, player));
-        if (minimap)
+        for (int player = 0; player < 2; ++player) {
+            const auto place = pane(layout, player);
+            batch.picture(player, whole && player == 0 ? whole_in(place) : place);
+        }
+        if (minimap && !whole)
             if (const auto inset = map_inset(layout)) batch.picture(0, *inset);
         if (layout == Layout::Stacked) batch.solid({0, 0.5f - 0.0012f, 1, 0.0024f}, {0, 0, 0, 255});
         else batch.solid({0.5f - 0.0012f / aspect, 0, 0.0024f / aspect, 1}, {0, 0, 0, 255});
@@ -1071,6 +1091,8 @@ void present(const shvi_present_info* info, void*) {
     }
 }
 
+#include "coop_split_dlss.inl"
+
 bool registered = false;
 
 } // namespace
@@ -1113,6 +1135,22 @@ void Publish(FrameInput input) {
     publishedAt = GetTickCount64();
 }
 
+void Sharpen(bool on) {
+    if (on && status.load() == Status::Live) {
+        sharp::check_cameras();
+        sharp::attach();
+    }
+    sharp::wanted = on;
+}
+
+bool DlssLoaded() { return GetModuleHandleW(L"_nvngx.dll") || GetModuleHandleW(L"nvngx.dll"); }
+
+bool StopFrameWarp(Log logger, bool on) {
+    if (!logLine) logLine = logger;
+    sharp::stopWarp = on;
+    return !on || sharp::attach();
+}
+
 void SwapPictures() {
     std::lock_guard lock(stateMutex);
     swapAsked = true;
@@ -1147,9 +1185,17 @@ void Release() {
 }
 
 void Shutdown() {
-    if (!host) return;
-    Release();
-    remove_hooks();
+    if (host) {
+        Release();
+        remove_hooks();
+    }
+    if (sharp::attached) {
+        sharp::wanted = sharp::stopWarp = false;
+        if (sharp::evaluateAt) MH_DisableHook(sharp::evaluateAt);
+        if (sharp::releaseAt) MH_DisableHook(sharp::releaseAt);
+        wait_for_hooks();
+    }
+    if (!hooked) MH_Uninitialize();
 }
 
 } // namespace coop_split

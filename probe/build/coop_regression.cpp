@@ -1945,6 +1945,52 @@ void test_split_screen() {
     }
     expect(std::fabs(camera.yaw - 0.5f) < 0.05f, "While driving it swings back behind the car.");
 
+    for (const auto layout : {Layout::Sides, Layout::Stacked}) {
+        const auto map = map_inset(layout);
+        const auto home = pane(layout, 0).screen;
+        expect(map && map->screen.x > home.x && map->screen.y > home.y && map->screen.x + map->screen.w < home.x + home.w &&
+               map->screen.y + map->screen.h < home.y + home.h && map->source.x + map->source.w < 0.18f, "Only the map itself is copied, inside P1's half.");
+        for (int eye = 0; eye < 2; ++eye) {
+            const auto place = pane(layout, eye);
+            const auto all = whole_in(place);
+            expect(all.screen.w == all.screen.h && all.source.w == 1.0f && all.screen.x >= place.screen.x && all.screen.y >= place.screen.y &&
+                   all.screen.x + all.screen.w <= place.screen.x + place.screen.w + 1e-6f && all.screen.y + all.screen.h <= place.screen.y + place.screen.h + 1e-6f,
+                   "P1's whole frame fits in his half, in its own shape.");
+        }
+    }
+    {
+        using namespace coop_dlss;
+        const auto camera = [](float x, float turn) {
+            Camera c{};
+            const float s = std::sin(turn), k = std::cos(turn);
+            const float rows[4][3]{{k, s, 0}, {0, 0, 1}, {s, -k, 0}, {x, 0, 0}};
+            for (int i = 0; i < 4; ++i) for (int j = 0; j < 3; ++j) c.rows[i][j] = rows[i][j];
+            c.nearPlane = 0.1f, c.farPlane = 5000, c.fovDegrees = 50, c.aspect = 16.0f / 9;
+            return c;
+        };
+        auto broken = camera(0, 0);
+        broken.rows[1][1] = 3;
+        auto flat = camera(0, 0);
+        flat.fovDegrees = 0;
+        expect(Eye::from(camera(0, 0)) && !Eye::from(broken) && !Eye::from(flat), "A half-written camera is not used.");
+        const auto a = *Eye::from(camera(0, 0)), b = *Eye::from(camera(4, 1));
+        Views views;
+        views.add(b);
+        expect(views.is_p2(b) && !views.is_p2(a), "P2's frames are known by their camera.");
+        History history;
+        expect(history.advance(0, a).reset && history.advance(1, b).reset, "Both players start fresh.");
+        const auto next = history.advance(0, a);
+        expect(!next.reset && next.steps == 2 && next.same.at[0] == a.at[0] && next.other.at[0] == b.at[0], "After that each follows their own picture.");
+        history.advance(1, b);
+        expect(history.advance(0, *Eye::from(camera(80, 0))).reset && !history.advance(1, b).reset, "A jump starts over for that player only.");
+        const auto there = carry(a, b), back = carry(b, a);
+        for (int r = 0; r < 3; ++r) {
+            float sum = back[r][3];
+            for (int i = 0; i < 3; ++i) sum += back[r][i] * there[i][3];
+            expect(std::fabs(sum) < 1e-4f, "There and back again ends at the start.");
+        }
+    }
+
     ApartGate gate;
     expect(!gate.update(20) && gate.update(25) && gate.update(18) && !gate.update(14) && !gate.update(20), "Splitting and joining do not flicker.");
 
@@ -2085,6 +2131,7 @@ void test_look_aim() {
     state = {};
     expect(!valid(aim(Assist::Normal, -6, false)), "Without the trigger, 21 degrees off is out of reach.");
     expect(!valid(aim(Assist::Light, 0, true)), "Light never snaps.");
+    expect(!valid(aim(Assist::Off, 0, true)) && !valid(aim(Assist::Off, 0, false)), "Off never takes anyone.");
     state = {};
     expect(same(aim(Assist::Normal, 0, true), ahead), "Pulling the trigger grabs someone nearby.");
     bool kept = true;
@@ -2106,7 +2153,8 @@ void test_look_aim() {
     expect(!vibration.update(1350, 1360, 1750, false, 1350) && vibration.update(1500, 1360, 1750, false, 1500),
            "A kill is felt to its end.");
     expect(coop_aim::parse("strong") == Assist::Strong && coop_aim::parse("") == Assist::Normal &&
-           coop_aim::next(Assist::Strong) == Assist::Light, "Aim assist defaults to normal and cycles.");
+           coop_aim::next(Assist::Strong) == Assist::Off && coop_aim::next(Assist::Off) == Assist::Light &&
+           coop_aim::parse("off") == Assist::Off, "Aim assist defaults to normal and cycles.");
     coop_aim::Glide glide;
     glide.update(0.2f, 0.2f, 0.016f);
     glide.update(0.6f, 0.2f, 0.016f);
@@ -3320,6 +3368,18 @@ void test_task_registry_pressure() {
     expect(calls(pedNative, p3) == 4 && calls(coordNative, p3) == 2 && calls(clearNative, p3) == 1,
            "Seat swaps and drive takeover retire old ownership. A new car accepts coordinate fallback and material movement.");
 
+    {
+        std::vector<CloneSlot> team(1);
+        team[0].actor = {77, 0};
+        const auto before = occupants[0];
+        occupants[0] = 0;
+        expect(!teammate_at_wheel(car, team), "An empty car is nobody's.");
+        occupants[0] = 78;
+        expect(!teammate_at_wheel(car, team), "An NPC's car is carjacked by the game, not boarded as a passenger.");
+        occupants[0] = 77;
+        expect(teammate_at_wheel(car, team), "A teammate's car is boarded as a passenger.");
+        occupants[0] = before;
+    }
     const Ref rearRider{95, 0};
     occupants[2] = rearRider.lo;
     expect(occupied_passenger_seat(car, rearRider, true, -2) == 1 &&

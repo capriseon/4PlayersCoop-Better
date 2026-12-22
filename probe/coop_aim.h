@@ -9,11 +9,11 @@
 // P1's controller aim: how much the crosshair helps, and the vibration that goes with it.
 namespace coop_aim {
 
-enum class Assist { Light, Normal, Strong };
+enum class Assist { Light, Normal, Strong, Off };
 inline constexpr char assist_setting[] = "p1_aim_assist";
 inline constexpr char vibration_setting[] = "p1_vibration";
-inline constexpr std::array<const char*, 3> labels{"Light", "Normal", "Strong"};
-inline constexpr std::array<const char*, 3> keys{"light", "normal", "strong"};
+inline constexpr std::array<const char*, 4> labels{"Light", "Normal", "Strong", "Off"};
+inline constexpr std::array<const char*, 4> keys{"light", "normal", "strong", "off"};
 
 inline Assist parse(std::string_view value) {
     for (std::size_t i = 0; i < keys.size(); ++i)
@@ -34,6 +34,7 @@ inline Pull pull(Assist assist) {
     switch (assist) {
     case Assist::Light: return {0.07f, 5.0f, 0.0f, 0};
     case Assist::Strong: return {0.16f, 13.0f, 32.0f, 450};
+    case Assist::Off: return {0.0f, 0.0f, 0.0f, 0};
     default: return {0.11f, 8.0f, 18.0f, 220};
     }
 }

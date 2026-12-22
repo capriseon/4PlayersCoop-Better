@@ -1,6 +1,7 @@
 #include "trainer.hpp"
 #include "coop_camera_view.h"
 #include "coop_split.h"
+#include "coop_dlss.h"
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
 #include "coop_keyboard.h"
@@ -4556,13 +4557,15 @@ void append_health_bar(shvi::ui::DrawList& out, const coop_health::Gauge& gauge,
         out.push_back({Cmd::Rect, x, y, w * gauge.fill, h, health_color(gauge.fill), {}});
 }
 
-void append_health_hud(shvi::ui::DrawList& out, const PlayerIndicators& players, bool showHealth = true) {
+void append_health_hud(shvi::ui::DrawList& out, const PlayerIndicators& players, bool showHealth = true, float top = .275f,
+                       int only = -1) {
     using namespace shvi::ui;
     // Right safe margin, below the game's upper-right counters.
     constexpr float width = .130f;
     constexpr float left = 1.f - .030f - width;
-    float y = .275f;
+    float y = top;
     for (std::size_t i = 0; i < players.slots.size(); ++i) {
+        if (only >= 0 && static_cast<int>(i) != only) continue;
         const auto& slot = players.slots[i];
         const auto& gauge = slot.gauge;
         const bool bar = showHealth && gauge.maximum;
@@ -4823,6 +4826,12 @@ constexpr std::uint64_t kDriveTaskRefreshMs = 550;
 
 bool refresh_driver_task(int previousAction, int action, std::uint64_t last, std::uint64_t now) {
     return action != previousAction || now - last >= kDriveTaskRefreshMs;
+}
+
+bool teammate_at_wheel(Ref vehicle, const std::vector<CloneSlot>& clones) {
+    const Ref driver = A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat);
+    return dispatched() && valid(driver) &&
+        std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) { return same(c.actor, driver); });
 }
 
 struct PassengerBoarding {
@@ -5223,11 +5232,17 @@ void run(void*) {
         coop_split::ApartGate gate;
         coop_split::FollowCamera camera;
         coop_split::View p1, p2, decoy;
+        bool autoAim = false, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
+        std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0;
+        bool slowSaid = false;
     } split;
     split.mode = coop_split::parse_mode(load_coop_setting(coopIni, coop_split::mode_setting));
     split.layout = coop_split::parse_layout(load_coop_setting(coopIni, coop_split::layout_setting));
     split.minimap = !coop_setting_is(coopIni, coop_split::map_setting, "off");
     split.mouseSpeed = coop_split::parse_speed(load_coop_setting(coopIni, coop_split::mouse_setting));
+    split.autoAim = coop_setting_is(coopIni, coop_split::aim_setting, "on");
+    split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
+    split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -5401,7 +5416,7 @@ void run(void*) {
     const bool hasApplyForce    = has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS");
     const bool hasApplyDmg      = has("APPLY_DAMAGE_TO_PED");
     const bool hasSetCtrlVal    = has("SET_CONTROL_VALUE_NEXT_FRAME");
-    const bool hasTargetMode    = has("SET_PLAYER_TARGETING_MODE");
+    const bool hasWantedLevel   = has("GET_PLAYER_WANTED_LEVEL");
     const bool hasScreenCoord   = has("GET_SCREEN_COORD_FROM_WORLD_COORD");
     const bool hasPickupObjExist= has("DOES_PICKUP_OBJECT_EXIST");
     const bool hasIsAttached    = has("IS_ENTITY_ATTACHED");
@@ -5463,6 +5478,7 @@ void run(void*) {
         g_frameView.reset();
         split.live = false;
         if (!std::exchange(split.running, false)) return;
+        coop_split::Sharpen(false);
         coop_split::Stop();
         coop_input::ReleaseMouseLook();
         // The shared camera picks up from wherever P1 is looking now.
@@ -5635,7 +5651,20 @@ void run(void*) {
     const bool hasSightTo = has("HAS_ENTITY_CLEAR_LOS_TO_COORD");
     g_playerPrefersSight = hasSight;
     TrialMark trial(coopIni.parent_path() / "coop_trial.txt");
-    if (const auto last = trial.take_last(); last == "teammate_blips") {
+    const auto lastTrial = trial.take_last();
+    if (lastTrial == "split_dlss") {
+        split.sharp = false;
+        save_coop_setting(coopIni, coop_dlss::setting, "off");
+        set_status("Separate DLSS was starting when the game closed, so it is now off");
+        api->log("story_probe: the game closed while separate DLSS histories were starting; they are now off");
+    }
+    if (lastTrial == "stop_frame_warp") {
+        split.stopWarp = false;
+        save_coop_setting(coopIni, coop_split::warp_setting, "off");
+        set_status("The game closed while the mod was turning Frame Warp off, so it no longer does");
+        api->log("story_probe: the game closed while Frame Warp was being turned off; the mod no longer does that");
+    }
+    if (lastTrial == "teammate_blips") {
         teammateBlips = false;
         save_coop_setting(coopIni, coop_locate::blips_setting, "off");
         set_status("Minimap blips were starting when the game closed, so they are now off");
@@ -6202,6 +6231,9 @@ void run(void*) {
                 view.splitLayout = split.layout;
                 view.splitMap = split.minimap;
                 view.splitMouse = split.mouseSpeed;
+                view.splitAim = split.autoAim;
+                view.splitSharp = split.sharp;
+                view.stopWarp = split.stopWarp;
                 view.splitProblem = split.problem;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
@@ -6402,6 +6434,26 @@ void run(void*) {
                         split.mouseSpeed = coop_split::next_speed(split.mouseSpeed);
                         if (!save_coop_setting(coopIni, coop_split::mouse_setting, std::to_string(split.mouseSpeed).c_str()))
                             set_status("Split mouse speed changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleSplitAim:
+                        split.autoAim = !split.autoAim;
+                        for (auto& c : clones) c.lastAimLock = {};
+                        if (!save_coop_setting(coopIni, coop_split::aim_setting, split.autoAim ? "on" : "off"))
+                            set_status("P2 auto aim changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleSplitSharp:
+                        split.sharp = !split.sharp;
+                        if (!save_coop_setting(coopIni, coop_dlss::setting, split.sharp ? "on" : "off"))
+                            set_status("Separate DLSS changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleStopWarp:
+                        split.stopWarp = !split.stopWarp;
+                        if (!split.stopWarp && split.warpReady) {
+                            coop_split::StopFrameWarp(nullptr, false);
+                            split.warpReady = false;
+                        }
+                        if (!save_coop_setting(coopIni, coop_split::warp_setting, split.stopWarp ? "on" : "off"))
+                            set_status("Frame Warp choice changed, save failed");
                         break;
                     case coop_menu::Operation::SwapSplitPictures:
                         coop_split::SwapPictures();
@@ -7586,8 +7638,10 @@ void run(void*) {
             (!hasGameplayView || coopCam.renderConfirmed || A::IS_GAMEPLAY_CAM_RENDERING())) {
             const Ref nearest = valid(nearbyCloneCar) ? nearbyCloneCar :
                 passengerEntry.nearby_vehicle(ppos, tNow, requested);
+            // Only a teammate's car is boarded as a passenger. With an NPC at the wheel the game's own
+            // carjacking runs: stepping in would cancel it halfway.
             const bool occupiedNearby = valid(nearest) && A::DOES_ENTITY_EXIST(nearest) &&
-                (seat_occupied(nearest, kDriverSeat) ||
+                (teammate_at_wheel(nearest, clones) ||
                  seat_reserved(nearest, kDriverSeat, {}, clones, player, tNow));
             passengerEntry.redirect(occupiedNearby || boarding.pending());
             if (requested && !wasPending && occupiedNearby) {
@@ -7703,6 +7757,13 @@ void run(void*) {
             if (phone.pause) coopCam.hasPose = false;
             else coopCam.nextAttemptMs = 0;
         }
+        if (split.stopWarp && !split.warpReady) {
+            // Once DLSS is loaded, and never again.
+            if (coop_split::DlssLoaded()) {
+                trial.begin(coop_split::warp_setting, tNow);
+                split.warpReady = coop_split::StopFrameWarp([](const char* line) { shvi::api()->log(line); }, true);
+            }
+        }
         // Split screen needs P1's own camera, so the shared one steps aside while it runs.
         bool wantSplit = false;
         if (split.mode != coop_split::Mode::Off && split.problem.empty() && menuAvailable && !clones.empty()) {
@@ -7767,7 +7828,25 @@ void run(void*) {
                 split.p1 = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z, turn.x, coop_split::widen(lens, wide), look.aspect);
                 split.decoy = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z + kPi, 1.0f, 55.0f, look.aspect);
             }
-            split.live = coop_split::Current() == coop_split::Status::Live;
+            const bool wasLive = std::exchange(split.live, coop_split::Current() == coop_split::Status::Live);
+            if (split.live && !wasLive) {
+                split.liveSinceMs = tNow;
+                split.frames = 0;
+            }
+            if (split.live) {
+                if (split.sharp && !std::exchange(split.sharpTried, true)) trial.begin(coop_dlss::setting, tNow);
+                coop_split::Sharpen(split.sharp);
+                // Each player gets every other frame. Say it once if that is a slideshow.
+                ++split.frames;
+                if (!split.slowSaid && tNow - split.liveSinceMs >= 10000) {
+                    split.slowSaid = true;
+                    const double rate = static_cast<double>(split.frames) * 1000.0 / static_cast<double>(tNow - split.liveSinceMs);
+                    char line[96];
+                    std::snprintf(line, sizeof(line), "story_probe: split screen runs at %.1f frames per second", rate);
+                    api->log(line);
+                    if (rate < 40.0) split.slowUntilMs = tNow + 12000;
+                }
+            }
         }
         const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit;
         if (coopCam.active && !useDynamicCamera) {
@@ -9037,8 +9116,12 @@ void run(void*) {
                 if (mouse) {
                     aimDx = mouse->dx;
                     aimDy = mouse->dy;
-                    target = update_mouse_lock(c, *mouse, in.manualSwitchDir, cpos, camRx, camRy, 42.0f, player, clones,
-                                               hasIsDead, friendlyFireEnabled, hasHumanPed, tNow, hasSight);
+                    // Without auto aim nobody is taken. Whoever is right under the crosshair only colors it and gets hit marks.
+                    if (split.live && !split.autoAim)
+                        c.lastAimLock = find_mouse_target(*mouse, {}, c.actor, cpos, 80.0f, player, clones, hasIsDead,
+                                                          friendlyFireEnabled, hasHumanPed, false, 0.025f);
+                    else target = update_mouse_lock(c, *mouse, in.manualSwitchDir, cpos, camRx, camRy, 42.0f, player, clones,
+                                                    hasIsDead, friendlyFireEnabled, hasHumanPed, tNow, hasSight);
                 } else {
                     target = update_aim_lock(
                         c.lastAimLock, c.aimStickHeld, c.actor, cpos,
@@ -9052,7 +9135,19 @@ void run(void*) {
                     const float clear = split.camera.distance + 0.6f;
                     const auto from = split.p2.along(clear), to = split.p2.along(80.0f);
                     const float part = traversalNatives.probe ? probe_free(c.actor, from, to, 1 | 2 | 16) : 1.0f;
-                    const auto point = split.p2.along(std::max(clear + (80.0f - clear) * part, clear + 1.0f));
+                    float reach = std::max(clear + (80.0f - clear) * part, clear + 1.0f);
+                    if (!split.autoAim) {
+                        // The gun is beside the camera, so the shot must cross the crosshair where that person stands.
+                        const Ref under = c.lastAimLock;
+                        const Vec3 there = valid(under) ? A::GET_ENTITY_COORDS(under, true) : Vec3{};
+                        if (valid(under) && finite(there)) {
+                            const auto& eye = split.p2;
+                            const float depth = (there.x - eye.position.x) * eye.forward.x + (there.y - eye.position.y) * eye.forward.y +
+                                (there.z - eye.position.z) * eye.forward.z;
+                            if (depth > clear && depth < reach + 0.5f) reach = depth;
+                        }
+                    }
+                    const auto point = split.p2.along(reach);
                     aimPos = {point.x, point.y, point.z};
                 }
                 if (valid(target)) {
@@ -9278,7 +9373,7 @@ void run(void*) {
             if (ammoDisplay && players)
                 indicators.sample_ammo(equippedP1, protDeadNow, infiniteAmmo, ammoNatives,
                                        hasGetCurWpn, hasHeldWpn, hasGunCheck, tNow, &clones);
-            if (players && (ammoDisplay || coop_health::hud(healthBars)))
+            if (players && !split.live && (ammoDisplay || coop_health::hud(healthBars)))
                 append_health_hud(reticles, indicators, coop_health::hud(healthBars));
             constexpr std::int32_t kSkelHeadHash = static_cast<std::int32_t>(0x34C53E77u); // skel_head in build 1794606036
             const auto append_head_badge = [&](Ref ped, bool inVehNow, shvi::ui::Color accent, const char* label,
@@ -9349,8 +9444,29 @@ void run(void*) {
                 };
                 const auto& c = clones[0];
                 const auto color = kPlayerColors[c.slotId + 1];
+                // The game's weapon wheel is taller than P1's half. Holding LB/L1 shows P1's whole frame, smaller.
+                const bool wheel = split.live && p1Buttons.left && protActiveDev != InputDevice::Keyboard && protActiveDev != InputDevice::None;
+                if (!wheel) split.wheelSinceMs = 0;
+                else if (!split.wheelSinceMs) split.wheelSinceMs = tNow;
+                const bool wholeP1 = wheel && tNow - split.wheelSinceMs >= 180 && split.layout != coop_split::Layout::Whole;
                 if (split.live) {
-                    in_pane(0, [&](const coop_split::Pane& pane) {
+                    // Each half has its own player's health, ammo and the wanted level.
+                    if (hasWantedLevel) log_first_use("the wanted level");
+                    const std::int32_t wanted = hasWantedLevel ? A::GET_PLAYER_WANTED_LEVEL(player) : 0;
+                    for (int eye = 0; eye < 2; ++eye) {
+                        const auto place = coop_split::pane(split.layout, eye).screen;
+                        const auto first = reticles.size();
+                        if (ammoDisplay || coop_health::hud(healthBars))
+                            append_health_hud(reticles, indicators, coop_health::hud(healthBars), place.y + 0.022f, eye ? c.slotId + 1 : 0);
+                        for (auto i = first; i < reticles.size(); ++i) reticles[i].x -= 1.0f - (place.x + place.w) - 0.014f;
+                        if (wanted > 0 && wanted <= 6)
+                            reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w - 0.016f, place.y + 0.072f, 0, 0, {255, 210, 90, 255},
+                                                "WANTED " + std::string(static_cast<std::size_t>(wanted), '*'), 0.30f, shvi::ui::font::Bold, shvi::ui::Align::Right});
+                        if (tNow < split.slowUntilMs)
+                            reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
+                                                "Low frame rate, and each player gets half of it. Try less traffic and fewer people in F10", 0.32f, 0, shvi::ui::Align::Center});
+                    }
+                    if (!wholeP1) in_pane(0, [&](const coop_split::Pane& pane) {
                         const auto& slot = indicators.slots[c.slotId + 1];
                         append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
@@ -9365,7 +9481,7 @@ void run(void*) {
                             append_mouse_crosshair(reticles, c, *cursor, color,
                                                    ammoDisplay && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
                         }
-                        if (c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
+                        if (split.autoAim && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
                             const Vec3 tp = c.aimPoint ? *c.aimPoint : target_aim_point(c.lastAimLock);
                             float sx = 0.0f, sy = 0.0f;
                             if (finite(tp) && screen_coord(tp, shvi_p2u(&sx), shvi_p2u(&sy)))
@@ -9385,7 +9501,7 @@ void run(void*) {
                             for (std::size_t i = first; i < reticles.size(); ++i) reticles[i].x += 0.5f;
                     }
                 }
-                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, {}};
+                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, wholeP1, {}};
                 frame.overlay.reserve(reticles.size());
                 for (const auto& item : reticles) {
                     const bool text = item.kind == shvi::ui::DrawCmd::Text;
