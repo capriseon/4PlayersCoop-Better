@@ -2,7 +2,9 @@
 
 #include <shvi/vi_ui.hpp>
 #include "coop_health.h"
+#include "coop_aim.h"
 #include "coop_locate.h"
+#include "coop_marks.h"
 #include "coop_split.h"
 #include "coop_phone.h"
 #include "coop_shortcuts.h"
@@ -27,7 +29,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim,
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures
 };
@@ -102,6 +104,8 @@ struct View {
     bool mouseAim = true;
     bool directWalk = false;
     bool lookAim = false;
+    coop_aim::Assist aimAssist = coop_aim::Assist::Normal;
+    bool vibration = true;
     coop_locate::Tags teammateTags = coop_locate::Tags::OffScreen;
     bool teammateBlips = true;
     bool teammateXray = false;
@@ -126,6 +130,7 @@ struct View {
             sharePickupsEnabled == other.sharePickupsEnabled &&
             healthBars == other.healthBars && ammoDisplay == other.ammoDisplay &&
             infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && directWalk == other.directWalk && lookAim == other.lookAim &&
+            aimAssist == other.aimAssist && vibration == other.vibration &&
             teammateTags == other.teammateTags && teammateBlips == other.teammateBlips &&
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
@@ -345,7 +350,13 @@ public:
             .Hint("Pass items picked up by another player to P1 and other players");
         Button(weapons, "P1 look aim", {Operation::ToggleLookAim})
             .Tag(view.lookAim ? "On" : "Off", view.lookAim ? kTagOn : kTagMuted)
-            .Hint("Aim where you look instead of locking on. R3 while aiming also switches");
+            .Hint("Aim where you look instead of locking on. Holding R3 while aiming also switches");
+        Button(weapons, "P1 aim assist", {Operation::CycleAimAssist})
+            .Tag(coop_aim::labels[static_cast<unsigned>(view.aimAssist)], kTagOn)
+            .Hint("How strongly P1's look aim grabs and holds a target");
+        Button(weapons, "P1 vibration", {Operation::ToggleVibration})
+            .Tag(view.vibration ? "On" : "Off", view.vibration ? kTagOn : kTagMuted)
+            .Hint("Feel P1's shots, hits and kills with Dynamic Camera");
         Button(weapons, "Keyboard mouse aim", {Operation::ToggleMouseAim})
             .Tag(view.mouseAim ? "On" : "Off", view.mouseAim ? kTagOn : kTagMuted)
             .Hint("P2-P4 on keyboard aim at the mouse. Off: automatic lock on every button");
