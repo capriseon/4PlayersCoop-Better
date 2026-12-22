@@ -120,6 +120,76 @@ private:
     std::size_t count_ = 0;
 };
 
+// The engine shows its frame's camera in more than one place, and not every place is right at the
+// moment DLSS runs. The players take turns, so only a place where the players take turns as well is
+// believed.
+class Teller {
+public:
+    static constexpr std::size_t kSources = 3; // In order of trust.
+    static constexpr int kWindow = 24;
+    using Seen = std::array<std::optional<bool>, kSources>; // Shows P2. Nothing when it could not be read.
+
+    // The source to go by for this frame.
+    std::optional<std::size_t> choose(const Seen& seen) {
+        for (std::size_t i = 0; i < kSources; ++i) {
+            auto& r = record_[i];
+            if (!seen[i]) {
+                r = {};
+                continue;
+            }
+            if (r.any) {
+                r.turns = (r.turns << 1) | (r.last != *seen[i] ? 1u : 0u);
+                r.count = std::min(r.count + 1, kWindow);
+            }
+            r.any = true;
+            r.last = *seen[i];
+        }
+        for (std::size_t i = 0; i < kSources; ++i)
+            if (seen[i] && believable(i)) return i;
+        return {};
+    }
+    void clear() { *this = {}; }
+
+private:
+    struct Record {
+        std::uint32_t turns = 0;
+        int count = 0;
+        bool any = false, last = false;
+    };
+    bool believable(std::size_t i) const {
+        const auto& r = record_[i];
+        if (r.count < 4) return true; // Too early to tell.
+        int changes = 0;
+        for (int n = 0; n < r.count; ++n) changes += r.turns >> n & 1;
+        return changes * 4 >= r.count * 3; // A dropped frame now and then is fine.
+    }
+    std::array<Record, kSources> record_{};
+};
+
+// The camera Ray Reconstruction is told, as row vectors times a matrix.
+inline std::optional<Eye> eye_of(const float (&view)[4][4], const float (&clip)[4][4], const Eye& depth) {
+    Eye e = depth; // The planes are the same for both players.
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+            if (!std::isfinite(view[r][c])) return {};
+    for (int i = 0; i < 3; ++i) {
+        e.right[i] = view[i][0];
+        e.up[i] = view[i][1];
+    }
+    const auto dot = [](const double* p, const double* q) { return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]; };
+    if (std::fabs(dot(e.right, e.right) - 1.0) > 0.02 || std::fabs(dot(e.up, e.up) - 1.0) > 0.02 ||
+        std::fabs(dot(e.right, e.up)) > 0.02) return {};
+    for (int i = 0; i < 3; ++i) e.back[i] = e.right[(i + 1) % 3] * e.up[(i + 2) % 3] - e.right[(i + 2) % 3] * e.up[(i + 1) % 3];
+    const double facing = view[0][2] * e.back[0] + view[1][2] * e.back[1] + view[2][2] * e.back[2]; // Its third axis may point ahead.
+    for (int i = 0; i < 3; ++i)
+        e.at[i] = -(view[3][0] * e.right[i] + view[3][1] * e.up[i] + view[3][2] * (facing < 0.0 ? -1.0 : 1.0) * e.back[i]);
+    if (std::isfinite(clip[0][0]) && std::isfinite(clip[1][1]) && clip[0][0] > 0.05f && clip[1][1] > 0.05f) {
+        e.sx = clip[0][0];
+        e.sy = clip[1][1];
+    }
+    return e;
+}
+
 // Follows both players' pictures from frame to frame.
 class History {
 public:

@@ -29,6 +29,7 @@ struct Map {
     bool get(const char* name, int& value) const { return get(11, name, value); }
     bool get(const char* name, unsigned& value) const { return get(12, name, value); }
     bool get(const char* name, float& value) const { return get(14, name, value); }
+    bool get(const char* name, const void*& value) const { return get(8, name, value) && value; }
 };
 
 using CreateFn = std::uint32_t (*)(ID3D12GraphicsCommandList*, int, void*, void**);
@@ -100,6 +101,7 @@ struct Old {
 std::mutex sharpMutex;
 Views views;
 History history;
+Teller teller;
 std::vector<Twin> twins;
 std::vector<Old> old;
 Com<ID3D12Device> device;
@@ -117,6 +119,7 @@ std::atomic<bool> warpLogged{false};
 bool attached = false;
 void *evaluateAt = nullptr, *releaseAt = nullptr;
 struct Counts {
+    int from[Teller::kSources]{};
     int players[2]{}, unknown = 0, resets = 0, engineResets = 0;
     float jitter[2][2]{{9, -9}, {9, -9}};
 } counts;
@@ -326,20 +329,29 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     old.erase(std::remove_if(old.begin(), old.end(), [](const Old& item) { return frames - item.frame > 300; }), old.end());
     if (!read_request(map, asked)) return nextEvaluate(list, handle, params, progress);
 
-    // Which player is this? Only a camera that was read whole counts.
-    std::optional<Eye> eye;
-    int player = 0;
+    // Which player is this? The drawing threads' camera first, then what Ray Reconstruction is told, then
+    // the game's side, which is usually a frame ahead.
+    std::array<std::optional<Eye>, Teller::kSources> eyes;
     for (const int which : {1, 0}) {
         Camera camera{};
-        if (!read_camera(which, camera)) continue;
-        const auto seen = Eye::from(camera);
-        if (!seen) continue;
-        const bool p2 = views.is_p2(*seen);
-        if (!eye || p2) {
-            eye = seen;
-            player = p2 ? 1 : 0;
-        }
-        if (p2) break;
+        if (read_camera(which, camera)) eyes[which ? 0 : 2] = Eye::from(camera);
+    }
+    if (const void *matrix = nullptr, *lens = nullptr;
+        asked.denoise && (eyes[0] || eyes[2]) && map.get("WorldToViewMatrix", matrix) && map.get("ViewToClipMatrix", lens)) {
+        float view[4][4], clip[4][4];
+        std::memcpy(view, matrix, sizeof(view));
+        std::memcpy(clip, lens, sizeof(clip));
+        eyes[1] = eye_of(view, clip, eyes[0] ? *eyes[0] : *eyes[2]);
+    }
+    Teller::Seen seen;
+    for (std::size_t i = 0; i < eyes.size(); ++i)
+        if (eyes[i]) seen[i] = views.is_p2(*eyes[i]);
+    std::optional<Eye> eye;
+    int player = 0;
+    if (const auto from = teller.choose(seen)) {
+        eye = eyes[*from];
+        player = *seen[*from] ? 1 : 0;
+        ++counts.from[*from];
     }
     if (!eye || !views.any()) {
         ++counts.unknown;
@@ -397,8 +409,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         counts.jitter[player][1] = std::max(counts.jitter[player][1], jitter);
     }
     if (counts.players[0] + counts.players[1] == 600) {
-        log("split screen: DLSS frames P1 %d, P2 %d, unknown %d, new starts %d (engine asked for %d), jitter P1 %.2f..%.2f P2 %.2f..%.2f",
-            counts.players[0], counts.players[1], counts.unknown, counts.resets, counts.engineResets,
+        log("split screen: DLSS frames P1 %d, P2 %d, unknown %d, told by %d/%d/%d, new starts %d (engine asked for %d), jitter P1 %.2f..%.2f P2 %.2f..%.2f",
+            counts.players[0], counts.players[1], counts.unknown, counts.from[0], counts.from[1], counts.from[2], counts.resets, counts.engineResets,
             counts.jitter[0][0], counts.jitter[0][1], counts.jitter[1][0], counts.jitter[1][1]);
     }
     // Reflections move against the other player's picture as well. Without this one it works them out

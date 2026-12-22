@@ -62,12 +62,13 @@ The game still draws one view per frame, so the two take turns. Each half update
 
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
 - **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It covers Ray Reconstruction as well, which may clean up grainy shadows and reflections now that each player has their own.
-- Known problems, because the game keeps one set of data for both cameras: hair can float in P2's half, shadows look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower hair and ray-traced shadow settings help.
+- **P2 hair and detail fix (test)**: places hair by P2's own camera in P2's half, and picks people's detail by how close P2 is. It starts about ten seconds after the first split of a session. If something flickers or sounds wrong, try **Light**, then **Off**.
+- Known problem, because the game keeps one set of data for both cameras: shadows can look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower ray-traced shadow settings help.
 - **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
 
-It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss` and `stop_frame_warp` in `coop.ini`.
+It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss`, `split_p2_world` and `stop_frame_warp` in `coop.ini`.
 
 ## P1 Native Controls
 

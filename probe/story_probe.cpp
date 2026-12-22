@@ -2824,47 +2824,68 @@ public:
     // False when this character has nothing to say. `begin` runs right before the first untested calls.
     template <typename Begin>
     bool say(Ref actor, Mood mood, std::uint64_t now, const Begin& begin) {
-        if (!enabled || !supported || now < quietUntilMs_ || form_ >= kForms) return false;
+        if (!enabled || !supported || now < quietUntilMs_ || listenUntilMs_) return false;
         if (!same(actor, checkedFor_)) check(actor);
+        if (form_ >= kForms) { // Words do not work here. A shout may.
+            if (mood == Mood::Friendly || !canShout) return false;
+            log_first_use("P2's shout");
+            A::PLAY_PAIN(actor, mood == Mood::Rude ? 7 : 8, 0.0f, false, false);
+            quietUntilMs_ = now + 1200;
+            return true;
+        }
         const auto& lines = known_[static_cast<std::size_t>(mood)];
         if (lines.empty()) return false;
         if (!proven) begin();
         log_first_use("P2's voice");
         next_ = (next_ + 1 + static_cast<std::size_t>(std::rand()) % lines.size()) % lines.size();
-        // More room than any known layout needs, all zero apart from what is set.
-        alignas(16) static std::uint64_t request[32];
-        std::fill(std::begin(request), std::end(request), 0);
-        request[0] = reinterpret_cast<std::uintptr_t>(lines[next_]);
-        if (form_ == 1) request[3] = joaat("SPEECH_PARAMS_FORCE");
-        A::PLAY_PED_AMBIENT_SPEECH_NATIVE(actor, shvi_p2u(&request));
         speaker_ = actor;
         said_ = lines[next_];
-        quietUntilMs_ = now + 900;
-        listenUntilMs_ = now + 700;
+        request(now);
         return true;
     }
 
+    // Tries the ways to ask one after the other, so one key press finds out.
     void update(std::uint64_t now) {
         if (!listenUntilMs_) return;
-        const bool heard = A::DOES_ENTITY_EXIST(speaker_) && A::IS_ANY_SPEECH_PLAYING(speaker_) && dispatched();
+        const bool there = A::DOES_ENTITY_EXIST(speaker_);
+        const bool heard = there && A::IS_ANY_SPEECH_PLAYING(speaker_) && dispatched();
         if (!heard && now < listenUntilMs_) return;
         listenUntilMs_ = 0;
         if (proven) return;
         char line[128];
-        std::snprintf(line, sizeof(line), "story_probe: P2's voice, form %d, %s: %s", form_, said_, heard ? "heard" : "silent");
+        std::snprintf(line, sizeof(line), "story_probe: P2's voice, form %d, %s: %s, %s", form_, said_,
+                      accepted_ ? "accepted" : "turned down", heard ? "heard" : "silent");
         shvi::api()->log(line);
         if (heard) proven = true;
-        else if (++silent_ % 3 == 0) ++form_;
+        else if (++form_ < kForms && there) request(now);
     }
     bool gave_up() const { return form_ >= kForms; }
+    bool canShout = false;
 
 private:
-    static constexpr int kForms = 2;
-    static constexpr std::array<std::array<const char*, 6>, 3> kLines{{
-        {"GENERIC_HI", "GENERIC_HOWS_IT_GOING", "GENERIC_THANKS", "GENERIC_CHEER", "CHAT_STATE", "GENERIC_YES"},
-        {"GENERIC_WAR_CRY", "FIGHT", "CHALLENGE_THREATEN", "GENERIC_CURSE_HIGH", "PROVOKE_GENERIC", "GENERIC_CURSE_MED"},
-        {"GENERIC_INSULT_HIGH", "GENERIC_INSULT_MED", "GENERIC_FUCK_YOU", "GENERIC_FUCK_OFF", "GENERIC_INSULT", "GENERIC_CURSE_HIGH"},
+    static constexpr int kForms = 3;
+    static constexpr std::array<std::array<const char*, 10>, 3> kLines{{
+        {"GENERIC_HI", "GENERIC_HOWS_IT_GOING", "GENERIC_THANKS", "GENERIC_CHEER", "CHAT_STATE", "GENERIC_YES", "CHAT_RESP", "GENERIC_BYE",
+         "GENERIC_WHATEVER", "APOLOGY_NO_TROUBLE"},
+        {"GENERIC_WAR_CRY", "FIGHT", "CHALLENGE_THREATEN", "GENERIC_CURSE_HIGH", "PROVOKE_GENERIC", "GENERIC_CURSE_MED", "RELOADING", "COVER_ME",
+         "TAKE_COVER", "GET_HIM"},
+        {"GENERIC_INSULT_HIGH", "GENERIC_INSULT_MED", "GENERIC_FUCK_YOU", "GENERIC_FUCK_OFF", "GENERIC_INSULT", "GENERIC_CURSE_HIGH", "BUMP",
+         "PROVOKE_GENERIC", "GENERIC_CURSE_MED", "WON_DISPUTE"},
     }};
+
+    // The layout this engine family uses: line, voice, variation, manner, listener, then three switches.
+    void request(std::uint64_t now) {
+        // More room than any known layout needs, all zero apart from what is set.
+        alignas(16) static std::uint64_t request[32];
+        std::fill(std::begin(request), std::end(request), 0);
+        request[0] = reinterpret_cast<std::uintptr_t>(said_);
+        if (form_ < 2) request[2] = 1;
+        request[3] = form_ == 1 ? joaat("SPEECH_PARAMS_FORCE_SHOUTED") : joaat("SPEECH_PARAMS_FORCE");
+        request[5] = request[6] = request[7] = 1;
+        accepted_ = A::PLAY_PED_AMBIENT_SPEECH_NATIVE(speaker_, shvi_p2u(&request)) && dispatched();
+        quietUntilMs_ = now + 900;
+        listenUntilMs_ = now + 500;
+    }
 
     void check(Ref actor) {
         checkedFor_ = actor;
@@ -2887,7 +2908,8 @@ private:
     Ref checkedFor_{}, speaker_{};
     const char* said_ = "";
     std::size_t next_ = 0;
-    int form_ = 0, silent_ = 0;
+    int form_ = 0;
+    bool accepted_ = false;
     std::uint64_t quietUntilMs_ = 0, listenUntilMs_ = 0;
 };
 
@@ -3726,7 +3748,13 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
                   const std::vector<CloneSlot>& clones, bool hasIsDead, bool friendlyFireEnabled, bool humansOnly,
                   const BrawlNatives& natives, std::uint32_t blade, std::uint64_t now) {
     auto& b = c.brawl;
-    const auto stop = [&] {
+    const auto say = [&](const char* what) {
+        char line[80];
+        std::snprintf(line, sizeof(line), "story_probe: %s fight: %s", coop_menu::slot_tag(c.slotId), what);
+        shvi::api()->log(line);
+    };
+    const auto stop = [&](const char* why) {
+        say(why);
         if (valid(b.target) && natives.clear) A::CLEAR_PED_TASKS(c.actor, false, false);
         b = {};
         c.wasMoving = false;
@@ -3736,7 +3764,7 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         const Ref target = is_valid_combat_target(b.target, c.actor, pos, 3.5f, player, clones, hasIsDead, friendlyFireEnabled, humansOnly)
             ? b.target : find_combat_target(c.actor, pos, dx, dy, 3.5f, player, clones, hasIsDead, friendlyFireEnabled, {}, humansOnly);
         if (!valid(target)) {
-            if (valid(b.target)) stop();
+            if (valid(b.target)) stop("nobody left in reach");
             show_notice(c, "Nobody in reach", now);
             return false;
         }
@@ -3745,6 +3773,7 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         const bool takedown = natives.awareness && natives.damage && finite(at) && can_take_down(target, at, pos, c.actor, player);
         if (!same(target, b.target)) {
             log_first_use("fist fighting");
+            say(valid(b.target) ? "next opponent" : "starts");
             A::TASK_COMBAT_PED(c.actor, target, 0, 0, 0, 0);
             c.footAimTask.forget(c.actor);
             c.wasMoving = false;
@@ -3752,11 +3781,14 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         b = {target, now + 1500, now, natives.health ? A::GET_ENTITY_HEALTH(target) : 0, false, takedown};
     }
     if (!valid(b.target)) return false;
-    if (now >= b.untilMs || !A::DOES_ENTITY_EXIST(b.target) || (hasIsDead && A::IS_ENTITY_DEAD(b.target)) ||
-        (steering && !swing && now - b.swungMs >= 500)) {
-        stop();
+    // Let a swing play out before its task goes, also when it was the last one needed.
+    const bool played = now - b.swungMs >= 700, gone = !A::DOES_ENTITY_EXIST(b.target);
+    const bool down = !gone && hasIsDead && A::IS_ENTITY_DEAD(b.target);
+    if (now >= b.untilMs || gone || (played && (down || (steering && !swing)))) {
+        stop(gone ? "the opponent is gone" : down ? "the opponent is down" : "over");
         return false;
     }
+    if (down) return true;
     if (!b.landed && now - b.swungMs >= 280) {
         b.landed = true;
         const Vec3 at = A::GET_ENTITY_COORDS(b.target, true);
@@ -5392,6 +5424,7 @@ void run(void*) {
     GunSpotter gunSpotter;
     coop_weapons::DropWatch dropWatch;
     Voice voice;
+    bool silentSaid = false;
     voice.enabled = !coop_setting_is(coopIni, Voice::setting, "off");
     std::string aimNotice;
     auto aimAssist = coop_aim::parse(load_coop_setting(coopIni, coop_aim::assist_setting));
@@ -5415,6 +5448,9 @@ void run(void*) {
         std::array<QuietHud, 2> hud{};
         bool cleanHud = true;
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
+        coop_scene::Mode world = coop_scene::Mode::Full;
+        bool worldTried = false;
+        std::uint64_t worldAtMs = 0; // When P2's place in the world starts for the first time.
         std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0, kickedMs = 0;
         bool slowSaid = false;
     } split;
@@ -5431,6 +5467,7 @@ void run(void*) {
     bool realGunfire = !coop_setting_is(coopIni, "real_gunfire", "off");
     split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
+    split.world = coop_scene::parse(load_coop_setting(coopIni, coop_scene::setting));
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -5857,6 +5894,12 @@ void run(void*) {
     g_playerPrefersSight = hasSight;
     TrialMark trial(coopIni.parent_path() / "coop_trial.txt");
     const auto lastTrial = trial.take_last();
+    if (lastTrial == coop_scene::setting) {
+        split.world = coop_scene::Mode::Off;
+        save_coop_setting(coopIni, coop_scene::setting, "off");
+        set_status("P2's hair fix was starting when the game closed, so it is now off");
+        api->log("story_probe: the game closed while P2's place in the world was starting; it is now off");
+    }
     if (lastTrial == "split_dlss") {
         split.sharp = false;
         save_coop_setting(coopIni, coop_dlss::setting, "off");
@@ -5864,6 +5907,7 @@ void run(void*) {
         api->log("story_probe: the game closed while separate DLSS histories were starting; they are now off");
     }
     voice.supported = has("PLAY_PED_AMBIENT_SPEECH_NATIVE") && has("DOES_CONTEXT_EXIST_FOR_THIS_PED") && has("IS_ANY_SPEECH_PLAYING");
+    voice.canShout = has("PLAY_PAIN");
     if (lastTrial == Voice::setting) {
         voice.enabled = false;
         save_coop_setting(coopIni, Voice::setting, "off");
@@ -6451,6 +6495,7 @@ void run(void*) {
                 view.carPower = carPower;
                 view.splitSharp = split.sharp;
                 view.stopWarp = split.stopWarp;
+                view.splitWorld = split.world;
                 view.splitProblem = split.problem;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
@@ -6692,6 +6737,12 @@ void run(void*) {
                         split.sharp = !split.sharp;
                         if (!save_coop_setting(coopIni, coop_dlss::setting, split.sharp ? "on" : "off"))
                             set_status("Separate DLSS changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleSplitWorld:
+                        split.world = coop_scene::next(split.world);
+                        split.worldAtMs = tNow; // Picked by hand: at once.
+                        if (!save_coop_setting(coopIni, coop_scene::setting, coop_scene::keys[static_cast<unsigned>(split.world)]))
+                            set_status("P2's hair fix changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleStopWarp:
                         split.stopWarp = !split.stopWarp;
@@ -8093,6 +8144,15 @@ void run(void*) {
             if (split.live) {
                 if (split.sharp && !std::exchange(split.sharpTried, true)) trial.begin(coop_dlss::setting, tNow);
                 coop_split::Sharpen(split.sharp);
+                // After the first test mark is off the disk, so a crash names the right one.
+                if (split.world != coop_scene::Mode::Off && !split.worldTried) {
+                    if (!split.worldAtMs) split.worldAtMs = tNow + (split.sharp ? TrialMark::kSurvivedMs + 500 : 0);
+                    if (tNow >= split.worldAtMs) {
+                        split.worldTried = true;
+                        trial.begin(coop_scene::setting, tNow);
+                    }
+                }
+                coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
                 // Each player gets every other frame. Say it once if that is a slideshow.
                 ++split.frames;
                 if (!split.slowSaid && tNow - split.liveSinceMs >= 10000) {
@@ -8650,8 +8710,9 @@ void run(void*) {
             if (activeDevice(c) != InputDevice::Keyboard || !(keyboardInput.talkPressed || keyboardInput.insultPressed) || same(c.actor, player)) continue;
             const bool fighting = c.wasAiming || (hasPedInCombat && valid(c.lastAimLock) && A::IS_PED_IN_COMBAT(c.lastAimLock, c.actor));
             const auto mood = keyboardInput.insultPressed ? Voice::Mood::Rude : fighting ? Voice::Mood::Fighting : Voice::Mood::Friendly;
-            if (!voice.say(c.actor, mood, tNow, [&] { trial.begin(Voice::setting, tNow); }) && voice.gave_up())
-                show_notice(c, "This character stays silent", tNow);
+            if (!voice.say(c.actor, mood, tNow, [&] { trial.begin(Voice::setting, tNow); }) && voice.gave_up() &&
+                mood == Voice::Mood::Friendly && !std::exchange(silentSaid, true))
+                show_notice(c, "This character has nothing to say", tNow);
         }
         for (std::size_t i = 0; i < clones.size() && keyboardInput.markPressed && cursor && mouseSlot; ++i) {
             auto& c = clones[i];

@@ -33,6 +33,9 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- Split screen: every frame was taken for P2's when each player's DLSS history was picked, so P1's picture was lined up with P2's camera and smeared. The frames are told apart again.
+- Split screen: hair floated beside people in P2's half, and P2's character lost detail whenever P1 looked away.
+- P2's voice tries every known way to ask for a line with one key press. A fight lets the last swing play out before the character moves on.
 - Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
 - P1 can pull an NPC out of a car again. The mod took any occupied car for a teammate's, asked for the passenger seat and cancelled the carjacking halfway.
 - With Infinite Ammo, teammates fired bullets without a gun, so the gunshots were cut off. They now fire the real gun.

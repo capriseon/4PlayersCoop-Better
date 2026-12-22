@@ -1786,7 +1786,8 @@ void test_keyboard_fallbacks() {
     mock.enemyHealth -= 10;
     fight(false, false, 50900);
     expect(mock.damage == 18, "A punch the engine landed is not counted twice.");
-    expect(!fight(false, true, 51100) && !valid(c.brawl.target), "Walking away ends the fight.");
+    expect(fight(false, true, 51100) && valid(c.brawl.target), "The last swing plays out before its task goes.");
+    expect(!fight(false, true, 51250) && !valid(c.brawl.target), "Walking away ends the fight.");
     mock.peds[1].second = {0, 9, 0};
     expect(!fight(true, false, 60000) && c.notice == "Nobody in reach", "Punching air says so.");
     skinCandidates.clear();
@@ -1975,6 +1976,22 @@ void test_split_screen() {
         flat.fovDegrees = 0;
         expect(Eye::from(camera(0, 0)) && !Eye::from(broken) && !Eye::from(flat), "A half-written camera is not used.");
         const auto a = *Eye::from(camera(0, 0)), b = *Eye::from(camera(4, 1));
+        {
+            // The first place always shows P2, as the game's own side may. The second takes turns.
+            Teller teller;
+            int right = 0;
+            for (int n = 0; n < 40; ++n) {
+                const auto from = teller.choose({true, (n & 1) != 0, (n & 1) == 0});
+                right += n >= 8 && from && *from == 1;
+            }
+            expect(right == 32, "A camera that never changes hands is not believed.");
+            teller.clear();
+            for (int n = 0; n < 40; ++n) expect(teller.choose({(n & 1) != 0, true, true}) == std::optional<std::size_t>(0), "The drawing camera comes first.");
+            teller.clear();
+            std::optional<std::size_t> last{9};
+            for (int n = 0; n < 40; ++n) last = teller.choose({true, {}, true});
+            expect(!last, "When nothing takes turns, nobody is guessed.");
+        }
         Views views;
         views.add(b);
         expect(views.is_p2(b) && !views.is_p2(a), "P2's frames are known by their camera.");

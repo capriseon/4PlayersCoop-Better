@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_scene.h"
+
 // Experimental split screen. The game draws one view per frame, so P1's and P2's views take
 // turns and the finished frames are put side by side as they are presented.
 namespace coop_split {
@@ -426,6 +428,8 @@ bool DlssLoaded();
 bool StopFrameWarp(Log log, bool on);
 // Gives each player a DLSS history of their own. Hooks DLSS the first time, once the split is live.
 void Sharpen(bool on);
+// Hair and detail in P2's frames by P2's camera instead of P1's.
+void PlaceWorld(coop_scene::Mode mode);
 void SwapPictures();
 void Stop();
 Status Current();

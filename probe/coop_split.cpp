@@ -3,6 +3,7 @@
 // through untouched unless it comes straight from the engine, so the two never both adjust a frame.
 #include "coop_split.h"
 #include "coop_dlss.h"
+#include "coop_scene.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -80,11 +81,10 @@ constexpr std::uintptr_t kApplyViewRva = 0x874E80;
 constexpr std::uintptr_t kPublishCallRva = 0x4A24896;
 constexpr std::uintptr_t kSceneLensScaleRva = 0xAE6EC0;
 constexpr std::uintptr_t kMainViewportOwnerRva = 0xA94D9F0;
+constexpr std::uintptr_t kPublishSceneRva = 0xF51CB0;
+constexpr std::uintptr_t kPublishSceneCallRva = 0xC6CB20;
 
-struct PackedPosition {
-    float x, y, z;
-    std::int16_t sectorX, sectorY;
-};
+using PackedPosition = coop_scene::Place;
 struct alignas(16) EnginePose {
     float axes[3][4]; // Right, forward, up.
     PackedPosition position;
@@ -113,6 +113,8 @@ BuildFrameFn nextBuildFrame = nullptr;
 PrepareSceneFn nextPrepareScene = nullptr;
 BuildFrustumFn nextBuildFrustum = nullptr;
 ApplyViewFn nextApplyView = nullptr;
+using PublishSceneFn = void (*)(const EngineCameraInput*);
+PublishSceneFn nextPublishScene = nullptr;
 
 std::uintptr_t image = 0;
 std::atomic<int> insideHooks{0};
@@ -121,7 +123,7 @@ struct Patch {
     std::uintptr_t rva;
     std::uint8_t bytes[5];
 };
-std::array<Patch, 4> patches{{{kBuildFrameRva, {}}, {kPrepareSceneRva, {}}, {kBuildFrustumRva, {}}, {kApplyViewRva, {}}}};
+std::array<Patch, 5> patches{{{kBuildFrameRva, {}}, {kPrepareSceneRva, {}}, {kBuildFrustumRva, {}}, {kApplyViewRva, {}}, {kPublishSceneRva, {}}}};
 
 struct FramePlan {
     bool p2 = false;
@@ -169,6 +171,116 @@ struct Inside {
     ~Inside() { insideHooks.fetch_sub(1); }
 };
 
+bool readable(std::uintptr_t at, std::size_t bytes) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info))) return false;
+    constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return info.State == MEM_COMMIT && (info.Protect & kReadable) && !(info.Protect & PAGE_GUARD) &&
+        at + bytes <= reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+}
+
+bool from_engine(void* caller, std::uintptr_t callRva) {
+    return reinterpret_cast<std::uintptr_t>(caller) == image + callRva + 5;
+}
+
+// The camera's place in the game's own data (coop_scene.h). The game takes it once per update, some way
+// ahead of building the frame.
+struct Scene {
+    std::mutex mutex;
+    coop_scene::Copies copies;
+    std::vector<coop_scene::Range> data;
+    bool sectionsRead = false;
+    EngineCameraInput p1{};
+    PackedPosition p2{};
+    View view{};                 // P2's camera, kept for the frame it was given to the game for.
+    std::uint64_t placedFor = 0; // The frame the game's data holds P2's place for. 0 when it holds P1's.
+    int placed = 0, builtForP2 = 0, early = 0;
+    DWORD publishThread = 0;
+    bool logged = false;
+} scene;
+std::atomic<int> sceneMode{static_cast<int>(coop_scene::Mode::Off)};
+
+// The parts of the game's image that hold its variables.
+void read_sections() {
+    if (std::exchange(scene.sectionsRead, true) || !readable(image, sizeof(IMAGE_DOS_HEADER))) return;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000 ||
+        !readable(image + dos->e_lfanew, sizeof(IMAGE_NT_HEADERS64))) return;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    const auto* section = IMAGE_FIRST_SECTION(nt);
+    const unsigned count = std::min<unsigned>(nt->FileHeader.NumberOfSections, 64);
+    if (!readable(reinterpret_cast<std::uintptr_t>(section), count * sizeof(*section))) return;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto flags = section[i].Characteristics;
+        if ((flags & IMAGE_SCN_MEM_WRITE) && !(flags & IMAGE_SCN_MEM_DISCARDABLE))
+            scene.data.push_back({image + section[i].VirtualAddress, image + section[i].VirtualAddress + section[i].Misc.VirtualSize});
+    }
+}
+
+// Plain memory all the way. Pages someone watches or protects are left alone.
+bool plain_memory(std::uintptr_t at, std::size_t bytes) {
+    for (const auto end = at + bytes; at < end;) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info)) || info.State != MEM_COMMIT ||
+            (info.Protect != PAGE_READWRITE && info.Protect != PAGE_WRITECOPY && info.Protect != PAGE_EXECUTE_READWRITE)) return false;
+        at = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+    }
+    return true;
+}
+
+// The game's data back to P1. `scene.mutex` is held.
+void restore_scene() {
+    if (!std::exchange(scene.placedFor, 0)) return;
+    // Nowhere to put it back by hand: let the game take P1's camera again.
+    if (!scene.copies.move(scene.p2, scene.p1.pose.position) && !scene.copies.found()) nextPublishScene(&scene.p1);
+}
+
+void on_publish_scene(const EngineCameraInput* input) {
+    Inside guard;
+    const auto mode = static_cast<coop_scene::Mode>(sceneMode.load());
+    if (!input || !from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva) || mode == coop_scene::Mode::Off ||
+        !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
+        nextPublishScene(input);
+        return;
+    }
+    std::lock_guard lock(scene.mutex);
+    read_sections();
+    scene.publishThread = GetCurrentThreadId();
+    const auto frame = built.load() + 1;
+    View view;
+    {
+        std::lock_guard state(stateMutex);
+        view = shared.p2;
+    }
+    scene.p1 = *input;
+    scene.placedFor = 0; // Whatever is there now, the game writes over it.
+    if (!(frame & 1) || !usable(view)) {
+        nextPublishScene(input);
+        scene.copies.learn(scene.data, input->pose.position, plain_memory);
+        return;
+    }
+    // First find out where P1's place has to go back to.
+    const bool ready = scene.copies.found() || (mode == coop_scene::Mode::Full && scene.copies.searched());
+    if (!ready) {
+        nextPublishScene(input);
+        return;
+    }
+    scene.view = view;
+    scene.p2 = encode(view.position);
+    if (mode == coop_scene::Mode::Full) {
+        // Only the place: P1 steers by the direction.
+        EngineCameraInput adjusted = *input;
+        adjusted.pose.position = scene.p2;
+        nextPublishScene(&adjusted);
+    } else {
+        nextPublishScene(input);
+    }
+    scene.copies.move(input->pose.position, scene.p2);
+    scene.placedFor = frame;
+}
+
 void on_build_frame() {
     Inside guard;
     const auto frame = built.fetch_add(1) + 1;
@@ -184,15 +296,33 @@ void on_build_frame() {
         static std::atomic<bool> tried{false};
         if (now.p2 && !tried.exchange(true)) log("split screen: first use of P2's own frame");
     }
+    bool placed = false;
+    if (sceneMode.load() != static_cast<int>(coop_scene::Mode::Off)) {
+        std::lock_guard lock(scene.mutex);
+        if (scene.placedFor && (scene.placedFor != frame || !now.p2)) {
+            restore_scene(); // Meant for another frame.
+            ++scene.early;
+        }
+        placed = scene.placedFor == frame;
+        if (placed) now.view = scene.view; // One camera for everything in the frame.
+        if (now.p2 && status.load() == Status::Live) {
+            ++scene.builtForP2;
+            scene.placed += placed;
+            if (scene.builtForP2 == 900 && !std::exchange(scene.logged, true)) {
+                log("split screen: P2's place in the world: %d of %d frames, %d spots, %d early, threads %lu and %lu", scene.placed,
+                    scene.builtForP2, scene.copies.found(), scene.early, scene.publishThread, GetCurrentThreadId());
+            }
+        }
+    }
     if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
     plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
     nextBuildFrame();
     plan = before;
-}
-
-bool from_engine(void* caller, std::uintptr_t callRva) {
-    return reinterpret_cast<std::uintptr_t>(caller) == image + callRva + 5;
+    if (placed) {
+        std::lock_guard lock(scene.mutex);
+        if (scene.placedFor == frame) restore_scene();
+    }
 }
 
 void on_prepare_scene(const EnginePose* pose, float fov, float lensScale, const Vector* focus) {
@@ -298,15 +428,6 @@ void engage(bool on) {
     if (gate.engaged) InterlockedExchange(reinterpret_cast<volatile LONG*>(gate.engaged), on ? 1 : 0);
 }
 
-bool readable(std::uintptr_t at, std::size_t bytes) {
-    MEMORY_BASIC_INFORMATION info{};
-    if (!VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info))) return false;
-    constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
-    return info.State == MEM_COMMIT && (info.Protect & kReadable) && !(info.Protect & PAGE_GUARD) &&
-        at + bytes <= reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-}
-
 bool bytes_are(std::uintptr_t at, std::initializer_list<int> want) {
     if (!readable(at, want.size())) return false;
     const auto* have = reinterpret_cast<const std::uint8_t*>(at);
@@ -320,6 +441,7 @@ bool is_game(std::uintptr_t base) {
     return bytes_are(base + kPrepareSceneCallRva, {0xE8, 0x0A, 0x4E, 0x74, 0x00}) &&
         bytes_are(base + kBuildFrustumCallRva, {0xE8, 0x67, 0x00, 0x00, 0x00}) &&
         bytes_are(base + kPublishCallRva, {0xE8, 0xE5, 0x05, 0xE5, 0xFB}) &&
+        bytes_are(base + kPublishSceneCallRva, {0xE8, 0x8B, 0x51, 0x2E, 0x00}) &&
         bytes_are(base + kSceneLensScaleRva, {0x48, 0x83, 0xEC, 0x28, 0xC5, 0xFA, 0x59, 0x05}) &&
         readable(base + kMainViewportOwnerRva, sizeof(void*));
 }
@@ -340,7 +462,7 @@ std::uintptr_t find_game() {
     return 0;
 }
 
-constexpr std::uintptr_t kHookedRvas[]{kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva};
+constexpr std::uintptr_t kHookedRvas[]{kBuildFrameRva, kPrepareSceneRva, kBuildFrustumRva, kApplyViewRva, kPublishSceneRva};
 
 void wait_for_hooks() {
     for (int wait = 0; insideHooks.load() && wait < 100; ++wait) Sleep(5);
@@ -391,6 +513,7 @@ bool install_hooks(std::string& why) {
     create(kPrepareSceneRva, &on_prepare_scene, nextPrepareScene);
     create(kBuildFrustumRva, &on_build_frustum, nextBuildFrustum);
     create(kApplyViewRva, &on_apply_view, nextApplyView);
+    create(kPublishSceneRva, &on_publish_scene, nextPublishScene);
     for (const auto rva : kHookedRvas)
         if (result == MH_OK) result = MH_EnableHook(reinterpret_cast<void*>(image + rva));
     if (result != MH_OK) {
@@ -1205,6 +1328,14 @@ void Sharpen(bool on) {
         sharp::attach();
     }
     sharp::wanted = on;
+}
+
+void PlaceWorld(coop_scene::Mode mode) {
+    if (sceneMode.exchange(static_cast<int>(mode)) == static_cast<int>(mode)) return;
+    if (mode != coop_scene::Mode::Off) log("split screen: first use of P2's place in the world (%s)", coop_scene::keys[static_cast<std::size_t>(mode)]);
+    std::lock_guard lock(scene.mutex);
+    scene.placed = scene.builtForP2 = scene.early = 0;
+    scene.logged = false;
 }
 
 bool DlssLoaded() { return GetModuleHandleW(L"_nvngx.dll") || GetModuleHandleW(L"nvngx.dll"); }
