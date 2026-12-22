@@ -1977,6 +1977,40 @@ void test_split_screen() {
         expect(Eye::from(camera(0, 0)) && !Eye::from(broken) && !Eye::from(flat), "A half-written camera is not used.");
         const auto a = *Eye::from(camera(0, 0)), b = *Eye::from(camera(4, 1));
         {
+            using namespace coop_actions;
+            SteadyPace pace;
+            for (int n = 0; n < 60; ++n) pace.update(6.0f, true, 0.016f);
+            expect(pace.update(6.0f, true, 0.016f) == 1.0f, "A steady run needs no help.");
+            float rate = 1.0f;
+            for (int n = 0; n < 12; ++n) rate = pace.update(4.6f, true, 0.016f);
+            expect(rate > 1.2f && rate <= 1.31f, "Speed lost in a turn is made up for.");
+            expect(pace.update(0.0f, false, 0.016f) == 1.0f && pace.top == 0.0f, "Stopping forgets it.");
+            expect(!refresh_run(0.1f, 100) && refresh_run(0.2f, 100) && refresh_run(1.2f, 0) && refresh_run(0.0f, 400), "A run is steered gently.");
+            FreeLook look;
+            float yaw = 1.0f, pitch = -0.1f;
+            look.update(true, false, yaw, pitch, 0.016f);
+            yaw = 2.6f, pitch = 0.3f;
+            look.update(true, false, yaw, pitch, 0.016f);
+            expect(look.active && look.heading(yaw) == 1.0f && yaw == 2.6f, "Looking around keeps the way he runs.");
+            for (int n = 0; n < 60; ++n) look.update(false, false, yaw, pitch, 0.016f);
+            expect(!look.active && std::fabs(yaw - 1.0f) < 0.04f && std::fabs(pitch + 0.1f) < 0.04f, "Letting go swings the view back.");
+            look.update(true, false, yaw, pitch, 0.016f);
+            yaw = 2.0f;
+            look.update(true, true, yaw, pitch, 0.016f);
+            expect(!look.active && yaw == 2.0f, "Aiming goes where he looks.");
+            Snacks food;
+            food.add(9);
+            expect(food.left == Snacks::kMost && healed(100, 200) == 200 && healed(20, 200) == 120 && hungry(100, 200) && !hungry(190, 200) && !hungry(0, 200),
+                   "Food heals half, never past full and never the dead.");
+            Tackle dive;
+            expect(dive.ready(5000) && !dive.running(5000), "A tackle is ready at first.");
+            dive.startedMs = 5000;
+            expect(dive.running(5500) && !dive.running(5860) && !dive.ready(6000) && dive.ready(6700), "It takes a moment, and a breath.");
+            for (const auto mode : {coop_scene::Mode::Build, coop_scene::Mode::Long, coop_scene::Mode::Early, coop_scene::Mode::Deep, coop_scene::Mode::Light, coop_scene::Mode::Off})
+                expect(coop_scene::parse(coop_scene::keys[static_cast<unsigned>(mode)]) == mode, "Every way is saved by its own name.");
+            expect(coop_scene::parse("full") == coop_scene::Mode::Long && coop_scene::next(coop_scene::Mode::Off) == coop_scene::Mode::Build, "Old names start over.");
+        }
+        {
             // The first place always shows P2, as the game's own side may. The second takes turns.
             Teller teller;
             int right = 0;

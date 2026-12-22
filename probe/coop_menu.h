@@ -32,7 +32,7 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, ToggleHoldups, ToggleTackles
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -114,7 +114,8 @@ struct View {
     coop_split::Layout splitLayout = coop_split::Layout::Sides;
     bool splitMap = true;
     int splitMouse = 100;
-    coop_scene::Mode splitWorld = coop_scene::Mode::Full;
+    coop_scene::Mode splitWorld = coop_scene::Mode::Long;
+    bool holdups = true, tackles = true;
     bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, splitHud = true, realGunfire = true, voice = true;
     int carPower = 0;
     std::string splitProblem;
@@ -139,7 +140,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -343,9 +344,9 @@ public:
         Button(split, "Split in the same car", {Operation::ToggleSplitCar})
             .Tag(view.splitCar ? "On" : "Off", view.splitCar ? kTagOn : kTagMuted)
             .Hint("Two pictures while you ride together. Off: one shared camera behind the car");
-        Button(split, "P2 hair and detail fix (test)", {Operation::CycleSplitWorld})
+        Button(split, "P2 hair fix (test)", {Operation::CycleSplitWorld})
             .Tag(coop_scene::labels[static_cast<unsigned>(view.splitWorld)], view.splitWorld == coop_scene::Mode::Off ? kTagMuted : kTagOn)
-            .Hint("Puts hair where it belongs in P2's picture. Try Light, then Off, if anything flickers or sounds wrong");
+            .Hint("For hair that floats in P2's picture. Try each way for a few seconds and keep the one where it sits right");
         Button(split, "Separate DLSS (test)", {Operation::ToggleSplitSharp})
             .Tag(view.splitSharp ? "On" : "Off", view.splitSharp ? kTagOn : kTagMuted)
             .Hint("Gives each player's picture its own DLSS and Ray Reconstruction history. Compare with it off if something smears");
@@ -386,6 +387,12 @@ public:
         Button(weapons, "P2-P4 car power (test)", {Operation::CycleCarPower})
             .Tag(view.carPower ? "+" + std::to_string(view.carPower) + "%" : "Normal", view.carPower ? kTagOn : kTagMuted)
             .Hint("Extra top speed for the car a teammate drives. It goes back to normal when they get out");
+        Button(weapons, "P2 hold-ups (test)", {Operation::ToggleHoldups})
+            .Tag(view.holdups ? "On" : "Off", view.holdups ? kTagOn : kTagMuted)
+            .Hint("Aim at someone and press V or B: everyone near them puts their hands up. Then E robs them, for P1's wallet");
+        Button(weapons, "P2 tackles (test)", {Operation::ToggleTackles})
+            .Tag(view.tackles ? "On" : "Off", view.tackles ? kTagOn : kTagMuted)
+            .Hint("While sprinting after someone: E, or the left mouse button with empty hands");
         Button(weapons, "P2 voice (test)", {Operation::ToggleVoice})
             .Tag(view.voice ? "On" : "Off", view.voice ? kTagOn : kTagMuted)
             .Hint("The keyboard player says something with V and insults with B");

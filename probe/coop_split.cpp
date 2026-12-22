@@ -129,6 +129,9 @@ struct FramePlan {
     bool p2 = false;
     View view{};
     float widening = 1.0f; // P1's lens. The rest of P1's camera is the game's own.
+    bool placed = false;   // The game's own data holds P2's place.
+    bool hold = false;     // It does so in P1's frame: P1's view comes from `p1`.
+    EnginePose p1{};       // P1's camera for this update.
     float lens = 0.0f;     // The field of view this frame's scene was prepared with.
 };
 // The engine prepares a frame on the thread that builds it.
@@ -188,16 +191,19 @@ bool from_engine(void* caller, std::uintptr_t callRva) {
 // ahead of building the frame.
 struct Scene {
     std::mutex mutex;
-    coop_scene::Copies copies;
+    coop_scene::Copies copies, late; // Late: still P1's once P2's frame is built.
     std::vector<coop_scene::Range> data;
     bool sectionsRead = false;
     EngineCameraInput p1{};
     PackedPosition p2{};
     View view{};                 // P2's camera, kept for the frame it was given to the game for.
+    std::uint64_t viewFor = 0;
     std::uint64_t placedFor = 0; // The frame the game's data holds P2's place for. 0 when it holds P1's.
     int placed = 0, builtForP2 = 0, early = 0;
     DWORD publishThread = 0;
     bool logged = false;
+    int inFocus = 0, inInput = 0, inRecord = 0; // P1's place found elsewhere in P2's frames.
+    std::uint32_t inputAt = 0, recordAt = 0;
 } scene;
 std::atomic<int> sceneMode{static_cast<int>(coop_scene::Mode::Off)};
 
@@ -233,6 +239,7 @@ bool plain_memory(std::uintptr_t at, std::size_t bytes) {
 // The game's data back to P1. `scene.mutex` is held.
 void restore_scene() {
     if (!std::exchange(scene.placedFor, 0)) return;
+    scene.late.move(scene.p2, scene.p1.pose.position);
     // Nowhere to put it back by hand: let the game take P1's camera again.
     if (!scene.copies.move(scene.p2, scene.p1.pose.position) && !scene.copies.found()) nextPublishScene(&scene.p1);
 }
@@ -242,34 +249,38 @@ void on_publish_scene(const EngineCameraInput* input) {
     const auto mode = static_cast<coop_scene::Mode>(sceneMode.load());
     if (!input || !from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva) || mode == coop_scene::Mode::Off ||
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
+        if (std::lock_guard lock(scene.mutex); scene.placedFor) restore_scene();
         nextPublishScene(input);
         return;
     }
     std::lock_guard lock(scene.mutex);
     read_sections();
     scene.publishThread = GetCurrentThreadId();
-    const auto frame = built.load() + 1;
+    // The frame this update is for. One way assumes the work is an update behind.
+    const auto frame = built.load() + (mode == coop_scene::Mode::Early ? 2 : 1);
     View view;
     {
         std::lock_guard state(stateMutex);
         view = shared.p2;
     }
+    // What the last frame of P2's left behind goes back first, so nothing of P1's update starts from it.
+    restore_scene();
     scene.p1 = *input;
-    scene.placedFor = 0; // Whatever is there now, the game writes over it.
     if (!(frame & 1) || !usable(view)) {
         nextPublishScene(input);
         scene.copies.learn(scene.data, input->pose.position, plain_memory);
         return;
     }
     // First find out where P1's place has to go back to.
-    const bool ready = scene.copies.found() || (mode == coop_scene::Mode::Full && scene.copies.searched());
+    const bool ready = scene.copies.found() || (mode != coop_scene::Mode::Light && scene.copies.searched());
     if (!ready) {
         nextPublishScene(input);
         return;
     }
     scene.view = view;
+    scene.viewFor = frame;
     scene.p2 = encode(view.position);
-    if (mode == coop_scene::Mode::Full) {
+    if (mode != coop_scene::Mode::Light) {
         // Only the place: P1 steers by the direction.
         EngineCameraInput adjusted = *input;
         adjusted.pose.position = scene.p2;
@@ -299,29 +310,47 @@ void on_build_frame() {
     bool placed = false;
     if (sceneMode.load() != static_cast<int>(coop_scene::Mode::Off)) {
         std::lock_guard lock(scene.mutex);
-        if (scene.placedFor && (scene.placedFor != frame || !now.p2)) {
+        const bool ahead = static_cast<coop_scene::Mode>(sceneMode.load()) == coop_scene::Mode::Early && scene.placedFor == frame + 1;
+        if (scene.placedFor && !ahead && (scene.placedFor != frame || !now.p2)) {
             restore_scene(); // Meant for another frame.
             ++scene.early;
         }
         placed = scene.placedFor == frame;
-        if (placed) now.view = scene.view; // One camera for everything in the frame.
+        now.hold = ahead && !now.p2;
+        now.p1 = scene.p1.pose;
+        if (now.p2 && scene.viewFor == frame) now.view = scene.view; // One camera for everything in the frame.
         if (now.p2 && status.load() == Status::Live) {
             ++scene.builtForP2;
             scene.placed += placed;
-            if (scene.builtForP2 == 900 && !std::exchange(scene.logged, true)) {
-                log("split screen: P2's place in the world: %d of %d frames, %d spots, %d early, threads %lu and %lu", scene.placed,
-                    scene.builtForP2, scene.copies.found(), scene.early, scene.publishThread, GetCurrentThreadId());
+            if (scene.builtForP2 == 300 && !std::exchange(scene.logged, true)) {
+                log("split screen: P2's place in the world, way %s: %d of %d frames, %d spots, %d late, %d early, threads %lu and %lu",
+                    coop_scene::keys[static_cast<std::size_t>(sceneMode.load())], scene.placed, scene.builtForP2, scene.copies.found(),
+                    scene.late.found(), scene.early, scene.publishThread, GetCurrentThreadId());
+                log("split screen: P1's place elsewhere in P2's frames: focus %d, camera input %d at %X, viewport %d at %X", scene.inFocus,
+                    scene.inInput, scene.inputAt, scene.inRecord, scene.recordAt);
+                int lines = 0;
+                scene.copies.each(image, [&](std::uintptr_t at, bool packed) {
+                    if (++lines <= 12) log("split screen: spot %llX%s", static_cast<unsigned long long>(at), packed ? "" : " (world)");
+                });
+                scene.late.each(image, [&](std::uintptr_t at, bool packed) {
+                    if (++lines <= 24) log("split screen: late spot %llX%s", static_cast<unsigned long long>(at), packed ? "" : " (world)");
+                });
             }
         }
     }
+    now.placed = placed;
     if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
-    plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
+    plan = now.p2 || now.hold || now.widening > 1.0f ? &now : nullptr;
     nextBuildFrame();
     plan = before;
     if (placed) {
         std::lock_guard lock(scene.mutex);
-        if (scene.placedFor == frame) restore_scene();
+        const auto mode = static_cast<coop_scene::Mode>(sceneMode.load());
+        // The one player's place that the build itself wrote into the other's frame.
+        scene.late.learn(scene.data, scene.p1.pose.position, plain_memory);
+        if (mode == coop_scene::Mode::Deep) scene.late.move(scene.p1.pose.position, scene.p2);
+        if (scene.placedFor == frame && mode != coop_scene::Mode::Long && mode != coop_scene::Mode::Deep) restore_scene();
     }
 }
 
@@ -333,9 +362,18 @@ void on_prepare_scene(const EnginePose* pose, float fov, float lensScale, const 
     }
     EnginePose adjusted = *pose;
     if (plan->p2) set_pose(adjusted, plan->view);
+    else if (plan->hold) adjusted = plan->p1;
     fov = plan->p2 ? plan->view.fov : widen(fov, plan->widening);
     plan->lens = fov;
     if (lensScale != 1.0f) lensScale = reinterpret_cast<float (*)(float)>(image + kSceneLensScaleRva)(fov);
+    Vector moved{};
+    if (plan->p2 && plan->placed && focus) {
+        moved = *focus;
+        if (coop_scene::Copies::swap_in(reinterpret_cast<std::uintptr_t>(&moved), sizeof(moved), plan->p1.position, adjusted.position)) {
+            ++scene.inFocus;
+            focus = &moved;
+        }
+    }
     nextPrepareScene(&adjusted, fov, lensScale, focus);
 }
 
@@ -372,6 +410,16 @@ void on_build_frustum(void* output, const FrustumTransform* transform, const Vec
     nextBuildFrustum(output, &adjusted, &wide, &tall, nearPlane, options);
 }
 
+// The viewport the engine just filled in for P2. Anything in it that is still P1's place becomes P2's.
+int clean_viewport(const PackedPosition& from, const PackedPosition& to) {
+    constexpr std::uintptr_t kTable = 0xA94BBB0, kSize = 0x730, kIndex = 0xA210D10;
+    static const bool there = readable(image + kIndex, 4) && readable(image + kTable, 16) && readable(image + kTable + kSize * 16 - 16, 16);
+    if (!there) return 0;
+    const auto index = *reinterpret_cast<const volatile std::int32_t*>(image + kIndex);
+    if (index < 0 || index >= 16) return 0;
+    return coop_scene::Copies::swap_in(image + kTable + static_cast<std::uintptr_t>(index) * kSize, kSize, from, to, &scene.recordAt);
+}
+
 void on_apply_view(void* owner, const EngineCameraInput* input) {
     Inside guard;
     if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
@@ -381,8 +429,15 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     }
     EngineCameraInput adjusted = *input;
     if (plan->p2) set_pose(adjusted.pose, plan->view);
+    else if (plan->hold) adjusted.pose = plan->p1;
     adjusted.fovDegrees = plan->p2 ? plan->view.fov : widen(input->fovDegrees, plan->widening);
+    if (plan->p2 && plan->placed) {
+        constexpr std::size_t kRest = offsetof(EngineCameraInput, lensFields);
+        scene.inInput += coop_scene::Copies::swap_in(reinterpret_cast<std::uintptr_t>(&adjusted) + kRest, sizeof(adjusted) - kRest,
+                                                    plan->p1.position, adjusted.pose.position, &scene.inputAt);
+    }
     nextApplyView(owner, &adjusted);
+    if (plan->p2 && plan->placed) scene.inRecord += clean_viewport(plan->p1.position, adjusted.pose.position);
     static std::atomic<bool> said{false};
     if (plan->p2 && !said.exchange(true)) log("split screen: the engine accepted P2's view");
 }
@@ -1334,7 +1389,7 @@ void PlaceWorld(coop_scene::Mode mode) {
     if (sceneMode.exchange(static_cast<int>(mode)) == static_cast<int>(mode)) return;
     if (mode != coop_scene::Mode::Off) log("split screen: first use of P2's place in the world (%s)", coop_scene::keys[static_cast<std::size_t>(mode)]);
     std::lock_guard lock(scene.mutex);
-    scene.placed = scene.builtForP2 = scene.early = 0;
+    scene.placed = scene.builtForP2 = scene.early = scene.inFocus = scene.inInput = scene.inRecord = 0;
     scene.logged = false;
 }
 

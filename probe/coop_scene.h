@@ -15,16 +15,22 @@
 // place is P2's, and P1's again once the frame is built.
 namespace coop_scene {
 
-enum class Mode { Full, Light, Off };
+// Which of the game's own steps places the hair is not known, so there is more than one way to try.
+//   Build: P2's place from the update until his frame is built.
+//   Long:  until the next update, for work that goes on after the frame is built.
+//   Early: with the update before his frame, for work that is one update behind.
+//   Deep:  like Long, and also wherever the build itself left P1's place.
+//   Light: only the known copies, without telling the game.
+enum class Mode { Build, Long, Early, Deep, Light, Off, Count };
 inline constexpr char setting[] = "split_p2_world";
-inline constexpr std::array<const char*, 3> labels{"Full", "Light", "Off"};
-inline constexpr std::array<const char*, 3> keys{"full", "light", "off"};
+inline constexpr std::array<const char*, 6> labels{"Way 1", "Way 2", "Way 3", "Way 4", "Way 5", "Off"};
+inline constexpr std::array<const char*, 6> keys{"1", "2", "3", "4", "5", "off"};
 inline Mode parse(std::string_view value) {
     for (std::size_t i = 0; i < keys.size(); ++i)
         if (value == keys[i]) return static_cast<Mode>(i);
-    return Mode::Full;
+    return Mode::Long;
 }
-inline Mode next(Mode mode) { return static_cast<Mode>((static_cast<unsigned>(mode) + 1) % 3); }
+inline Mode next(Mode mode) { return static_cast<Mode>((static_cast<unsigned>(mode) + 1) % static_cast<unsigned>(Mode::Count)); }
 
 // A position as the engine packs it: within a 32 m square, and which square.
 struct Place {
@@ -90,9 +96,34 @@ public:
         }
         return changed;
     }
+    // Where they are, counted from `base`.
+    template <typename Say>
+    void each(std::uintptr_t base, const Say& say) const {
+        for (const auto& spot : spots_)
+            if (sure(spot)) say(spot.at - base, spot.packed);
+    }
     int found() const { return static_cast<int>(std::count_if(spots_.begin(), spots_.end(), sure)); }
     bool searched() const { return passes_ >= 1; }
     void clear() { *this = {}; }
+
+    // Swaps a place inside one block of memory, wherever it is. Returns how many there were.
+    static int swap_in(std::uintptr_t begin, std::size_t bytes, const Place& from, const Place& to, std::uint32_t* firstAt = nullptr) {
+        int changed = 0;
+        const float world[3]{to.world(0), to.world(1), to.world(2)};
+        const bool plain = std::fabs(from.world(0)) > 1.0f && std::fabs(from.world(1)) > 1.0f;
+        for (std::size_t at = 0; at + 16 <= bytes; at += 4) {
+            float value[4];
+            std::memcpy(value, reinterpret_cast<const void*>(begin + at), sizeof(value));
+            const bool packed = !std::memcmp(value, &from, sizeof(from));
+            if (!packed && !(plain && near_world(value, from))) continue;
+            if (packed) std::memcpy(reinterpret_cast<void*>(begin + at), &to, sizeof(to));
+            else std::memcpy(reinterpret_cast<void*>(begin + at), world, sizeof(world));
+            if (firstAt && !changed) *firstAt = static_cast<std::uint32_t>(at);
+            ++changed;
+            at += 8;
+        }
+        return changed;
+    }
 
 private:
     struct Spot {
