@@ -4077,6 +4077,8 @@ int main(int argc, char** argv) {
     test_wheel();
     test_clean();
     test_breach();
+    test_decoy();
+    test_long_walk();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();

@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, CleanScene, Breach, Count };
+                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, CleanScene, Breach, Decoy, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -59,6 +59,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"swap_seats", "Swap seats while driving (test)", "E next to P1 asks for the wheel. It is P2's when P1 lets go of the gas. E again gives it back. Needs a free back seat", Place::Teamwork},
     {"clean_scene", "Bodies count (test)", "The job score minds bodies that a guard gets to see. Drag them out of sight for a few points more", Place::Crew},
     {"breach", "Breach doors together (test)", "Stand at a door, one each if you like, and press Y. On GO the doors fly open", Place::Teamwork},
+    {"car_decoy", "Cars as a distraction (test)", "J at a parked car: its alarm goes off, or P2 starts the engine when he stands beside it. Somebody comes to look", Place::Teamwork},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
@@ -180,11 +181,13 @@ struct Heal {
 struct Lure {
     static constexpr std::uint64_t kAgainMs = 4000, kWalkMs = 16000, kLookMs = 4500;
     enum class State { None, Walking, Looking } state = State::None;
-    std::uint64_t sinceMs = 0, whistledMs = 0;
+    std::uint64_t sinceMs = 0, whistledMs = 0, walkMs = kWalkMs;
     float x = 0.0f, y = 0.0f, z = 0.0f;
 
     bool ready(std::uint64_t now) const { return !whistledMs || now - whistledMs >= kAgainMs; }
-    void start(float px, float py, float pz, std::uint64_t now) {
+    // Whoever has further to go gets more time.
+    void start(float px, float py, float pz, std::uint64_t now, float away = 0.0f) {
+        walkMs = std::max(kWalkMs, static_cast<std::uint64_t>(std::clamp(away, 0.0f, 100.0f) * 1100.0f));
         state = State::Walking;
         sinceMs = whistledMs = now;
         x = px, y = py, z = pz;
@@ -192,7 +195,7 @@ struct Lure {
     enum class Step { Nothing, Look, Release };
     Step update(float distance, std::uint64_t now) {
         if (state == State::Walking) {
-            if (distance > 1.8f && now - sinceMs < kWalkMs) return Step::Nothing;
+            if (distance > 1.8f && now - sinceMs < walkMs) return Step::Nothing;
             state = State::Looking;
             sinceMs = now;
             return Step::Look;

@@ -175,6 +175,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Count down 3-2-1-go for both | Y |
 | Fire together with P1 | Y while aiming. The gun goes off with P1's next shot. Again calls it off |
 | Mark a place for the team | Middle mouse button with nobody under the crosshair (split screen) |
+| Make a parked car the distraction (test) | J while looking at one up to about 30 m away: its alarm. J right beside one: P2 starts the engine. The nearest person who has not noticed the team comes to look |
 | Whistle someone over | J. The nearest person who has not noticed the team comes to look |
 | Drag a body / put it down (test) | Caps Lock next to it |
 | Take someone with his hands up as a shield / let go (test) | Caps Lock next to him |

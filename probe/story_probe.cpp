@@ -13,6 +13,7 @@
 #include "coop_wheel.h"
 #include "coop_clean.h"
 #include "coop_breach.h"
+#include "coop_decoy.h"
 #include "coop_style.h"
 #include "coop_driving.h"
 #include "coop_fight.h"
@@ -4123,6 +4124,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_contract.inl"
 #include "coop_clean.inl"
 #include "coop_breach.inl"
+#include "coop_decoy.inl"
 #include "coop_feel.inl"
 #include "coop_notice.inl"
 
@@ -6718,6 +6720,11 @@ void run(void*) {
     guards.load(coopIni);
     guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                       hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    CarDecoy carDecoy;
+    carDecoy.load(coopIni);
+    carDecoy.natives = {has("SET_VEHICLE_ALARM"), has("IS_VEHICLE_ALARM_ACTIVATED"), has("SET_VEHICLE_ENGINE_ON"), has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED"),
+                        has("GET_PED_IN_VEHICLE_SEAT") && has("GET_ENTITY_SPEED"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead};
+    if (carDecoy.steps.crashed(lastTrial)) set_status("Car alarms were new when the game closed, so they are now off");
     DoorBreach doorBreach;
     doorBreach.load(coopIni);
     doorBreach.natives = {hasApplyForce && traversalNatives.probe, has("GET_ENTITY_HEADING"), hasForward, has("DOES_ENTITY_HAVE_DRAWABLE")};
@@ -6760,7 +6767,7 @@ void run(void*) {
         std::uint64_t sinceMs = 0;
     } pushedDoor;
     std::set<std::uint32_t> knownDoors, notDoors; // By model.
-    int doorLines = 0;
+    int doorLines = 0, lureLines = 0;
     bool doorTried = false;
     int studyLines = 0, stuckLines = 0;
     // Fights: what the game's own swings, blocks and dodges look like from outside.
@@ -9970,6 +9977,38 @@ void run(void*) {
             const auto calm = [&](Ref ped) {
                 return hasPedInCombat && !A::IS_PED_IN_COMBAT(ped, player) && !A::IS_PED_IN_COMBAT(ped, c.actor);
             };
+            { // J at a parked car: the car makes the noise.
+                bool used = false;
+                const CarDecoy::Frame noisy{&c, player, clonePositions[i], split.p2, keyboardInput.whistlePressed && !holdups.count(), riding, split.live, !marks.marks().empty() && extra(Extra::Hints),
+                                            name(coop_keyboard::Action::Whistle), tNow};
+                const auto noise = carDecoy.update(extra(Extra::Decoy), noisy, used, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (used) keyboardInput.whistlePressed = false;
+                if (noise && finite(*noise) && hasWalkTask && hasClearTask && lure.state == coop_tactics::Lure::State::None) {
+                    Ref nearest{};
+                    Vec3 stands{};
+                    float best = coop_decoy::Decoy::kHears;
+                    for (const Ref ped : combat_candidates(player, clones, false)) {
+                        if (!is_combat_candidate(ped, c.actor, player, clones, false, hasHumanPed) || (hasIsDead && A::IS_ENTITY_DEAD(ped)) || !A::DOES_ENTITY_HAVE_DRAWABLE(ped) ||
+                            (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(ped, false, false, false)) || !calm(ped)) continue;
+                        const Vec3 there = A::GET_ENTITY_COORDS(ped, true);
+                        const float distance = finite(there) ? std::sqrt(dist_sq(there, *noise)) : 1e9f;
+                        if (distance >= best || distance < 3.0f) continue;
+                        best = distance, nearest = ped, stands = there;
+                    }
+                    if (valid(nearest)) { // Up to the car, not into it.
+                        const float part = std::max(0.0f, 1.0f - 2.6f / best);
+                        const Vec3 goal{stands.x + (noise->x - stands.x) * part, stands.y + (noise->y - stands.y) * part, noise->z};
+                        lured = nearest;
+                        lure.start(goal.x, goal.y, goal.z, tNow, best);
+                        A::TASK_GO_TO_COORD_ANY_MEANS(nearest, goal, 1.0f, Ref{}, false, 0, 0.0f);
+                        char line[120];
+                        std::snprintf(line, sizeof(line), "story_probe: decoy: somebody %.0f m away is sent to look", best);
+                        api->log(line);
+                    } else {
+                        show_notice(c, "Nobody near enough to hear that", tNow);
+                    }
+                }
+            }
             if (keyboardInput.whistlePressed && extra(Extra::Whistle) && !riding && hasWalkTask && hasClearTask && !holdups.count() &&
                 lure.state == coop_tactics::Lure::State::None && lure.ready(tNow) && finite(clonePositions[i])) {
                 Ref nearest{};
@@ -10197,6 +10236,11 @@ void run(void*) {
             } else {
                 const Vec3 to{lure.x, lure.y, lure.z}, now = A::GET_ENTITY_COORDS(lured, true);
                 const auto step = lure.update(finite(now) ? std::sqrt(dist_sq(now, to)) : 0.0f, tNow);
+                if (step == coop_tactics::Lure::Step::Look && lureLines++ < 12) {
+                    char line[120];
+                    std::snprintf(line, sizeof(line), "story_probe: whoever came to look stopped %.1f m from the spot", finite(now) ? std::sqrt(dist_sq(now, to)) : -1.0f);
+                    api->log(line);
+                }
                 if (step == coop_tactics::Lure::Step::Look && hasStand) A::TASK_STAND_STILL(lured, static_cast<int>(coop_tactics::Lure::kLookMs));
                 if (step == coop_tactics::Lure::Step::Release) {
                     A::CLEAR_PED_TASKS(lured, true, true);
