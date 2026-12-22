@@ -333,16 +333,24 @@ struct WalkTrial {
 
     // The path task is the one known to walk properly in the game.
     Mode mode = Mode::Path;
+    // A start from standing, with a turn in it, takes a moment. On 22 December half a second was not enough, and he
+    // walked by the path task for the rest of the evening.
+    static constexpr std::uint64_t kPatienceMs = 900, kAgainMs = 12000;
     bool proven = false, fallback = false, judged = false;
     Point from{}, direction{};
-    std::uint64_t sinceMs = 0;
+    std::uint64_t sinceMs = 0, againMs = 0; // When the direct task gets another try.
+    int dropped = 0;
 
     Mode current() const { return fallback ? Mode::Path : mode; }
     void stop() { sinceMs = 0; fallback = judged = false; }
 
     // True when the walking task has to be issued again because the mode changed.
     bool update(Point position, Point heading, std::uint64_t now) {
-        if (mode == Mode::Path) return false;
+        if (mode == Mode::Path) {
+            if (!dropped || dropped > 4 || now < againMs) return false;
+            mode = Mode::Relative;
+            sinceMs = 0;
+        }
         if (!sinceMs || heading.x * direction.x + heading.y * direction.y < 0.97f) {
             const bool changed = fallback;
             fallback = judged = false;
@@ -356,7 +364,7 @@ struct WalkTrial {
         if (!fallback) {
             if (straight) {
                 proven = true;
-            } else if (now - sinceMs >= 500) {
+            } else if (now - sinceMs >= kPatienceMs) {
                 fallback = true;
                 restart(position, heading, now);
                 return true;
@@ -368,6 +376,8 @@ struct WalkTrial {
         if (straight) {
             mode = Mode::Path;
             judged = true;
+            ++dropped;
+            againMs = now + kAgainMs;
         }
         return false;
     }

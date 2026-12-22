@@ -24,8 +24,11 @@ constexpr std::uint64_t reload_ms(Kind k) {
 
 class Magazine {
 public:
-    static constexpr std::uint64_t kAskAgainMs = 350, kShortestMs = 600, kLongerMs = 2500;
-    enum class Step { None, Begun, Look, Done }; // Look: time to see whether the game plays it.
+    static constexpr std::uint64_t kAskAgainMs = 350, kNextWayMs = 450, kShortestMs = 600, kLongerMs = 2500;
+    enum class Step { None, Begun, Look, Done }; // Look: the game does not play it, so the next way is due.
+    // How the game is asked to show it. On his own: it is told to reload and does. Aimed: it only does so with the gun
+    // up. Asked: as a task of its own, which he has to stand still for.
+    enum Way { OnHisOwn, Aimed, Asked };
 
     // The gun in his hands. Every gun remembers its own magazine. One that holds a single round, or that the game
     // knows no size for, is left to the game.
@@ -55,16 +58,19 @@ public:
         if (counts(weapon_)) slot() = std::max(used() - 1, 0);
     }
 
-    bool start(std::uint64_t now, std::uint64_t length, int total = -1) {
+    bool start(std::uint64_t now, std::uint64_t length, int total = -1, int way = OnHisOwn) {
         if (!counts(weapon_) || running_ || !used() || (total >= 0 && total <= left(total))) return false;
         running_ = true;
-        looked_ = seen_ = false;
-        sinceMs_ = now;
+        seen_ = false;
+        way_ = way;
+        sinceMs_ = wayMs_ = now;
         lengthMs_ = length;
         return true;
     }
     void stop() { running_ = false; }
     bool reloading() const { return running_; }
+    bool shown() const { return running_ && seen_; } // The game plays it.
+    int way() const { return running_ ? way_ : OnHisOwn; }
     float part(std::uint64_t now) const {
         return running_ && lengthMs_ ? std::clamp(static_cast<float>(now - sinceMs_) / static_cast<float>(lengthMs_), 0.0f, 1.0f) : 0.0f;
     }
@@ -74,7 +80,7 @@ public:
         if (!counts(weapon_)) return Step::None;
         if (!running_) {
             if (!busy || !start(now, length)) return Step::None; // The game reloads by itself.
-            seen_ = looked_ = true;
+            seen_ = true;
             return Step::Begun;
         }
         seen_ |= busy;
@@ -85,8 +91,9 @@ public:
             running_ = false;
             return Step::Done;
         }
-        if (!looked_ && spent >= kAskAgainMs) {
-            looked_ = true;
+        if (!seen_ && way_ < Asked && now - wayMs_ >= (way_ == OnHisOwn ? kAskAgainMs : kNextWayMs)) {
+            ++way_;
+            wayMs_ = now;
             return Step::Look;
         }
         return Step::None;
@@ -111,8 +118,9 @@ private:
     std::vector<Gun> guns_;
     std::uint32_t weapon_ = 0;
     int capacity_ = 0;
-    bool running_ = false, looked_ = false, seen_ = false;
-    std::uint64_t sinceMs_ = 0, lengthMs_ = 0;
+    bool running_ = false, seen_ = false;
+    int way_ = OnHisOwn;
+    std::uint64_t wayMs_ = 0, sinceMs_ = 0, lengthMs_ = 0;
 };
 
 // Sprinting into a door. Something is a door when it stands upright, is as tall as a person, as wide as one at

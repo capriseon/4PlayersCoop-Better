@@ -24,7 +24,6 @@ inline int most_health(Role r, int normal) {
     return r == Role::Heavy ? normal * 7 / 4 : r == Role::Ghost || r == Role::Sniper ? normal * 9 / 10 : normal;
 }
 inline float move_rate(Role r) { return r == Role::Ghost ? 1.10f : r == Role::Heavy ? 0.93f : 1.0f; }
-inline float takedown_reach(Role r) { return r == Role::Ghost ? 1.5f : 1.0f; }
 inline float sight(Role r, float fov) { return r == Role::Sniper && fov < 45.0f ? fov * 0.70f : fov; }
 inline int car_power(Role r, int power) { return r == Role::Driver ? std::min(power + 20, 60) : power; }
 

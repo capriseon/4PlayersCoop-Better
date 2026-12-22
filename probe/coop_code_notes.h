@@ -21,14 +21,12 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-inline constexpr std::array<Piece, 36> wanted{{
-    {0x2B84368, 0}, {0x4BE0C40, 1}, {0x5049640, 0}, {0x4EF6280, 0},                 // Detail of characters, and what it needs.
-    {0x13B4310, 0}, {0x17EA300, 0}, {0x4FDB1C0, 0}, {0x1F7D0D0, 0}, {0x4D9DAB0, 0}, // Walking: the note that was gone.
-    {0x4F2B0E8, 0}, {0x4DA925A, 0}, {0x35B4537, 0}, {0x35C7604, 0}, {0x526CC55, 0}, // Who reads the camera's place.
-    {0x3A941D, 0}, {0x654CEC, 0}, {0x550C898, 1}, {0x520BD98, 0}, {0x520BCF2, 0}, {0x4FA000D, 0}, {0x557361A, 0},
-    {0xF51E2D, 0}, {0x53AF8F4, 0}, {0x53AF8E2, 0}, {0xA8196D, 0}, {0xA817D1, 0}, {0x11D0A9, 0}, {0x3B0743, 0}, {0x7FE909, 0}, {0x8DFD99, 0},
-    {0x4A95DE0, 0}, {0x4A9F1B0, 0}, {0x3C0E3E0, 1}, {0x44F2DE0, 0},                 // Animations.
-    {0x1E7F580, 0}, {0x5267747, 0},                                                 // Sound.
+inline constexpr std::array<Piece, 14> wanted{{
+    {0x4BBD810, 2}, {0x4BD4530, 1},                                 // How detailed characters are.
+    {0x4BD9C20, 2}, {0x4BD1300, 2}, {0x44C7610, 2}, {0x44C7DD0, 1}, // Fists: the game's own moves by name.
+    {0x4A8BDA0, 2}, {0x44C7F90, 2}, {0x4BD1550, 1},                 // Reloading.
+    {0x4A99F10, 1}, {0x5C30A10, 0}, {0x4A503F0, 1},                 // Animations.
+    {0x4A93240, 0}, {0x44C5B20, 0},
 }};
 
 inline std::string base64(const std::uint8_t* data, std::size_t size) {
