@@ -6670,7 +6670,7 @@ void run(void*) {
     }
     {
         auto& n = house.natives;
-        n.blips = has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
+        n.blips = coop_locate::kBlips;
         n.heal = has("GET_ENTITY_HEALTH") && has("SET_ENTITY_HEALTH");
         n.most = has("GET_ENTITY_MAX_HEALTH");
         n.wanted = has("GET_PLAYER_WANTED_LEVEL");
@@ -6854,7 +6854,7 @@ void run(void*) {
     }
     std::array<std::uint64_t, kMaxClones> blipReadyMs{};
     bool blipsTried = false;
-    const bool hasBlips = has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
+    const bool hasBlips = coop_locate::kBlips && has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
     // Downed teammates keep their blip, and it goes with them when they leave.
     const auto update_blips = [&](Ref playerVehicle, std::uint64_t now) {
         trial.update(now);
@@ -12296,7 +12296,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: split screen build 9");
+    api->log("story_probe: split screen build 9.1");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {

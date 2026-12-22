@@ -11,6 +11,10 @@ namespace coop_locate {
 enum class Tags { Off, OffScreen, Always };
 inline constexpr char tags_setting[] = "teammate_tags";
 inline constexpr char blips_setting[] = "teammate_blips";
+// The mod never puts anything on the game's map. It does work, but every session in which it did went down: a moment
+// later asking for the blip trips inside the game, the next one trips in its list of blips, and half a minute after
+// that a script of the game's own finds the list broken (VODKA 0.7.3 on 21 December, 0.9.0 on 22 December).
+inline constexpr bool kBlips = false;
 inline constexpr char xray_setting[] = "teammate_xray";
 inline constexpr std::array<const char*, 3> labels{"Off", "Off screen", "Always"};
 inline constexpr std::array<const char*, 3> keys{"off", "offscreen", "always"};

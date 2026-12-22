@@ -324,9 +324,7 @@ public:
             .Tag(coop_locate::labels[static_cast<unsigned>(view.teammateTags)],
                  view.teammateTags == coop_locate::Tags::Off ? kTagMuted : kTagOn)
             .Hint("Show the direction and distance to teammates: off screen only, always, or never");
-        Button(locate, "Minimap blips", {Operation::ToggleTeammateBlips})
-            .Tag(view.teammateBlips ? "On" : "Off", view.teammateBlips ? kTagOn : kTagMuted)
-            .Hint("Mark P2-P4 on the game's map and minimap");
+// No "Minimap blips": see coop_locate::kBlips.
         Button(locate, "X-ray", {Operation::ToggleTeammateXray})
             .Tag(view.teammateXray ? "On" : "Off", view.teammateXray ? kTagOn : kTagMuted)
             .Hint("Draw teammates through walls. Brighter when something is in the way");

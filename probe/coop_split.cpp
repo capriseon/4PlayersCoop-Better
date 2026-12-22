@@ -64,7 +64,7 @@ std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
 
 void engage(bool on);
 namespace sharp { void built_for_p2(const View& view); }
-namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; }
+namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
 void drop_engine_hooks();
 
 void fail(const char* why) {
@@ -505,26 +505,46 @@ void on_build_frustum(void* output, const FrustumTransform* transform, const Vec
     nextBuildFrustum(output, &adjusted, &wide, &tall, nearPlane, options);
 }
 
-// Whether the game now takes `mine` for the last frame's camera. If not, nothing is built on it.
-void check_last_camera(const PackedPosition& mine, const PackedPosition& others) {
-    constexpr std::uintptr_t kTable = 0xA94BBB0, kSize = 0x730, kIndex = 0xA210D10, kLast = 0x1F0;
-    static const bool there = readable(image + kIndex, 4) && readable(image + kTable, 16) && readable(image + kTable + kSize * 16 - 16, 16);
-    const auto index = there ? *reinterpret_cast<const volatile std::int32_t*>(image + kIndex) : -1;
-    float at[3]{};
-    if (index >= 0 && index < 16) std::memcpy(at, reinterpret_cast<const void*>(image + kTable + static_cast<std::uintptr_t>(index) * kSize + kLast), sizeof(at));
-    const auto off = [&](const PackedPosition& p) {
+// Whether the game now takes `mine` for the last frame's camera. If not, nothing is built on it. `now` is the camera it
+// was just given. The game has a record per frame under way, and which one it uses depends on the thread, so the ones
+// that hold this camera are looked at.
+void check_last_camera(const PackedPosition& now, const PackedPosition& mine, const PackedPosition& others) {
+    constexpr std::uintptr_t kTable = 0xA94BBB0, kSize = 0x730, kIndex = 0xA210D10, kNow = 0xF0, kLast = 0x1F0;
+    constexpr int kRecords = 16;
+    static const bool there = readable(image + kIndex, 8) && readable(image + kTable, 16) && readable(image + kTable + kSize * kRecords - 16, 16);
+    if (!there) return;
+    const auto off = [](const float (&at)[3], const PackedPosition& p) {
         return std::max({std::fabs(at[0] - p.world(0)), std::fabs(at[1] - p.world(1)), std::fabs(at[2] - p.world(2))});
     };
-    if (off(mine) < 0.05f) {
-        if (++past::cameraTrust == 60) log("split screen: the game measures from the same player's last camera now");
+    float at[3]{}, best = 1e9f, other = 1e9f;
+    int found = 0, which = -1;
+    for (int i = 0; i < kRecords; ++i) {
+        const auto record = image + kTable + static_cast<std::uintptr_t>(i) * kSize;
+        float current[3], last[3];
+        std::memcpy(current, reinterpret_cast<const void*>(record + kNow), sizeof(current));
+        if (!(off(current, now) < 0.02f)) continue;
+        std::memcpy(last, reinterpret_cast<const void*>(record + kLast), sizeof(last));
+        ++found;
+        if (const float away = off(last, mine); away < best) best = away, other = off(last, others), which = i, std::memcpy(at, last, sizeof(at));
+    }
+    static int unknown = 0;
+    if (!found) {
+        if (++unknown == 60) log("split screen: the game's record of the last camera was not found, so separate shadows go by their looks alone");
         return;
     }
-    if (off(mine) > off(others)) past::cameraTrust -= 20;
+    if (best < 0.05f) {
+        if (++past::cameraTrust == 60) log("split screen: the game measures from the same player's last camera now (record %d of %d)", which, found);
+        return;
+    }
+    if (best > other) past::cameraTrust -= 20;
     else past::cameraTrust -= 1; // Close together the two are hard to tell apart.
     if (past::cameraTrust.load() < -60) {
         past::ownCamera = false;
-        past::cameraTrust = -1000000;
-        log("split screen: separate shadows are off (the last camera did not change: %.2f %.2f %.2f, his %.2f %.2f %.2f)", at[0], at[1], at[2], mine.world(0), mine.world(1), mine.world(2));
+        past::camera_failed();
+        std::int32_t index[2];
+        std::memcpy(index, reinterpret_cast<const void*>(image + kIndex), sizeof(index));
+        log("split screen: separate shadows rest (the last camera did not change: %.2f %.2f %.2f, his %.2f %.2f %.2f, the other's %.2f %.2f %.2f, record %d of %d, index %d and %d)", at[0], at[1], at[2],
+            mine.world(0), mine.world(1), mine.world(2), others.world(0), others.world(1), others.world(2), which, found, index[0], index[1]);
     }
 }
 
@@ -547,7 +567,7 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     const bool own = alternate.load() && past::ownCamera.load() && lastFrame[who] && plan->frame - lastFrame[who] <= 6;
     if (own) nextApplyView(owner, &last[who]);
     nextApplyView(owner, &adjusted);
-    if (own && past::cameraTrust.load() < 60) check_last_camera(last[who].pose.position, last[1 - who].pose.position);
+    if (own && past::cameraTrust.load() < 60) check_last_camera(adjusted.pose.position, last[who].pose.position, last[1 - who].pose.position);
     last[who] = adjusted;
     lastFrame[who] = plan->frame;
     static std::atomic<bool> said{false};

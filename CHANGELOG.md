@@ -15,7 +15,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Point at the head to aim at the head. The crosshair turns red on a target, marks hits and kills, and shows ammo. Targets in clear view are preferred.
 - Hold Shift to jog while aiming, T to catch up with P1, and H to see the key list.
 - Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
-- **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
+- **Find teammates** menu: tags pointing to players out of view, and an optional x-ray outline through walls.
 - Experimental split screen for P1 and one keyboard player, always or only when far apart. Off by default.
 - Split screen: each player's picture has its own DLSS history, both halves show their own player's health, ammo and the wanted level, and P2 aims freely unless **P2 auto aim** is on. The mod keeps VODKA's Frame Warp off.
 - Split screen slides open, has a clean display that fades away until health or ammo matter, round map corners and a soft seam. P2 sees when he is hurt, feels recoil, and running or driving fast widens his view.
@@ -71,6 +71,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- Contracts, the safe house and **Minimap blips** no longer put anything on the game's map. The game's list of blips broke a moment later, and half a minute after that the game closed.
+- Split screen: separate shadows find the game's record of the last camera on any thread, and are tried again when they had to stop.
 - P2 shows his reload. The game took his magazine for a full one, so it saw nothing to reload.
 - P2 steers gradually on the keyboard, less the faster he goes, and catches a slide instead of throwing the wheel from side to side.
 - The game knows its models by a longer number than the mod gave it, so it never learned how big anything is. Doors P2 sprints into, the camera behind his vehicle and turning cars over go by the real size now.
