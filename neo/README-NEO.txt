@@ -1,4 +1,4 @@
-Split screen NEO 1, for VODKA 0.9.0
+Split screen NEO 2, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -9,6 +9,9 @@ Setup
 
 P1 plays on the controller, P2 on mouse and keyboard. F8 opens the menu, H shows P2's keys. All keys: coop\CONTROLS.md.
 To take your choices from the old version along, copy its runtime\shvi\coop.ini to coop\runtime\shvi\coop.ini.
+
+New version
+  Unzip it into the same folder and let it replace the files. Your choices (coop.ini, NEO's settings, the safe house) stay.
 
 Settings
   NEO keeps its own copy of VODKA's settings. Yours come back when the game closes. If that window or the PC went down

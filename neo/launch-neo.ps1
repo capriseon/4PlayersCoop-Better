@@ -21,6 +21,10 @@ foreach ($part in 'runtime\neo\coop_neo.asi', 'runtime\shvi\shvi_core.dll', 'run
 }
 if (Get-Process -Name vodka, vodka-coop, vodka-launcher -ErrorAction SilentlyContinue) { throw 'Close VODKA and its launcher first.' }
 
+# Yours stays when a new version is unpacked over the old one.
+$ini = Join-Path $shvi 'coop.ini'
+if (-not (Test-Path -LiteralPath $ini -PathType Leaf)) { Copy-Item -LiteralPath (Join-Path $coop 'coop.default.ini') -Destination $ini }
+
 # ---- What the launcher knows
 $appData = if ($env:APPDATA) { Join-Path $env:APPDATA 'app.skuza.vodka' } else { $root }
 $config = $null
@@ -155,7 +159,7 @@ $files = @("$log.out.log", "$log.err.log", $shviLog, $neoLog, (Join-Path $shvi '
 $files += Get-ChildItem -File -ErrorAction SilentlyContinue -Path (Join-Path $dataDir '7952987A') -Filter '*.log' | Where-Object LastWriteTime -ge $started | ForEach-Object FullName
 foreach ($f in $files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $pack } }
 $gpu = try { (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join '; ' } catch { 'unknown' }
-@("NEO 1, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
+@("NEO 2, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
     "vodka.exe $((Get-FileHash -LiteralPath $vodka -Algorithm SHA256).Hash)") | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $pack 'about.txt')
 $zip = Join-Path $logs "NEO-logs-$stamp.zip"
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip -Force

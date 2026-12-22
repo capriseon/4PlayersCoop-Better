@@ -248,7 +248,7 @@ void note_changes() {
     // Places in the game's code that the mod hooks or whose bytes it relies on.
     static constexpr std::uint32_t needed[]{0x4F6C90, 0x874E80, 0xA81940, 0xA81AE1, 0xA81FA0, 0xA82204, 0xAE6EC0, 0xC6CB20, 0xF51CB0, 0xF5202A, 0x11C68F0, 0x11C6C34, 0x11C6CA0,
                                             0x22A3E9, 0x22AF09, 0x358E470, 0x358E486, 0x4A24896, 0x8012970, 0x4B40, 0x4D9DAB0};
-    std::uint32_t places = 0, lines = 0, close = 0;
+    std::uint32_t places = 0, lines = 0, close = 0, jumps = 0;
     static std::uint8_t disk[1 << 20], live[1 << 20];
     for (unsigned s = 0; s < nt.FileHeader.NumberOfSections && s < 96; ++s) {
         IMAGE_SECTION_HEADER h{};
@@ -274,7 +274,10 @@ void note_changes() {
                 bool ours = false;
                 for (const auto n : needed) ours |= n + 16 > rva && n < rva + length;
                 close += ours;
-                if (ours || lines < 700) {
+                // Most changes stand in for instructions that only the console has. Hooks begin with a jump.
+                const bool jump = live[i] == 0xE9 || (live[i] == 0xFF && i + 1 < part && live[i + 1] == 0x25) || (live[i] == 0x49 && i + 1 < part && live[i + 1] == 0xBB) || (live[i] == 0x48 && i + 1 < part && live[i + 1] == 0xB8);
+                jumps += jump;
+                if (ours || (jump && lines < 1500)) {
                     ++lines;
                     char bytes[3 * 16 + 1]{};
                     for (std::uint32_t k = 0; k < std::min<std::uint32_t>(length, 16); ++k) std::snprintf(bytes + k * 2, 3, "%02X", live[i + k]);
@@ -286,7 +289,7 @@ void note_changes() {
         }
     }
     CloseHandle(file);
-    say("VODKA changed %u places in the game's code, %u of them where the mod works (%llu ms)", places, close, static_cast<unsigned long long>(GetTickCount64() - began));
+    say("VODKA changed %u places in the game's code, %u with a jump, %u of them where the mod works (%llu ms)", places, jumps, close, static_cast<unsigned long long>(GetTickCount64() - began));
 }
 
 void note_modules() {
@@ -402,7 +405,7 @@ DWORD WINAPI work(void*) {
 
 } // namespace
 
-extern "C" __declspec(dllexport) std::uint32_t coop_neo_version() { return 1; }
+extern "C" __declspec(dllexport) std::uint32_t coop_neo_version() { return 2; }
 
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, void*) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -410,7 +413,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, void*) {
     // Started without the co-op launcher, for instance from an ordinary mods folder: stay out of the way.
     if (variable(L"VICTORY_SCRIPTHOOK") != L"1" || variable(L"VICTORY_SCRIPTHOOK_DIR").empty()) return TRUE;
     logFile = _wfopen((variable(L"VICTORY_SCRIPTHOOK_DIR") + L"\\shvi\\neo.log").c_str(), L"w");
-    say("add-on for VODKA 0.9.0");
+    say("add-on 2 for VODKA 0.9.0");
     SetEnvironmentVariableW(L"LARP_MNK", L"0"); // The keyboard and the mouse are P2's: VODKA must not make a controller of them.
     if (const HANDLE thread = CreateThread(nullptr, 0, &work, nullptr, 0, nullptr)) CloseHandle(thread);
     return TRUE;
