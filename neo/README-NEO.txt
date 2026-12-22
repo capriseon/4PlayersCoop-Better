@@ -1,4 +1,4 @@
-Split screen NEO 2, for VODKA 0.9.0
+Split screen NEO 3, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,12 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 3
+  Smoother halves: the frame each of you misses while the other one is drawn is now filled in. The first time ever it
+  switches itself on after about a minute and a half of split screen, after that right away. F8, Split screen turns it on
+  or off at once. Quicker camera, right below it, is off at first.
+  coop\logs also gets a small list of how busy your NVIDIA card was, every five seconds.
 
 If something goes wrong
   Each time the game closes, everything about it goes into one file: coop\logs\NEO-logs-....zip. Send that one.
