@@ -83,12 +83,13 @@ struct Constants {
     float before[4]; // sx, sy of this player's last picture, then of the frame just before.
     float size[2], scale[2];
     float steps;     // How many frames back this player's last picture is.
-    float unused[3];
+    float cut;       // The engine took the change of view for a cut, so its motion may be without the camera.
+    float unused[2];
 };
 static_assert(sizeof(Constants) == 52 * 4);
 
 inline Constants constants(const Eye& now, const Eye& same, const Eye& other, float width, float height,
-                           float scaleX, float scaleY, int steps) {
+                           float scaleX, float scaleY, int steps, bool cut = false) {
     Constants c{};
     c.sameFromNow = carry(now, same);
     c.otherFromNow = carry(now, other);
@@ -99,6 +100,7 @@ inline Constants constants(const Eye& now, const Eye& same, const Eye& other, fl
     c.size[0] = width, c.size[1] = height;
     c.scale[0] = scaleX, c.scale[1] = scaleY;
     c.steps = static_cast<float>(steps);
+    c.cut = cut ? 1.0f : 0.0f;
     return c;
 }
 
@@ -106,7 +108,12 @@ inline Constants constants(const Eye& now, const Eye& same, const Eye& other, fl
 // frames in between are made from: where a player's camera is by now, although his last picture is one frame old.
 class Cameras {
 public:
-    void add(std::uint64_t frame, const Eye& p1, const Eye& p2) { recent_[frame % recent_.size()] = {frame, {p1, p2}}; }
+    // `own`: the game was given the same player's last camera to measure from, instead of the other's.
+    void add(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own = false) { recent_[frame % recent_.size()] = {frame, {p1, p2}, own}; }
+    bool own(std::uint64_t frame) const {
+        const auto& f = recent_[frame % recent_.size()];
+        return f.frame == frame && f.own;
+    }
     void clear() { *this = {}; }
     const Eye* at(std::uint64_t frame, int player) const {
         const auto& f = recent_[frame % recent_.size()];
@@ -134,6 +141,7 @@ private:
     struct Frame {
         std::uint64_t frame = 0;
         std::array<Eye, 2> eyes{};
+        bool own = false;
     };
     std::array<Frame, 16> recent_{};
     std::uint64_t last_ = 0;
