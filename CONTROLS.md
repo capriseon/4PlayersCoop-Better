@@ -63,6 +63,7 @@ The game still draws one view per frame, so the two take turns. Each half update
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
 - **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It covers Ray Reconstruction as well, which may clean up grainy shadows and reflections now that each player has their own.
 - Known problems, because the game keeps one set of data for both cameras: hair can float in P2's half, shadows look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower hair and ray-traced shadow settings help.
+- **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
 

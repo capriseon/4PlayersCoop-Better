@@ -1992,6 +1992,29 @@ void test_split_screen() {
         }
     }
 
+    for (const auto layout : {Layout::Sides, Layout::Stacked, Layout::Whole}) {
+        for (int eye = 0; eye < 2; ++eye) {
+            const auto end = opening(layout, eye, slide(1.0f)), start = opening(layout, eye, slide(0.0f)), place = pane(layout, eye);
+            expect(end.screen.x == place.screen.x && end.screen.h == place.screen.h && end.source.y == place.source.y, "The slide ends in the right place.");
+            expect(eye ? start.screen.x >= 1.0f || start.screen.y >= 0.75f : start.screen.w == 1.0f && start.source.h == 1.0f,
+                   "It starts with P1's whole picture.");
+            for (float t = 0; t <= 0.5f; t += 0.05f) {
+                const auto now = opening(layout, eye, slide(t));
+                expect(std::fabs(now.screen.w / now.source.w - now.screen.h / now.source.h) < 1e-4f, "Nothing is stretched on the way.");
+            }
+        }
+    }
+    {
+        FollowCamera calm;
+        calm.start(0.0f);
+        const auto clear = [](Point3, Point3) { return 1.0f; };
+        for (int i = 0; i < 60; ++i) calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear);
+        const float before = calm.pitch;
+        calm.kick(2.0f, 0.0f);
+        const float up = calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear).forward.z;
+        for (int i = 0; i < 90; ++i) calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear);
+        expect(up > std::sin(before) + 0.02f && calm.pitch > before && calm.pitch < before + 1.0f / kDegrees, "Recoil lifts the view and mostly settles again.");
+    }
     {
         coop_weapons::DropWatch watch;
         bool owned = true;

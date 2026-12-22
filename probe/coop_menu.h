@@ -32,7 +32,7 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -114,7 +114,7 @@ struct View {
     coop_split::Layout splitLayout = coop_split::Layout::Sides;
     bool splitMap = true;
     int splitMouse = 100;
-    bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, realGunfire = true, voice = true;
+    bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, splitHud = true, realGunfire = true, voice = true;
     int carPower = 0;
     std::string splitProblem;
     bool friendlyFireEnabled = false;
@@ -138,7 +138,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitSharp == other.splitSharp && splitCar == other.splitCar && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -336,6 +336,9 @@ public:
         Button(split, "P2 auto aim", {Operation::ToggleSplitAim})
             .Tag(view.splitAim ? "On" : "Off", view.splitAim ? kTagOn : kTagMuted)
             .Hint("Off: shots go exactly where the crosshair is. For P1, use Targeting in the game's own settings");
+        Button(split, "Clean display", {Operation::ToggleSplitHud})
+            .Tag(view.splitHud ? "On" : "Off", view.splitHud ? kTagOn : kTagMuted)
+            .Hint("Health and ammo fade away until they matter. Off: boxes that always show");
         Button(split, "Split in the same car", {Operation::ToggleSplitCar})
             .Tag(view.splitCar ? "On" : "Off", view.splitCar ? kTagOn : kTagMuted)
             .Hint("Two pictures while you ride together. Off: one shared camera behind the car");

@@ -18,6 +18,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
 - Experimental split screen for P1 and one keyboard player, always or only when far apart. Off by default.
 - Split screen: each player's picture has its own DLSS history, both halves show their own player's health, ammo and the wanted level, and P2 aims freely unless **P2 auto aim** is on. The mod keeps VODKA's Frame Warp off.
+- Split screen slides open, has a clean display that fades away until health or ammo matter, round map corners and a soft seam. P2 sees when he is hurt, feels recoil, and running or driving fast widens his view.
 - Split screen stays on in a shared car, and P2 aims with the crosshair from any seat. Ray Reconstruction gets a history per player too.
 - Keyboard players take a gun P1 dropped, or get a copy of the one in his hands, with E. V talks and B insults (test).
 - Optional extra top speed for cars driven by teammates (test). Their aim, driving skill and time in water are no longer an NPC's.

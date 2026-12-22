@@ -26,6 +26,7 @@ inline constexpr std::array<const char*, 3> layout_keys{"sides", "stacked", "who
 inline constexpr char map_setting[] = "split_minimap";
 inline constexpr char aim_setting[] = "split_auto_aim";
 inline constexpr char car_setting[] = "split_same_car";
+inline constexpr char hud_setting[] = "split_clean_hud";
 inline constexpr char warp_setting[] = "stop_frame_warp";
 inline constexpr char mouse_setting[] = "split_mouse_speed";
 inline constexpr std::array<int, 6> mouse_speeds{50, 75, 100, 125, 150, 200}; // Percent.
@@ -75,6 +76,29 @@ inline Pane pane(Layout layout, int eye) {
         case Layout::Whole: return {{half, 0.25f, 0.5f, 0.5f}, {0.0f, 0.0f, 1.0f, 1.0f}};
         default: return {{half, 0.0f, 0.5f, 1.0f}, {0.25f, 0.0f, 0.5f, 1.0f}};
     }
+}
+
+// How far split screen has opened after this many seconds, from 0 to 1. Fast first, then settling.
+inline float slide(float seconds) {
+    const float t = std::clamp(seconds / 0.45f, 0.0f, 1.0f);
+    return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+}
+
+// On the way in, P1's picture shrinks from the whole window and P2's comes in beside it.
+inline Pane opening(Layout layout, int eye, float opened) {
+    Pane out = pane(layout, eye);
+    if (opened >= 1.0f) return out;
+    const float left = 1.0f - opened;
+    if (eye == 0) {
+        const auto mix = [left](float& to, float from) { to += (from - to) * left; };
+        mix(out.screen.x, 0.0f), mix(out.screen.y, 0.0f), mix(out.screen.w, 1.0f), mix(out.screen.h, 1.0f);
+        mix(out.source.x, 0.0f), mix(out.source.y, 0.0f), mix(out.source.w, 1.0f), mix(out.source.h, 1.0f);
+    } else if (layout == Layout::Stacked) {
+        out.screen.y += left * 0.5f;
+    } else {
+        out.screen.x += left * 0.5f;
+    }
+    return out;
 }
 
 // The whole frame, made to fit in the player's place. For moments when the game's own UI fills the screen.
@@ -147,6 +171,8 @@ struct FollowCamera {
 
     float yaw = 0.0f, pitch = -0.12f;
     float distance = 0.0f, shoulder = 0.45f, fov = 55.0f, lift = 0.62f;
+    float kickUp = 0.0f, kickSide = 0.0f;
+    bool sprinting = false;
     float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
     Point3 anchor{};
@@ -164,6 +190,12 @@ struct FollowCamera {
         pitch = std::clamp(pitch - pixelsY * step, kMinPitch, kMaxPitch);
     }
 
+    // A shot pushes the view up and a little to the side. It comes most of the way back by itself.
+    void kick(float degrees, float sideways) {
+        kickUp += degrees / kDegrees;
+        kickSide += sideways / kDegrees;
+    }
+
     // While driving, swing back behind the vehicle once the mouse rests.
     void trail(float heading, bool moving, float dt) {
         if (!moving || idle < 1.0f) return;
@@ -179,7 +211,7 @@ struct FollowCamera {
         const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? 1.9f : 3.3f;
         const float wantShoulder = vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
-        const float wantFov = aiming ? (vehicle ? 50.0f : 46.0f) : 55.0f + rush;
+        const float wantFov = aiming ? (vehicle ? 50.0f : 46.0f) : 55.0f + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
         lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
@@ -198,7 +230,11 @@ struct FollowCamera {
         fov += (wantFov - fov) * settle;
         const float reach = distance + (wantDistance - distance) * settle;
 
-        View view = View::from_angles(anchor, yaw, pitch, widen(fov, widening), aspect);
+        const float recover = 1.0f - std::exp(-11.0f * dt);
+        pitch = std::clamp(pitch + kickUp * recover * 0.25f, kMinPitch, kMaxPitch); // A quarter stays: hold it down yourself.
+        kickUp -= kickUp * recover;
+        kickSide -= kickSide * recover;
+        View view = View::from_angles(anchor, yaw + kickSide, std::clamp(pitch + kickUp, kMinPitch, kMaxPitch), widen(fov, widening), aspect);
         const auto spot = [&](float back) {
             return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
                           anchor.y + view.right.y * shoulder - view.forward.y * back,
@@ -375,6 +411,7 @@ struct FrameInput {
     View decoy{}; // Shown to P2's frames while learning which frames are his.
     Layout layout = Layout::Sides;
     bool minimap = true;
+    std::array<float, 2> hurt{}; // Red around the edges, 0 to 1.
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
     std::vector<Item> overlay;
 };

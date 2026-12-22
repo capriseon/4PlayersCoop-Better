@@ -519,7 +519,7 @@ private:
 struct Vertex {
     float x, y, u, v;
     float color[4];
-    float mode; // 0 solid, 1 P1's frame, 2 P2's frame, 3 letter, 4 small copy of the new frame.
+    float mode; // 0 solid, 1 P1's frame, 2 P2's frame, 3 letter, 4 small copy of the new frame, 5 P1's frame with round corners.
 };
 
 constexpr char kShader[] = R"(
@@ -539,6 +539,13 @@ float4 ps(P p) : SV_Target {
     if (p.mode < 1.5) return float4(frames[0].SampleLevel(smooth, p.uv, 0).rgb, 1);
     if (p.mode < 2.5) return float4(frames[1].SampleLevel(smooth, p.uv, 0).rgb, 1);
     if (p.mode < 3.5) return float4(p.color.rgb, p.color.a * letters.SampleLevel(smooth, p.uv, 0).r);
+    if (p.mode > 4.5) {
+        // color: where in the piece, its shape (width / height) and the corner radius, in heights.
+        float2 box = float2(p.color.b, 1), at = abs(p.color.rg * 2 - 1) * box * 0.5;
+        float2 past = max(at - (box * 0.5 - p.color.a), 0);
+        float edge = length(past) - p.color.a;
+        return float4(frames[0].SampleLevel(smooth, p.uv, 0).rgb, saturate(0.5 - edge / max(fwidth(edge), 1e-5)));
+    }
     float3 sum = 0;
     [unroll] for (int y = 0; y < 4; ++y)
         [unroll] for (int x = 0; x < 4; ++x) {
@@ -795,6 +802,29 @@ struct Batch {
         const Vertex a = corner(0, 0), b = corner(1, 0), c = corner(0, 1), d = corner(1, 1);
         for (const Vertex& v : {a, b, c, c, b, d}) out[count++] = v;
     }
+    // A color for each corner: left top, right top, left bottom, right bottom.
+    void blend(Rect at, Rect uv, const float (&colors)[4][4], float mode) {
+        const UINT first = count;
+        quad(at, uv, colors[0], mode);
+        if (count == first) return;
+        constexpr int corners[]{0, 1, 2, 2, 1, 3};
+        for (int i = 0; i < 6; ++i) std::copy(std::begin(colors[corners[i]]), std::end(colors[corners[i]]), out[first + i].color);
+    }
+    // Dark or red, fading inwards from one side of a pane.
+    void shade(Rect at, int side, float r, float g, float b, float strength) {
+        float c[4][4];
+        for (int i = 0; i < 4; ++i) {
+            const bool right = i & 1, low = i >= 2;
+            const bool strong = side == 0 ? !right : side == 1 ? right : side == 2 ? !low : low;
+            c[i][0] = r, c[i][1] = g, c[i][2] = b, c[i][3] = strong ? strength : 0.0f;
+        }
+        blend(at, {0, 0, 0, 0}, c, 0.0f);
+    }
+    void rounded(const Pane& pane, float windowAspect, float radius) {
+        const float shape = pane.screen.w * windowAspect / pane.screen.h;
+        const float c[4][4]{{0, 0, shape, radius}, {1, 0, shape, radius}, {0, 1, shape, radius}, {1, 1, shape, radius}};
+        blend(pane.screen, pane.source, c, 5.0f);
+    }
     void solid(Rect at, Color color) {
         quad(at, {0, 0, 0, 0}, {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f}, 0.0f);
     }
@@ -825,7 +855,7 @@ struct Batch {
 
 struct Session {
     enum class Step { Idle, Settling, Learning, Splitting, Leaving } step = Step::Idle;
-    std::uint64_t present = 0, since = 0;
+    std::uint64_t present = 0, since = 0, splitAt = 0;
     bool haveP1 = false, haveP2 = false, settledThumb = false;
     EyeTracker tracker;
     PaceCheck pace;
@@ -940,12 +970,14 @@ void present(const shvi_present_info* info, void*) {
     using Step = Session::Step;
     Layout layout;
     bool minimap, swap, whole;
+    std::array<float, 2> hurt;
     std::vector<Item> overlay;
     {
         std::lock_guard lock(stateMutex);
         layout = shared.layout;
         minimap = shared.minimap;
         whole = shared.wholeP1;
+        hurt = shared.hurt;
         overlay = shared.overlay;
         swap = std::exchange(swapAsked, false);
     }
@@ -1009,7 +1041,7 @@ void present(const shvi_present_info* info, void*) {
     const int store = session.step == Step::Learning ? 1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (eye == 0) session.haveP1 = true;
-    if (eye == 1) session.haveP2 = true;
+    if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 
     auto& slot = g.vertices[session.present % kSlots];
     g.wait(slot.busyUntil, 200);
@@ -1024,16 +1056,48 @@ void present(const shvi_present_info* info, void*) {
         batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
     } else if (session.step == Step::Splitting && session.haveP1) {
         batch.solid({0, 0, 1, 1}, {0, 0, 0, 255});
+        // Slides in: P1's picture gives way and P2's follows it.
+        const float opened = slide(static_cast<float>(GetTickCount64() - session.splitAt) / 1000.0f);
         for (int player = 0; player < 2; ++player) {
             const auto place = pane(layout, player);
-            batch.picture(player, whole && player == 0 ? whole_in(place) : place);
+            batch.picture(player, whole && player == 0 ? whole_in(place) : opening(layout, player, opened));
         }
-        if (minimap && !whole)
-            if (const auto inset = map_inset(layout)) batch.picture(0, *inset);
-        if (layout == Layout::Stacked) batch.solid({0, 0.5f - 0.0012f, 1, 0.0024f}, {0, 0, 0, 255});
-        else batch.solid({0.5f - 0.0012f / aspect, 0, 0.0024f / aspect, 1}, {0, 0, 0, 255});
+        if (opened >= 1.0f) {
+            for (int player = 0; player < 2; ++player) {
+                const auto& at = pane(layout, player).screen;
+                if (hurt[player] > 0.01f) {
+                    const float wide = at.h * 0.32f / aspect, tall = at.h * 0.32f, strength = std::min(hurt[player], 1.0f) * 0.62f;
+                    batch.shade({at.x, at.y, wide, at.h}, 0, 0.55f, 0.02f, 0.02f, strength);
+                    batch.shade({at.x + at.w - wide, at.y, wide, at.h}, 1, 0.55f, 0.02f, 0.02f, strength);
+                    batch.shade({at.x, at.y, at.w, tall}, 2, 0.55f, 0.02f, 0.02f, strength * 0.7f);
+                    batch.shade({at.x, at.y + at.h - tall, at.w, tall}, 3, 0.55f, 0.02f, 0.02f, strength * 0.7f);
+                }
+            }
+            if (minimap && !whole)
+                if (const auto inset = map_inset(layout)) batch.rounded(*inset, aspect, 0.075f);
+        }
+        // A soft seam between the two instead of a hard line.
+        const float seam = 0.014f, line = 0.0022f;
+        if (layout == Layout::Stacked) {
+            const float y = pane(layout, 1).screen.y + (1.0f - opened) * 0.5f;
+            batch.shade({0, y - seam, 1, seam}, 3, 0, 0, 0, 0.55f);
+            batch.shade({0, y, 1, seam}, 2, 0, 0, 0, 0.55f);
+            batch.solid({0, y - line * 0.5f, 1, line}, {0, 0, 0, 255});
+        } else {
+            const float x = 0.5f + (1.0f - opened) * 0.5f;
+            batch.shade({x - seam / aspect, 0, seam / aspect, 1}, 1, 0, 0, 0, 0.55f);
+            batch.shade({x, 0, seam / aspect, 1}, 0, 0, 0, 0, 0.55f);
+            batch.solid({x - line * 0.5f / aspect, 0, line / aspect, 1}, {0, 0, 0, 255});
+        }
+        if (opened >= 1.0f)
         for (const auto& item : overlay) {
-            if (item.text) batch.letters(item, aspect);
+            if (item.text) {
+                Item shadow = item; // Readable on a bright street too.
+                shadow.color = {0, 0, 0, static_cast<unsigned char>(item.color.a * 0.65f)};
+                shadow.x += 0.0014f / aspect, shadow.y += 0.0014f;
+                batch.letters(shadow, aspect);
+                batch.letters(item, aspect);
+            }
             else batch.solid({item.x, item.y, item.w, item.h}, item.color);
         }
     }

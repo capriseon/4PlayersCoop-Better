@@ -3793,9 +3793,15 @@ void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref 
     }
 }
 
-void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float distance, shvi::ui::Color color, const char* tag) {
+void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float distance, shvi::ui::Color color, const char* tag, bool plain = false) {
     using Cmd = shvi::ui::DrawCmd;
     char label[24];
+    if (plain) { // Split screen: no box, just the words and a short line in the player's color.
+        std::snprintf(label, sizeof(label), "%s  %dm", tag, static_cast<int>(distance + 0.5f));
+        out.push_back({Cmd::Rect, at.x - 0.012f, at.y - 0.014f, 0.024f, 0.0026f, color, {}});
+        out.push_back({Cmd::Text, at.x, at.y - 0.008f, 0, 0, {244, 245, 249, 235}, label, 0.30f, shvi::ui::font::Bold, shvi::ui::Align::Center});
+        return;
+    }
     std::snprintf(label, sizeof(label), "%s  %dm", tag, static_cast<int>(distance + 0.5f));
     out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.028f, {12, 14, 18, 200}, {}});
     out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.003f, color, {}});
@@ -4730,6 +4736,49 @@ void append_health_hud(shvi::ui::DrawList& out, const PlayerIndicators& players,
     }
 }
 
+// One player's health and ammo in split screen. It fades out while nothing changes.
+struct QuietHud {
+    float shown = 0.0f, last = -1.0f, hurt = 0.0f;
+    std::string ammo;
+    std::uint64_t untilMs = 0;
+
+    void update(const PlayerIndicators::Slot& slot, bool aiming, float dt, std::uint64_t now) {
+        const float health = slot.gauge.maximum ? slot.gauge.fraction : 1.0f;
+        if (last >= 0.0f && health < last - 0.004f) hurt = std::min(1.0f, hurt + 0.35f + (last - health) * 2.5f);
+        if (last < 0.0f || std::fabs(health - last) > 0.004f || slot.ammo != ammo || aiming || health < 0.5f) untilMs = now + 3500;
+        last = health;
+        ammo = slot.ammo;
+        // Badly hurt: it never quite goes away.
+        const float floor = health > 0.0f && health < 0.3f ? 0.30f + 0.08f * std::sin(static_cast<float>(now % 6283) * 0.005f) : 0.0f;
+        hurt = std::max(hurt - dt * 1.5f, floor);
+        const float goal = now < untilMs ? 1.0f : 0.0f;
+        shown += (goal - shown) * (1.0f - std::exp(-(goal > shown ? 14.0f : 4.0f) * dt));
+    }
+
+    // Right-aligned to `right`, with the bar's bottom at `bottom`. `unit` is the height of a pane line.
+    void draw(shvi::ui::DrawList& out, const PlayerIndicators::Slot& slot, shvi::ui::Color accent, float right, float bottom, bool health, bool showAmmo) const {
+        using namespace shvi::ui;
+        if (shown < 0.02f) return;
+        const auto ink = [&](Color c, float strength = 1.0f) {
+            c.a = static_cast<std::uint8_t>(static_cast<float>(c.a) * shown * strength);
+            return c;
+        };
+        constexpr float width = 0.092f, height = 0.0065f;
+        if (health && slot.gauge.maximum) {
+            const float left = right - width, top = bottom - height;
+            const Color fill = slot.gauge.fraction < 0.3f ? Color{235, 72, 66, 255} : Color{240, 242, 246, 235};
+            out.push_back({DrawCmd::Rect, left - 0.0008f, top - 0.0014f, width + 0.0016f, height + 0.0028f, ink({0, 0, 0, 110}), {}});
+            out.push_back({DrawCmd::Rect, left, top, width * std::clamp(slot.gauge.fraction, 0.0f, 1.0f), height, ink(fill), {}});
+            out.push_back({DrawCmd::Rect, left - 0.0034f, top - 0.0014f, 0.0018f, height + 0.0028f, ink(accent), {}});
+        }
+        if (showAmmo && !slot.ammo.empty()) {
+            const Color color = slot.empty ? Color{255, 92, 84, 255} : Color{245, 246, 250, 245};
+            const std::string words = slot.ammo + (slot.unlimited ? " +" : "");
+            out.push_back({DrawCmd::Text, right, bottom - 0.0370f, 0, 0, ink(color), words, 0.36f, font::Bold, Align::Right});
+        }
+    }
+};
+
 void append_badge(shvi::ui::DrawList& reticles, float sx, float sy, shvi::ui::Color accent,
                   const char* label, const coop_health::Gauge& gauge, coop_health::Mode healthBars) {
     using Cmd = shvi::ui::DrawCmd;
@@ -5363,8 +5412,10 @@ void run(void*) {
         coop_split::ApartGate gate;
         coop_split::FollowCamera camera;
         coop_split::View p1, p2, decoy;
+        std::array<QuietHud, 2> hud{};
+        bool cleanHud = true;
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
-        std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0;
+        std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0, kickedMs = 0;
         bool slowSaid = false;
     } split;
     split.mode = coop_split::parse_mode(load_coop_setting(coopIni, coop_split::mode_setting));
@@ -5372,6 +5423,7 @@ void run(void*) {
     split.minimap = !coop_setting_is(coopIni, coop_split::map_setting, "off");
     split.mouseSpeed = coop_split::parse_speed(load_coop_setting(coopIni, coop_split::mouse_setting));
     split.autoAim = coop_setting_is(coopIni, coop_split::aim_setting, "on");
+    split.cleanHud = !coop_setting_is(coopIni, coop_split::hud_setting, "off");
     split.sameCar = !coop_setting_is(coopIni, coop_split::car_setting, "off");
     int carPower = 0;
     for (const int percent : {15, 30, 50})
@@ -6393,6 +6445,7 @@ void run(void*) {
                 view.splitMouse = split.mouseSpeed;
                 view.splitAim = split.autoAim;
                 view.splitCar = split.sameCar;
+                view.splitHud = split.cleanHud;
                 view.realGunfire = realGunfire;
                 view.voice = voice.enabled;
                 view.carPower = carPower;
@@ -6604,6 +6657,11 @@ void run(void*) {
                         for (auto& c : clones) c.lastAimLock = {};
                         if (!save_coop_setting(coopIni, coop_split::aim_setting, split.autoAim ? "on" : "off"))
                             set_status("P2 auto aim changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleSplitHud:
+                        split.cleanHud = !split.cleanHud;
+                        if (!save_coop_setting(coopIni, coop_split::hud_setting, split.cleanHud ? "on" : "off"))
+                            set_status("Split screen display changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleSplitCar:
                         split.sameCar = !split.sameCar;
@@ -7999,6 +8057,12 @@ void run(void*) {
             const bool riding = cloneInVehList[0];
             const bool aiming = c.wasAiming;
             const float wide = coop_split::widening(split.layout);
+            if (c.lastShotMs != std::exchange(split.kickedMs, c.lastShotMs) && tNow - c.lastShotMs < 120) {
+                const auto group = hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
+                const float push = group == joaat("GROUP_SHOTGUN") ? 2.6f : group == joaat("GROUP_SNIPER") ? 3.0f :
+                    group == joaat("GROUP_PISTOL") ? 0.9f : group == joaat("GROUP_SMG") ? 0.35f : 0.5f;
+                split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
+            }
             split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
             Ref carrier = c.actor;
             split.camera.speed = 0.0f;
@@ -8569,6 +8633,7 @@ void run(void*) {
             return find_mouse_target(mouse, {}, c.actor, at, 80.0f, player, clones, hasIsDead, friendlyFireEnabled, hasHumanPed, false, 0.025f);
         };
         voice.update(tNow);
+        if (split.running) split.camera.sprinting = keyboardInput.sprint && clones[0].wasMoving && !clones[0].wasAiming;
         for (std::size_t i = 0; i < clones.size(); ++i) {
             auto& c = clones[i];
             if (!valid(c.boostedCar)) continue;
@@ -9724,11 +9789,13 @@ void run(void*) {
                             const auto edge = coop_locate::edge_spot(ox * fy - oy * fx, ox * fx + oy * fy);
                             spot = {s.x + (0.5f + (edge.x - 0.5f) * 0.88f) * s.w, s.y + edge.y * s.h};
                         }
-                        append_teammate_tag(reticles, spot, distance, color, tag);
+                        append_teammate_tag(reticles, spot, distance, color, tag, split.cleanHud);
                     }
                 };
                 const auto& c = clones[0];
                 const auto color = kPlayerColors[c.slotId + 1];
+                // Close together the name tags only clutter the picture.
+                const bool nearby = split.cleanHud && finite(ppos) && finite(clonePositions[0]) && dist_sq(ppos, clonePositions[0]) < 7.0f * 7.0f;
                 // The game's weapon wheel is taller than P1's half. Holding LB/L1 shows P1's whole frame, smaller.
                 const bool wheel = split.live && p1Buttons.left && protActiveDev != InputDevice::Keyboard && protActiveDev != InputDevice::None;
                 if (!wheel) split.wheelSinceMs = 0;
@@ -9741,30 +9808,52 @@ void run(void*) {
                     for (int eye = 0; eye < 2; ++eye) {
                         const auto place = coop_split::pane(split.layout, eye).screen;
                         const auto first = reticles.size();
-                        if (ammoDisplay || coop_health::hud(healthBars))
-                            append_health_hud(reticles, indicators, coop_health::hud(healthBars), place.y + 0.022f, eye ? c.slotId + 1 : 0);
-                        for (auto i = first; i < reticles.size(); ++i) reticles[i].x -= 1.0f - (place.x + place.w) - 0.014f;
-                        if (wanted > 0 && wanted <= 6)
-                            reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w - 0.016f, place.y + 0.072f, 0, 0, {255, 210, 90, 255},
-                                                "WANTED " + std::string(static_cast<std::size_t>(wanted), '*'), 0.30f, shvi::ui::font::Bold, shvi::ui::Align::Right});
+                        const auto slotIndex = eye ? c.slotId + 1 : std::size_t{0};
+                        const auto& mine = indicators.slots[slotIndex];
+                        auto& quiet = split.hud[eye];
+                        const bool aiming = eye ? c.wasAiming : hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
+                        quiet.update(mine, aiming, dt, tNow);
+                        if (split.cleanHud) {
+                            quiet.draw(reticles, mine, kPlayerColors[slotIndex], place.x + place.w - 0.018f, place.y + place.h - 0.030f,
+                                       coop_health::hud(healthBars), ammoDisplay);
+                            for (int star = 0; star < 5 && wanted > 0; ++star) {
+                                const float x = place.x + place.w - 0.018f - 0.0105f * static_cast<float>(5 - star) + 0.0030f;
+                                const bool on = star >= 5 - wanted;
+                                reticles.push_back({shvi::ui::DrawCmd::Rect, x, place.y + 0.026f, 0.0075f, 0.0050f,
+                                                    on ? shvi::ui::Color{255, 214, 96, 245} : shvi::ui::Color{0, 0, 0, 90}, {}});
+                            }
+                        } else {
+                            if (ammoDisplay || coop_health::hud(healthBars))
+                                append_health_hud(reticles, indicators, coop_health::hud(healthBars), place.y + 0.022f, static_cast<int>(slotIndex));
+                            for (auto i = first; i < reticles.size(); ++i) reticles[i].x -= 1.0f - (place.x + place.w) - 0.014f;
+                            if (wanted > 0 && wanted <= 6)
+                                reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w - 0.016f, place.y + 0.072f, 0, 0, {255, 210, 90, 255},
+                                                    "WANTED " + std::string(static_cast<std::size_t>(wanted), '*'), 0.30f, shvi::ui::font::Bold, shvi::ui::Align::Right});
+                        }
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
                                                 "Low frame rate, and each player gets half of it. Try less traffic and fewer people in F10", 0.32f, 0, shvi::ui::Align::Center});
                     }
                     if (!wholeP1) in_pane(0, [&](const coop_split::Pane& pane) {
                         const auto& slot = indicators.slots[c.slotId + 1];
-                        append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
+                        if (!nearby) append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
                         const auto& slot = indicators.slots[0];
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
-                        append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
+                        if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
-                        if (cursor) {
+                        if (cursor && split.cleanHud && !c.wasAiming) {
+                            constexpr float dot = 0.0032f;
+                            const float across = dot / cursor->aspect;
+                            reticles.push_back({shvi::ui::DrawCmd::Rect, cursor->x - across * 0.5f - 0.0004f, cursor->y - dot * 0.5f - 0.0007f,
+                                                across + 0.0008f, dot + 0.0014f, {0, 0, 0, 90}, {}});
+                            reticles.push_back({shvi::ui::DrawCmd::Rect, cursor->x - across * 0.5f, cursor->y - dot * 0.5f, across, dot, {245, 246, 250, 170}, {}});
+                        } else if (cursor) {
                             append_mouse_crosshair(reticles, c, *cursor, color,
-                                                   ammoDisplay && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
+                                                   ammoDisplay && !split.cleanHud && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
                         }
                         if (split.autoAim && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
                             const Vec3 tp = c.aimPoint ? *c.aimPoint : target_aim_point(c.lastAimLock);
@@ -9786,7 +9875,7 @@ void run(void*) {
                             for (std::size_t i = first; i < reticles.size(); ++i) reticles[i].x += 0.5f;
                     }
                 }
-                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, wholeP1, {}};
+                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, {0.0f, split.live ? split.hud[1].hurt : 0.0f}, wholeP1, {}};
                 frame.overlay.reserve(reticles.size());
                 for (const auto& item : reticles) {
                     const bool text = item.kind == shvi::ui::DrawCmd::Text;
