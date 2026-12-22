@@ -23,6 +23,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Keyboard players take a gun P1 dropped, or get a copy of the one in his hands, with E. V talks and B insults (test).
 - Optional extra top speed for cars driven by teammates (test). Their aim, driving skill and time in water are no longer an NPC's.
 - A downed keyboard player holds E to get up.
+- Keyboard players hold people up (V or B while aiming), rob them, tackle while sprinting, eat snacks, share food with P1 and look around while sprinting (Left Alt).
+- Keyboard players get into every seat with the game's own animation, break into locked cars, and jump out of moving ones.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
 - P1 aim assist (Light, Normal, Strong): the trigger grabs a nearby target, kills lead to the next one, and the crosshair slides instead of jumping. P1's controller vibrates for shots, hits and kills.
@@ -33,8 +35,9 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- E near someone, or Space in a fight, wiped a keyboard player's tasks at once and shoved whoever was close. Only being grabbed or knocked over counts as an attack now.
+- Turning the view while running costs a keyboard player less speed.
 - Split screen: every frame was taken for P2's when each player's DLSS history was picked, so P1's picture was lined up with P2's camera and smeared. The frames are told apart again.
-- Split screen: hair floated beside people in P2's half, and P2's character lost detail whenever P1 looked away.
 - P2's voice tries every known way to ask for a line with one key press. A fight lets the last swing play out before the character moves on.
 - Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
 - P1 can pull an NPC out of a car again. The mod took any occupied car for a teammate's, asked for the passenger seat and cancelled the carjacking halfway.
