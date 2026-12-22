@@ -12,6 +12,7 @@
 #include "coop_notice.h"
 #include "coop_wheel.h"
 #include "coop_clean.h"
+#include "coop_breach.h"
 #include "coop_style.h"
 #include "coop_driving.h"
 #include "coop_fight.h"
@@ -4121,6 +4122,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_house.inl"
 #include "coop_contract.inl"
 #include "coop_clean.inl"
+#include "coop_breach.inl"
 #include "coop_feel.inl"
 #include "coop_notice.inl"
 
@@ -6716,6 +6718,10 @@ void run(void*) {
     guards.load(coopIni);
     guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                       hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    DoorBreach doorBreach;
+    doorBreach.load(coopIni);
+    doorBreach.natives = {hasApplyForce && traversalNatives.probe, has("GET_ENTITY_HEADING"), hasForward, has("DOES_ENTITY_HAVE_DRAWABLE")};
+    if (doorBreach.steps.crashed(lastTrial)) set_status("Breaching a door was new when the game closed, so it is now off");
     CleanScene cleanScene;
     cleanScene.load(coopIni);
     cleanScene.natives = {hasIsDead, has("GET_PED_SOURCE_OF_DEATH"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward, hasPedInCombat, has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"),
@@ -10146,6 +10152,18 @@ void run(void*) {
             }
             crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
             if (f.p2) crew.apply_role(f.p2->actor);
+            {
+                const bool counts = countdown.running(tNow);
+                const DoorBreach::Frame doors{{player, f.p2 ? f.p2->actor : Ref{}}, {ppos, f.p2At}, {playerInVeh, f.p2Riding}, f.dx, f.dy, counts, counts && std::string_view(countdown.words(tNow)) == "GO", tNow};
+                const bool kicks = doorBreach.update(extra(Extra::Breach), doors, [&](Ref ped, Vec3 from, float dx, float dy, float reach) {
+                    const Ref ahead = probe_thing(ped, {from.x, from.y, from.z + 0.1f}, dx, dy, reach);
+                    return is_door(ahead) ? ahead : Ref{};
+                }, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (kicks) split.camera.kick(1.6f, (std::rand() & 1) ? 0.9f : -0.9f);
+                if (doorBreach.opened()) crew.slow_down(0.40f, 1100, extra(Extra::SlowMoments), tNow);
+                if (doorBreach.ready()) crew.race.cancel(); // At a door nobody means to run.
+                if (!doorBreach.toast.empty()) toast = {std::exchange(doorBreach.toast, {}), tNow + 2600, doorBreach.toastBad};
+            }
             if (crew.race.ready && !countdown.running(tNow)) crew.race.cancel();
             if (crew.race.ready && std::string_view(countdown.words(tNow)) == "GO") crew.race.go(tNow);
             if (crew.race.running) {

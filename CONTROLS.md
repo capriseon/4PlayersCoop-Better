@@ -185,6 +185,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Work out (test) | Shift+U does an exercise on the spot. Again for the next one, move to stop |
 | Camera on the other shoulder | K (split screen) |
 | Car lights off / on, look back in a car | L / hold Left Alt (split screen) |
+| Breach (test) | Stand at a door, P1 at another one if you like, then Y without aiming. The doors fly open on GO |
 | Ask P1 for the wheel, or give it back (test) | E, in the front seats of the same car |
 | Turn a car back over | Space, once it lies still on its roof |
 | Eat a snack | N. Gives back half of full health |
