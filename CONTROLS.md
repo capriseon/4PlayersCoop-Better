@@ -36,6 +36,16 @@ Movement stays live while the Co-op menu is open. Use the arrow keys or D-pad fo
 
 Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A pending creation or revivable body can reserve a device. Wait for removal to finish or select **Retry removal** when offered. If a slot says **Waiting for task**, let the original request finish. **Restart required** means that slot cannot safely retry in this session.
 
+## Finding teammates
+
+Open **F8 → Find teammates**:
+
+- **Screen tags**: a tag at the edge of the screen points to a teammate and shows the distance. Choose **Off screen** (default), **Always** or **Off**.
+- **Minimap blips**: P2–P4 appear on the game's own map and minimap. On by default. A downed teammate stays marked.
+- **X-ray**: draws teammates through walls, faint in plain sight and bright when something is in the way. Off by default.
+
+The choices are saved as `teammate_tags`, `teammate_blips` and `teammate_xray` in `coop.ini`.
+
 ## P1 Native Controls
 
 With the standard camera, P1 uses the game prompts and VODKA's `bindings.ini` layout (editable live via `F10 → Controls`). These are the common defaults:

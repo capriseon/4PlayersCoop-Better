@@ -15,7 +15,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Point at the head to aim at the head. The crosshair turns red on a target, marks hits and kills, and shows ammo. Targets in clear view are preferred.
 - Hold Shift to jog while aiming, T to catch up with P1, and H to see the key list.
 - Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
-- A downed keyboard player holds E to get up. Players out of view get a tag at the edge of the screen.
+- **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
+- A downed keyboard player holds E to get up.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
 - Every key can be changed with `key_...` lines in `coop.ini`.

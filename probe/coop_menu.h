@@ -2,6 +2,7 @@
 
 #include <shvi/vi_ui.hpp>
 #include "coop_health.h"
+#include "coop_locate.h"
 #include "coop_phone.h"
 #include "coop_shortcuts.h"
 
@@ -25,7 +26,8 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim,
+    CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -97,6 +99,9 @@ struct View {
     bool infiniteAmmo = false;
     bool mouseAim = true;
     bool lookAim = false;
+    coop_locate::Tags teammateTags = coop_locate::Tags::OffScreen;
+    bool teammateBlips = true;
+    bool teammateXray = false;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
     bool testingEnabled = false;
@@ -113,6 +118,8 @@ struct View {
             sharePickupsEnabled == other.sharePickupsEnabled &&
             healthBars == other.healthBars && ammoDisplay == other.ammoDisplay &&
             infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && lookAim == other.lookAim &&
+            teammateTags == other.teammateTags && teammateBlips == other.teammateBlips &&
+            teammateXray == other.teammateXray &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -275,6 +282,21 @@ public:
                  view.phoneCameraMode == coop_phone::Mode::Off ? kTagMuted : kTagOn)
             .Hint("Cycle 2D Overlay / Pause Camera / Off");
 
+        auto& locate = menu_->AddPage("Find teammates");
+        root.Submenu("Find teammates", locate)
+            .Tag(coop_locate::labels[static_cast<unsigned>(view.teammateTags)],
+                 view.teammateTags == coop_locate::Tags::Off ? kTagMuted : kTagOn);
+        Button(locate, "Screen tags", {Operation::CycleTeammateTags})
+            .Tag(coop_locate::labels[static_cast<unsigned>(view.teammateTags)],
+                 view.teammateTags == coop_locate::Tags::Off ? kTagMuted : kTagOn)
+            .Hint("Show the direction and distance to teammates: off screen only, always, or never");
+        Button(locate, "Minimap blips", {Operation::ToggleTeammateBlips})
+            .Tag(view.teammateBlips ? "On" : "Off", view.teammateBlips ? kTagOn : kTagMuted)
+            .Hint("Mark P2-P4 on the game's map and minimap");
+        Button(locate, "X-ray", {Operation::ToggleTeammateXray})
+            .Tag(view.teammateXray ? "On" : "Off", view.teammateXray ? kTagOn : kTagMuted)
+            .Hint("Draw teammates through walls. Brighter when something is in the way");
+
         auto& weapons = menu_->AddPage("Weapons & pickups");
         root.Submenu("Weapons & pickups", weapons)
             .Tag(view.clonePickupsEnabled ? (view.sharePickupsEnabled ? "Team" : "Individual") : "Off",
@@ -390,7 +412,7 @@ public:
 
         const auto& page = menu_->Current();
         const bool isRoot = &page == &menu_->Root();
-        if (isRoot) { style.maxVisible = 16; style.itemHeight *= 12.f / 16.f; }
+        if (isRoot) { style.maxVisible = 17; style.itemHeight *= 12.f / 17.f; }
         const auto& items = page.Items();
         const int top = menu_->ScrollTop(style);
         const int shown = std::min(style.maxVisible, static_cast<int>(items.size()) - top);
@@ -401,7 +423,7 @@ public:
         // Share the original root list height between rows and decorative captions.
         struct Group { int first; const char* caption; };
         constexpr Group groups[] = {
-            {0, "P L A Y E R S"}, {5, "D I S P L A Y"}, {9, "G A M E P L A Y"}, {13, "A D V A N C E D"}
+            {0, "P L A Y E R S"}, {5, "D I S P L A Y"}, {10, "G A M E P L A Y"}, {14, "A D V A N C E D"}
         };
         constexpr float groupHeight = 0.018f;
         constexpr float groupScale = 0.22f;

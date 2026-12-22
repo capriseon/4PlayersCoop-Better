@@ -119,6 +119,8 @@ struct KeyboardMock {
     std::uint32_t holding = 0, refuses = 0, groupBest = 0; // A weapon the character cannot draw.
     int setCalls = 0, damage = 0, enemyHealth = 100;
     std::function<void()> onGrant;
+    int blipsAdded = 0, blipsRemoved = 0, blipMoves = 0;
+    bool blipsWork = true, blipExists = false;
 
     static void project(Vec3 p, float& x, float& y) {
         constexpr float kPitch = 0.6f, kDistance = 14.0f, kFocal = 1.0f, kAspect = 16.0f / 9.0f;
@@ -200,6 +202,18 @@ bool KeyboardMock::call() {
         damage += static_cast<int>(args.at(2));
         enemyHealth -= static_cast<int>(args.at(2));
     } else if (is("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS")) {
+    } else if (is("BLIP_ADD_FOR_COORDS")) {
+        ++blipsAdded;
+        blipExists = blipsWork;
+        result[0] = blipsWork ? 41 : 0;
+    } else if (is("DOES_BLIP_EXIST")) {
+        result[0] = blipExists && args.at(0) == 41;
+    } else if (is("SET_BLIP_COORDS")) {
+        ++blipMoves;
+    } else if (is("REMOVE_BLIP")) {
+        expect(*reinterpret_cast<std::int32_t*>(args.at(0)) == 41, "Only the blip that was made is removed.");
+        ++blipsRemoved;
+        blipExists = false;
     } else if (is("GET_ENTITY_COORDS")) {
         const Ref ped{args.at(0), args.at(1)};
         const auto it = std::find_if(peds.begin(), peds.end(), [&](const auto& p) { return same(p.first, ped); });
@@ -828,7 +842,7 @@ void test_dead_clone() {
     view.hasClones = true;
     view.cameraAvailable = true;
     menu.Update(view);
-    for (int i = 0; i < 11; ++i) menu.Handle(Action::Down); // P2 -> Revive
+    for (int i = 0; i < 12; ++i) menu.Handle(Action::Down); // P2 -> Revive
     const auto mode = menu.Handle(Action::Select);
     expect(mode && mode->operation == coop_menu::Operation::ToggleCloneRevive,
            "The main menu must expose the Manual/Auto revive option.");
@@ -1858,6 +1872,46 @@ void test_mouse_aim() {
     keyboardMock = nullptr;
 }
 
+void test_find_teammates() {
+    using namespace coop_locate;
+    expect(parse("") == Tags::OffScreen && parse("always") == Tags::Always && parse("off") == Tags::Off &&
+           next(Tags::Always) == Tags::Off, "Tags default to off screen only and cycle.");
+    const auto right = edge_spot(30, 5), behind = edge_spot(-2, -40), here = edge_spot(0, 0);
+    expect(right.x > 0.9f && std::fabs(right.y - 0.5f) < 0.1f && behind.y > 0.9f && std::fabs(behind.x - 0.5f) < 0.05f &&
+           std::isfinite(here.x), "Tags sit on the edge in the teammate's direction.");
+    for (float angle = 0; angle < 6.3f; angle += 0.1f) {
+        const auto spot = edge_spot(std::sin(angle), std::cos(angle));
+        expect(spot.x > 0.03f && spot.x < 0.97f && spot.y > 0.06f && spot.y < 0.94f, "Tags stay on the screen.");
+    }
+
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    TeammateBlip blip;
+    for (std::uint64_t now = 1000; now < 2000; now += 16) blip.update(true, {5, 5, 0}, now);
+    expect(mock.blipsAdded == 1 && mock.blipMoves > 5 && mock.blipMoves < 20, "One blip follows the teammate at a steady rate.");
+    blip.update(false, {5, 5, 0}, 2000);
+    blip.update(false, {5, 5, 0}, 2016);
+    expect(mock.blipsRemoved == 1 && !blip.handle, "The blip goes away once.");
+    mock.blipsWork = false;
+    mock.blipsAdded = 0;
+    for (std::uint64_t now = 3000; now < 60000; now += 16) blip.update(true, {5, 5, 0}, now);
+    expect(mock.blipsAdded == 4, "A map that refuses blips is not asked forever.");
+
+    // The outline follows the pose, and falls back to a box without bones.
+    mock.head = Vec3{0, 0, 0.7f};
+    shvi::ui::DrawList drawn;
+    append_outline(drawn, Ref{98, 1}, {0, 0, 0}, {95, 245, 130, 245}, true);
+    const auto pose = drawn.size();
+    mock.head.reset();
+    drawn.clear();
+    append_outline(drawn, Ref{98, 1}, {0, 0, 0}, {95, 245, 130, 245}, true);
+    expect(pose > 0 && drawn.size() == 8, "The outline always has something to show.");
+    for (const auto& limb : limbs) {
+        expect(limb.from >= 0 && limb.to < static_cast<int>(bones.size()) && limb.from != limb.to, "Limbs join real bones.");
+    }
+    keyboardMock = nullptr;
+}
+
 void test_look_aim() {
     KeyboardMock mock;
     keyboardMock = &mock;
@@ -1984,9 +2038,9 @@ void test_parked_car_locks() {
 void test_main_menu_layout() {
     using namespace shvi::ui;
     using coop_menu::Operation;
-    const std::array<const char*, 16> labels{
+    const std::array<const char*, 17> labels{
         "P1", "P2", "P3", "P4", "Reunite team", "Dynamic camera", "Health Bars", "Ammo Display",
-        "Phone (Dynamic Cam)", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
+        "Phone (Dynamic Cam)", "Find teammates", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
         "Appearance borrowing", "Testing", "Menu shortcut"};
     for (int clones = 0; clones <= 3; ++clones) {
         coop_menu::View view{};
@@ -1996,14 +2050,14 @@ void test_main_menu_layout() {
         coop_menu::Menu menu;
         menu.Update(view);
         menu.Handle(Action::Open);
-        const int total = clones ? 16 : 14;
+        const int total = clones ? 17 : 15;
         auto checkPosition = [&](int n) {
             const auto layout = menu.Layout();
             const auto count = std::to_string(n) + " / " + std::to_string(total);
             expect(std::any_of(layout.begin(), layout.end(), [&](const auto& cmd) { return cmd.text == count; }),
                    "Root counter must track selectable rows only.");
             constexpr const char* headings[]{"P L A Y E R S", "D I S P L A Y", "G A M E P L A Y", "A D V A N C E D"};
-            constexpr int starts[]{0, 5, 9, 13};
+            constexpr int starts[]{0, 5, 10, 14};
             int captions = 0, segments = 0, individual = 0;
             bool footer = false;
             for (const auto& cmd : layout) {
@@ -2021,11 +2075,11 @@ void test_main_menu_layout() {
                 if (cmd.color != Color{255, 255, 255, 76}) continue;
                 const int group = segments / 2;
                 expect(group < 4 && cmd.w > 0 && std::abs(cmd.h - 0.0018f) < 0.000001f &&
-                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 16) + group * 0.018f)) < 0.00001f,
+                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 17) + group * 0.018f)) < 0.00001f,
                        "Split dividers must precede the correct rows.");
                 ++segments;
             }
-            expect(individual >= 10 && individual <= 12, "Only selection may hide individual dividers.");
+            expect(individual >= 11 && individual <= 13, "Only selection may hide individual dividers.");
             expect(captions == 4 && segments == 8 && footer, "Headings must fit inside the original list height.");
         };
         if (clones) {
@@ -2047,15 +2101,15 @@ void test_main_menu_layout() {
             if (!clones && (i == 4 || i == 5)) continue;
             checkPosition(++position);
             const auto command = menu.Handle(keys.Map(vk::Return));
-            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 10 || i == 11 || i == 12 || i == 15) {
+            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 11 || i == 12 || i == 13 || i == 16) {
                 const auto expected = i == 4 ? Operation::Reunite : i == 5 ? Operation::Camera :
                     i == 6 ? Operation::CycleHealthBars : i == 7 ? Operation::ToggleAmmoDisplay :
-                    i == 8 ? Operation::CyclePhoneCamera : i == 10 ? Operation::ToggleFriendlyFire :
-                    i == 11 ? Operation::ToggleInfiniteAmmo :
-                    i == 12 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
+                    i == 8 ? Operation::CyclePhoneCamera : i == 11 ? Operation::ToggleFriendlyFire :
+                    i == 12 ? Operation::ToggleInfiniteAmmo :
+                    i == 13 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
                 expect(command && command->operation == expected, "Root action must match the selected label.");
             } else {
-                expect(!command && menu.IsOnTestingPage() == (i == 14), "Only Testing enables live control.");
+                expect(!command && menu.IsOnTestingPage() == (i == 15), "Only Testing enables live control.");
                 view.cameraSelected = !view.cameraSelected;
                 menu.Update(view);
                 const auto page = menu.Layout();
@@ -2095,7 +2149,7 @@ void test_solo_camera_and_testing() {
     view.clones[1].state = coop_menu::SlotState::Active;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 14; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 15; ++i) menu.Handle(Action::Down);
     menu.Handle(Action::Select);
     menu.Handle(Action::Down);
     const auto control = menu.Handle(Action::Select);
@@ -2127,7 +2181,7 @@ void test_friendly_fire_menu() {
     view.cameraAvailable = true;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 10; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 11; ++i) menu.Handle(Action::Down);
     const auto shows = [&](std::string_view text) {
         const auto layout = menu.Layout();
         return std::any_of(layout.begin(), layout.end(), [text](const auto& cmd) { return cmd.text == text; });
@@ -3160,6 +3214,7 @@ int main(int argc, char** argv) {
     test_keyboard_movement();
     test_keyboard_fallbacks();
     test_mouse_aim();
+    test_find_teammates();
     test_look_aim();
     test_weapon_slots();
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});

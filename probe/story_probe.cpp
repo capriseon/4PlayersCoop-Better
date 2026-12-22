@@ -3483,18 +3483,110 @@ void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref 
     }
 }
 
-// A tag at the edge of the screen for a teammate out of view.
-void append_offscreen_tag(shvi::ui::DrawList& out, float right, float forward, float distance,
-                          shvi::ui::Color color, const char* tag) {
+void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float distance, shvi::ui::Color color, const char* tag) {
     using Cmd = shvi::ui::DrawCmd;
-    const float reach = std::max(std::fabs(right), std::fabs(forward));
-    if (reach < 0.001f) return;
-    const float x = 0.5f + right / reach * 0.455f, y = 0.5f - forward / reach * 0.42f;
     char label[24];
     std::snprintf(label, sizeof(label), "%s  %dm", tag, static_cast<int>(distance + 0.5f));
-    out.push_back({Cmd::Rect, x - 0.030f, y - 0.014f, 0.060f, 0.028f, {12, 14, 18, 200}, {}});
-    out.push_back({Cmd::Rect, x - 0.030f, y - 0.014f, 0.060f, 0.003f, color, {}});
-    out.push_back({Cmd::Text, x - 0.024f, y - 0.008f, 0, 0, color, label});
+    out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.028f, {12, 14, 18, 200}, {}});
+    out.push_back({Cmd::Rect, at.x - 0.030f, at.y - 0.014f, 0.060f, 0.003f, color, {}});
+    out.push_back({Cmd::Text, at.x - 0.024f, at.y - 0.008f, 0, 0, color, label});
+}
+
+// A blip at a position, moved along with the teammate. Unlike an entity blip, every
+// argument of these calls is known in this build.
+struct TeammateBlip {
+    std::int32_t handle = 0;
+    int refusals = 0;
+    std::uint64_t nextMs = 0;
+
+    void remove() {
+        if (!handle) return;
+        std::int32_t cell[2]{handle, 0};
+        A::REMOVE_BLIP(shvi_p2u(&cell));
+        handle = 0;
+    }
+
+    void update(bool wanted, Vec3 position, std::uint64_t now) {
+        if (!wanted) {
+            remove();
+            nextMs = 0;
+            return;
+        }
+        if (now < nextMs || !finite(position)) return;
+        nextMs = now + 100;
+        if (handle && A::DOES_BLIP_EXIST(handle)) {
+            A::SET_BLIP_COORDS(handle, position);
+            return;
+        }
+        handle = 0;
+        if (refusals >= 4) return;
+        static const std::uint32_t style = joaat("blip_style_companion");
+        const auto made = A::BLIP_ADD_FOR_COORDS(style, position);
+        if (dispatched() && made && A::DOES_BLIP_EXIST(made)) {
+            handle = made;
+            refusals = 0;
+            shvi::api()->log("story_probe: minimap blip added");
+        } else {
+            nextMs = now + 2000;
+            if (++refusals == 4) shvi::api()->log("story_probe: the map refused the teammate blip");
+        }
+    }
+};
+
+// Teammates through walls: dots along the limbs, or a box when the pose cannot be read.
+void append_outline(shvi::ui::DrawList& out, Ref ped, Vec3 base, shvi::ui::Color color, bool hasBones) {
+    using Cmd = shvi::ui::DrawCmd;
+    constexpr float kAspect = 16.0f / 9.0f;
+    const auto project = [](Vec3 at, coop_keyboard::Point& screen) {
+        return A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) && dispatched() &&
+            std::isfinite(screen.x) && std::isfinite(screen.y);
+    };
+    const auto on_screen = [](coop_keyboard::Point p) { return p.x > 0.0f && p.x < 1.0f && p.y > 0.0f && p.y < 1.0f; };
+    coop_keyboard::Point feet, top;
+    if (!project({base.x, base.y, base.z - 0.95f}, feet) || !project({base.x, base.y, base.z + 0.90f}, top) ||
+        (!on_screen(feet) && !on_screen(top))) return;
+    const float height = std::fabs(feet.y - top.y);
+    const float dot = clampf(height * 0.045f, 0.0022f, 0.0080f);
+
+    std::array<std::optional<coop_keyboard::Point>, coop_locate::bones.size()> pose{};
+    int found = 0;
+    for (std::size_t i = 0; hasBones && i < pose.size(); ++i) {
+        const auto bone = A::GET_ENTITY_BONE_INDEX_BY_NAME(ped, static_cast<std::int32_t>(joaat(coop_locate::bones[i])));
+        if (!dispatched() || bone < 0) continue;
+        const Vec3 at = A::GET_WORLD_POSITION_OF_ENTITY_BONE(ped, bone);
+        coop_keyboard::Point screen;
+        if (!dispatched() || !finite(at) || dist_sq(at, base) > 6.0f || !project(at, screen)) continue;
+        pose[i] = screen;
+        ++found;
+    }
+    if (found < 6) {
+        // Corner brackets.
+        const float half = height * 0.22f / kAspect, arm = height * 0.10f, thick = 0.0022f;
+        for (const float side : {-1.0f, 1.0f}) {
+            const float x = top.x + side * half;
+            for (const bool upper : {true, false}) {
+                const float y = upper ? top.y : feet.y;
+                out.push_back({Cmd::Rect, side < 0 ? x : x - arm / kAspect, y, arm / kAspect, thick, color, {}});
+                out.push_back({Cmd::Rect, x, upper ? y : y - arm, thick / kAspect, arm, color, {}});
+            }
+        }
+        return;
+    }
+    const auto mark = [&](float x, float y, float size) {
+        out.push_back({Cmd::Rect, x - size * 0.5f / kAspect, y - size * 0.5f, size / kAspect, size, color, {}});
+    };
+    if (pose[0]) mark(pose[0]->x, pose[0]->y, dot * 2.6f);
+    for (const auto& limb : coop_locate::limbs) {
+        const auto& from = pose[static_cast<std::size_t>(limb.from)];
+        const auto& to = pose[static_cast<std::size_t>(limb.to)];
+        if (!from || !to) continue;
+        const float length = std::hypot((to->x - from->x) * kAspect, to->y - from->y);
+        const int steps = std::clamp(static_cast<int>(length / (dot * 0.9f)), 1, 12);
+        for (int step = 1; step <= steps; ++step) {
+            const float t = static_cast<float>(step) / static_cast<float>(steps);
+            mark(from->x + (to->x - from->x) * t, from->y + (to->y - from->y) * t, dot);
+        }
+    }
 }
 
 // Share one pose sample across shooters, tasks and reticles. Never retain a
@@ -4883,6 +4975,10 @@ void run(void*) {
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
     bool lookAimSetting = coop_setting_is(coopIni, "p1_look_aim", "on");
     std::uint64_t aimModeNoticeUntilMs = 0;
+    auto teammateTags = coop_locate::parse(load_coop_setting(coopIni, coop_locate::tags_setting));
+    bool teammateBlips = !coop_setting_is(coopIni, coop_locate::blips_setting, "off");
+    bool teammateXray = coop_setting_is(coopIni, coop_locate::xray_setting, "on");
+    std::array<TeammateBlip, kMaxClones> blips{};
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -5261,7 +5357,22 @@ void run(void*) {
     coop_keyboard::HoldKey getUp;
     bool keyboardDown = false;
     const bool hasSight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY");
+    const bool hasSightTo = has("HAS_ENTITY_CLEAR_LOS_TO_COORD");
     g_playerPrefersSight = hasSight;
+    const bool hasBlips = has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
+    // Downed teammates keep their blip, and it goes with them when they leave.
+    const auto update_blips = [&](Ref playerVehicle, std::uint64_t now) {
+        if (!hasBlips) return;
+        for (std::size_t slot = 0; slot < blips.size(); ++slot) {
+            const auto clone = find_active_clone(clones, slot);
+            const auto corpse = find_active_clone(corpses, slot);
+            const Ref actor = clone != clones.end() ? clone->actor : corpse != corpses.end() ? corpse->actor : Ref{};
+            const bool present = teammateBlips && valid(actor) && A::DOES_ENTITY_EXIST(actor);
+            // Riding with P1 puts it right on top of the player's own marker.
+            const bool together = present && valid(playerVehicle) && same(A::GET_VEHICLE_PED_IS_USING(actor, false), playerVehicle);
+            blips[slot].update(present && !together, present ? A::GET_ENTITY_COORDS(actor, false) : Vec3{}, now);
+        }
+    };
     bool sprintBoostLogged = false;
     bool helpHintShown = false;
     PassengerEntry passengerEntry;
@@ -5790,6 +5901,9 @@ void run(void*) {
                 view.infiniteAmmo = infiniteAmmo;
                 view.mouseAim = mouseAimSetting;
                 view.lookAim = lookAimSetting;
+                view.teammateTags = teammateTags;
+                view.teammateBlips = teammateBlips;
+                view.teammateXray = teammateXray;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
                 view.testingEnabled = testingEnabled;
@@ -5945,6 +6059,22 @@ void run(void*) {
                         }
                         if (!save_coop_setting(coopIni, "infinite_ammo", infiniteAmmo ? "on" : "off"))
                             set_status("Infinite Ammo changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleTeammateTags:
+                        teammateTags = coop_locate::next(teammateTags);
+                        if (!save_coop_setting(coopIni, coop_locate::tags_setting, coop_locate::keys[static_cast<unsigned>(teammateTags)]))
+                            set_status("Teammate tags changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleTeammateBlips:
+                        teammateBlips = !teammateBlips;
+                        for (auto& blip : blips) blip.refusals = 0;
+                        if (!save_coop_setting(coopIni, coop_locate::blips_setting, teammateBlips ? "on" : "off"))
+                            set_status("Minimap blips changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleTeammateXray:
+                        teammateXray = !teammateXray;
+                        if (!save_coop_setting(coopIni, coop_locate::xray_setting, teammateXray ? "on" : "off"))
+                            set_status("X-ray changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleLookAim:
                         lookAimSetting = !lookAimSetting;
@@ -6876,6 +7006,7 @@ void run(void*) {
         }
 
         if (clones.empty()) {
+            update_blips({}, tNow);
             passengerWatch = {};
             boarding = {};
             exclusiveDriver.release_all();
@@ -7643,6 +7774,7 @@ void run(void*) {
         }
 
         if (hasEntityHealth) update_hit_marker(protCombat.hitMarker, protCombat.aimLock, protCombat.lastShotMs, hasIsDead, tNow);
+        update_blips(playerInVeh ? playerVehicle : Ref{}, tNow);
         const bool gameFocused = coop_input::GameHasFocus();
         auto keyboardInput = cloneKeys.sample(key_down);
         const bool keyboardPlays = std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) {
@@ -8710,19 +8842,36 @@ void run(void*) {
                     }
                 }
             }
-            if (hasScreenCoord && coopCam.active && !menu.IsOpen()) {
-                for (std::size_t i = 0; i < clones.size(); ++i) {
-                    const auto& c = clones[i];
-                    if (c.slotId >= 3 || !finite(clonePositions[i]) || !finite(ppos)) continue;
-                    const float ox = clonePositions[i].x - ppos.x, oy = clonePositions[i].y - ppos.y;
+            if (hasScreenCoord && !menu.IsOpen() && finite(ppos) && (teammateXray || teammateTags != coop_locate::Tags::Off)) {
+                const auto locate = [&](Ref actor, Vec3 position, Vec3 from, shvi::ui::Color color, const char* tag, bool riding) {
+                    if (!valid(actor) || !finite(position)) return;
+                    const float ox = position.x - from.x, oy = position.y - from.y;
                     const float distance = std::hypot(ox, oy);
                     float sx = 0.0f, sy = 0.0f;
-                    const bool visible = A::GET_SCREEN_COORD_FROM_WORLD_COORD(clonePositions[i], shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                    const bool visible = A::GET_SCREEN_COORD_FROM_WORLD_COORD(position, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f;
-                    if (visible || distance < 6.0f) continue;
-                    append_offscreen_tag(reticles, ox * camRx + oy * camRy, ox * camFx + oy * camFy, distance,
-                                         kPlayerColors[c.slotId + 1], coop_menu::slot_tag(c.slotId));
+                    if (visible) {
+                        if (teammateXray && !riding) {
+                            // Faint in plain sight, bright once something is in the way.
+                            const Vec3 eye = coopCam.active ? coopCam.camPos : hasFinalCamCoord ? A::GET_FINAL_RENDERED_CAM_COORD() : ppos;
+                            auto ink = color;
+                            if (hasSightTo && finite(eye) && A::HAS_ENTITY_CLEAR_LOS_TO_COORD(actor, eye, true, true)) ink.a = 70;
+                            append_outline(reticles, actor, position, ink, hasBoneIndex && hasBonePos);
+                        }
+                        if (teammateTags == coop_locate::Tags::Always && distance >= 12.0f) {
+                            append_teammate_tag(reticles, {clampf(sx, 0.04f, 0.96f), clampf(sy + 0.05f, 0.04f, 0.94f)}, distance, color, tag);
+                        }
+                    } else if (teammateTags != coop_locate::Tags::Off && distance >= 3.0f) {
+                        append_teammate_tag(reticles, coop_locate::edge_spot(ox * camRx + oy * camRy, ox * camFx + oy * camFy),
+                                            distance, color, tag);
+                    }
+                };
+                for (std::size_t i = 0; i < clones.size(); ++i) {
+                    const auto& c = clones[i];
+                    if (c.slotId < 3) locate(c.actor, clonePositions[i], ppos, kPlayerColors[c.slotId + 1], coop_menu::slot_tag(c.slotId), cloneInVehList[i]);
                 }
+                // The shared camera can leave P1 behind too.
+                if (coopCam.active && !clones.empty()) locate(player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
             }
             if (keyboardPlays && gameFocused && keyboardInput.helpHeld && !menu.IsOpen()) {
                 append_key_help(reticles, cloneKeys.bindings, kPlayerColors[(mouseSlot ? *mouseSlot : 0) + 1]);
