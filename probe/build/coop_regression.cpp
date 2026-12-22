@@ -2755,6 +2755,8 @@ void test_crew() {
            "Long hints go over three lines at most.");
 }
 
+#include "coop_house_tests.inl"
+
 void test_solo_camera_and_testing() {
     using shvi::ui::Action;
     coop_menu::View view{};
@@ -3938,6 +3940,7 @@ int main(int argc, char** argv) {
     test_team_aim_pose();
     test_task_registry_pressure();
     test_crew();
+    test_house();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();

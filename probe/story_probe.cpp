@@ -8,6 +8,7 @@
 #include "coop_weapons.h"
 #include "coop_actions.h"
 #include "coop_crew.h"
+#include "coop_house.h"
 #include "coop_style.h"
 #include "coop_magazine.h"
 #include "coop_study.h"
@@ -4068,11 +4069,13 @@ public:
                 std::snprintf(line, sizeof(line), "story_probe: cash as %s: %s", kNames[name_], made ? "made" : "not in this game");
                 shvi::api()->log(line);
             }
+            if (made) lastPaid = pickup;
             if (made) return paid_ = true;
         }
         return false;
     }
     std::size_t count() const { return held_.size(); }
+    Ref lastPaid{};
 
 private:
     struct Held {
@@ -4118,6 +4121,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 
 #include "coop_crew.inl"
 #include "coop_presence.inl"
+#include "coop_house.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
@@ -6099,6 +6103,8 @@ void run(void*) {
     for (std::size_t i = 0; i < coop_crew::role_keys.size(); ++i)
         if (coop_setting_is(coopIni, coop_crew::role_setting, coop_crew::role_keys[i])) crew.role = static_cast<coop_crew::Role>(i);
     crew.load(coopIni.parent_path() / "coop_loot.txt");
+    House house;
+    house.load(coopIni, crew);
     Ref lured{};
     bool whistleTried = false, sitGround = true;
     int owedCash = 0;
@@ -6613,6 +6619,25 @@ void run(void*) {
         n.source = has("GET_PED_SOURCE_OF_DEATH");
         n.most = has("GET_ENTITY_MAX_HEALTH");
     }
+    {
+        auto& n = house.natives;
+        n.blips = has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
+        n.heal = has("GET_ENTITY_HEALTH") && has("SET_ENTITY_HEALTH");
+        n.most = has("GET_ENTITY_MAX_HEALTH");
+        n.wanted = has("GET_PLAYER_WANTED_LEVEL");
+        n.clear = has("CLEAR_PLAYER_WANTED_LEVEL");
+        n.hours = has("GET_CLOCK_HOURS") && has("GET_CLOCK_MINUTES");
+        n.clock = has("SET_CLOCK_TIME");
+        n.fix = has("SET_VEHICLE_FIXED");
+        n.dirt = has("SET_VEHICLE_DIRT_LEVEL");
+        n.carHealth = has("GET_VEHICLE_ENGINE_HEALTH") && has("GET_VEHICLE_BODY_HEALTH");
+        n.combat = hasPedInCombat;
+        n.using_ = hasGetVehUsing;
+        n.dead = hasIsDead;
+        n.ammoByType = hasSetAmmoByType, n.bestAmmo = hasRecAmmo, n.refill = hasRefill, n.readAmmo = ammoNatives.read;
+        n.hasWeapon = hasHasWeapon, n.current = hasGetCurWpn, n.best = hasBestWpn, n.held = hasHeldWpn, n.group = hasWpnGroup;
+    }
+    if (house.steps.crashed(lastTrial)) set_status("Part of the safe house was new when the game closed, so that part is now off");
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
     const TackleNatives tackleNatives{hasJump, has("TASK_KNOCKED_OUT"), hasApplyForce, has("SET_PED_CAN_RAGDOLL"), hasApplyDmg, hasHeading};
     Presence presence;
@@ -7290,6 +7315,7 @@ void run(void*) {
                 view.splitWorld = split.world;
                 view.extras = extras;
                 view.role = crew.role;
+                view.house = house.shown();
                 view.sharpness = split.sharpness;
                 view.splitFov = split.fov;
                 view.prompts = split.prompts;
@@ -7371,7 +7397,7 @@ void run(void*) {
                 return view;
             };
             const auto apply_menu_action = [&](shvi::ui::Action action) {
-                const auto command = menu.Handle(action);
+                const auto command = house.command ? std::exchange(house.command, {}) : menu.Handle(action);
                 if (!command) return;
                 switch (command->operation) {
                     case coop_menu::Operation::Create:
@@ -7564,6 +7590,10 @@ void run(void*) {
                             set_status("Setting changed, save failed");
                         break;
                     }
+                    case coop_menu::Operation::HouseOrder:
+                        house.order(static_cast<coop_house::Order>(command->slot));
+                        menu.SetOpen(false); // What it does is out in the world.
+                        break;
                     case coop_menu::Operation::CycleRole:
                         crew.role = coop_crew::next(crew.role);
                         if (!save_coop_setting(coopIni, coop_crew::role_setting, coop_crew::role_keys[static_cast<std::size_t>(crew.role)]))
@@ -7912,6 +7942,7 @@ void run(void*) {
                 padMenu.reset_edges();
             }
             publish_menu_open(menu.IsOpen());
+            if (house.command) apply_menu_action(shvi::ui::Action::None);
             if (menu.IsOpen()) {
                 if (!g_keyboardRegistered) {
                     constexpr shvi::ui::Action actions[] = {shvi::ui::Action::Up, shvi::ui::Action::Down,
@@ -9941,6 +9972,9 @@ void run(void*) {
                 }
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
+            HouseFrame at{f, extra(Extra::SafeHouse), false, menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, marks, raid, ping};
+            house.update(at, clones, crew, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
+            if (!house.toast.empty()) toast = {std::exchange(house.toast, {}), tNow + 4000, house.toastBad};
         }
         if (lure.state != coop_tactics::Lure::State::None) {
             const bool there = valid(lured) && A::DOES_ENTITY_EXIST(lured) && !(hasIsDead && A::IS_ENTITY_DEAD(lured));
@@ -11623,6 +11657,7 @@ void run(void*) {
                             if (const auto things = crew.bag.carried()) chip("Bag  " + std::to_string(things) + " / " + std::to_string(coop_crew::Bag::kMost), coop_style::orange);
                             if (const auto held = holdups.count()) chip(holdups.nervous ? "Watch them!" : std::to_string(held) + " held up", holdups.nervous ? coop_style::bad : coop_style::good);
                         }
+                        house.draw(reticles, place, tNow, crew.card && tNow < crew.cardUntilMs);
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
                                                 "Low frame rate, and each player gets half of it. Try less traffic and fewer people in F10", 0.32f, 0, shvi::ui::Align::Center});
@@ -11632,6 +11667,7 @@ void run(void*) {
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
                         append_ping(reticles, ping, ppos, tNow);
+                        house.draw_world(reticles, ppos, false);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
@@ -11645,11 +11681,13 @@ void run(void*) {
                             };
                             for (const auto& mark : marks.marks())
                                 add(A::GET_ENTITY_COORDS(Ref{mark.lo, mark.hi}, true), mark.alert ? shvi::ui::Color{255, 74, 62, 250} : shvi::ui::Color{255, 214, 70, 245}, {});
+                            house.compass(add);
                             if (ping.shown(tNow)) add({ping.x, ping.y, ping.z}, {96, 220, 255, 245}, {});
                             if (!nearby) add(ppos, kPlayerColors[0], "P1");
                             append_compass(reticles, pane.source, std::atan2(-split.p2.forward.x, split.p2.forward.y), items);
                         }
                         append_ping(reticles, ping, here, tNow, c.wasAiming);
+                        house.draw_world(reticles, here, c.wasAiming);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
@@ -11725,6 +11763,12 @@ void run(void*) {
             if (split.together && tNow - split.togetherMs < 9000 && !menu.IsOpen()) {
                 reticles.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.075f, 0, 0, {255, 255, 255, 255}, "Taking turns: controller, mouse and keyboard all play P1", 0.40f, shvi::ui::font::Bold, shvi::ui::Align::Center});
                 reticles.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.110f, 0, 0, {200, 200, 200, 255}, "Mouse: hold right to aim, left to shoot. F11 goes back", 0.32f, 0, shvi::ui::Align::Center});
+            }
+            if (!menu.IsOpen()) { // One picture: messages for both, and the safe house.
+                const coop_split::Rect whole{0.0f, 0.0f, 1.0f, 1.0f};
+                if (extra(Extra::Toasts) && tNow < toast.untilMs)
+                    coop_style::Painter{reticles, std::min(1.0f, static_cast<float>(toast.untilMs - tNow) / 300.0f)}.pill(toast.words, 0.5f, 0.17f, 0.34f, toast.bad ? coop_style::bad : coop_style::good);
+                house.draw(reticles, whole, tNow, false);
             }
             if (tNow < split.noticeUntilMs && !menu.IsOpen()) {
                 const std::string words = split.problem.empty() ? "Split screen needs exactly one friend, on keyboard and mouse"
