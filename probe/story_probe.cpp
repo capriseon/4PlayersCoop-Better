@@ -25,6 +25,9 @@
 
 extern "C" {
 __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
+__declspec(dllimport) void* __stdcall GetCurrentProcess(void);
+__declspec(dllimport) void* __stdcall GetModuleHandleA(const char* name);
+__declspec(dllimport) int __stdcall ReadProcessMemory(void* process, const void* from, void* to, unsigned long long bytes, unsigned long long* copied);
 __declspec(dllimport) void* __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void* __stdcall GetProcAddress(void* hModule, const char* lpProcName);
 __declspec(dllimport) int __stdcall SetEnvironmentVariableA(const char* name, const char* value);
@@ -479,6 +482,7 @@ struct CloneSlot {
     coop_actions::Snacks snacks{};
     coop_tactics::Heal heal{};
     coop_actions::Sit sit{};
+    coop_actions::Workout workout{};
     coop_actions::Rejoin rejoin{};
     bool lightsOff = false;
     std::uint64_t flippedMs = 0;
@@ -547,6 +551,8 @@ std::atomic<bool> g_reqBring{false};
 std::atomic<bool> g_reqDelete{false};
 std::atomic<bool> g_reqToggleCam{false};
 std::atomic<bool> g_reqToggleMenu{false};
+std::atomic<bool> g_reqP1Prompts{false};
+std::atomic<bool> g_reqTogether{false};
 std::atomic<bool> g_menuAvailable{false};
 std::atomic<bool> g_menuOpen{false};
 std::atomic<bool> g_appearancePromptOpen{false};
@@ -582,7 +588,7 @@ std::atomic<bool> g_reqStealSkin2{false};
 std::atomic<bool> g_reqStealSkin3{false};
 bool g_keyboardRegistered = false;
 
-constexpr std::uint32_t kVkF8 = 0x77u;
+constexpr std::uint32_t kVkF8 = 0x77u, kVkF9 = 0x78u, kVkF11 = 0x7Au;
 
 struct CoopHotkey {
     std::uint32_t key;
@@ -598,6 +604,8 @@ CoopHotkey g_hotkeys[]{
     {'3', g_reqDelete, true},
     {'6', g_reqToggleCam, true},
     {kVkF8, g_reqToggleMenu, false},
+    {kVkF9, g_reqP1Prompts, false},
+    {kVkF11, g_reqTogether, false},
     {'7', g_reqCycleDev1, true},
     {'8', g_reqCycleDev2, true},
     {'9', g_reqCycleDev3, true},
@@ -5826,6 +5834,17 @@ void run(void*) {
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
         coop_scene::Mode world = coop_scene::Mode::Deep;
         int sharpness = 1;
+        coop_prompts::Mode prompts = coop_prompts::Mode::Automatic;
+        coop_prompts::Watch promptWatch;
+        coop_prompts::inputs::Found inputs;
+        std::vector<std::uint8_t> inputGroups;
+        coop_prompts::Reason promptSaid = coop_prompts::Reason::None;
+        bool promptsTried = false, promptsByKey = false, handSaid = false;
+        std::uint64_t inputsMs = 0;
+        int promptLines = 0;
+        std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
+        bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
+        std::uint64_t togetherMs = 0;
         bool seeTried = false, detailTried = false, detailOn = false;
         std::uint64_t p1BusyUntilMs = 0;
         coop_actions::Carried carried{}, p1Carried{};
@@ -5844,6 +5863,7 @@ void run(void*) {
     split.autoAim = coop_setting_is(coopIni, coop_split::aim_setting, "on");
     split.cleanHud = !coop_setting_is(coopIni, coop_split::hud_setting, "off");
     split.sameCar = !coop_setting_is(coopIni, coop_split::car_setting, "off");
+    split.prompts = coop_prompts::parse(load_coop_setting(coopIni, coop_prompts::setting));
     split.sharpness = coop_split::parse_sharpness(load_coop_setting(coopIni, coop_split::sharp_setting));
     int frameCap = coop_setting_is(coopIni, coop_tactics::cap_setting, "120") ? 120 : coop_setting_is(coopIni, coop_tactics::cap_setting, "90") ? 90 : 60;
     using coop_tactics::Extra;
@@ -6021,6 +6041,10 @@ void run(void*) {
     const bool hasBestWpn       = has("GET_BEST_PED_WEAPON");
     const bool hasVehicleWeapon = has("GET_CURRENT_PED_VEHICLE_WEAPON");
     const bool hasControlPressed = has("IS_CONTROL_PRESSED");
+    const bool hasMeleeCheck = has("IS_PED_IN_MELEE_COMBAT"), hasArmedCheck = has("IS_PED_ARMED"),
+        hasTalkTarget = has("GET_PLAYER_INTERACTION_TARGET_ENTITY"), hasScenarioCheck = has("IS_PED_USING_ANY_SCENARIO"),
+        hasItemCheck = has("IS_PED_RUNNING_TASK_ITEM_INTERACTION");
+    const auto gameBase = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr)));
     const bool hasSetAmmoByType = has("SET_PED_AMMO_BY_TYPE");
     const AmmoNatives ammoNatives{has("GET_PED_AMMO_TYPE_FROM_WEAPON") && has("GET_PED_AMMO_BY_TYPE"),
                                   hasSetAmmoByType, has("IS_PED_RELOADING"), has("_SHOOT_TRIGGER_AT_COORDS"),
@@ -6306,6 +6330,14 @@ void run(void*) {
         set_status("P2's hair fix was starting when the game closed, so it is now off");
         api->log("story_probe: the game closed while P2's place in the world was starting; it is now off");
     }
+    if (lastTrial == coop_prompts::setting) {
+        split.prompts = coop_prompts::Mode::ByHand;
+        save_coop_setting(coopIni, coop_prompts::setting, coop_prompts::keys[static_cast<std::size_t>(split.prompts)]);
+        set_status("P1's automatic prompts were starting when the game closed. F9 still shows the whole picture");
+        api->log("story_probe: the game closed while P1's automatic prompts were starting; they are now by hand");
+    }
+    bool workoutsOk = lastTrial != "p2_workout";
+    if (!workoutsOk) api->log("story_probe: the game closed while P2 started an exercise; those are off for now");
     if (lastTrial == "split_dlss") {
         split.sharp = false;
         save_coop_setting(coopIni, coop_dlss::setting, "off");
@@ -6941,6 +6973,7 @@ void run(void*) {
                 view.splitWorld = split.world;
                 view.extras = extras;
                 view.sharpness = split.sharpness;
+                view.prompts = split.prompts;
                 view.frameCap = frameCap;
                 view.holdups = holdups.enabled;
                 view.tackles = tackles;
@@ -7208,6 +7241,14 @@ void run(void*) {
                             set_status("Setting changed, save failed");
                         break;
                     }
+                    case coop_menu::Operation::CyclePrompts:
+                        split.prompts = coop_prompts::next(split.prompts);
+                        split.promptsByKey = false;
+                        split.promptsTried |= split.prompts == coop_prompts::Mode::Automatic; // Picked by hand: at once.
+                        split.promptWatch = {};
+                        if (!save_coop_setting(coopIni, coop_prompts::setting, coop_prompts::keys[static_cast<std::size_t>(split.prompts)]))
+                            set_status("Setting changed, save failed");
+                        break;
                     case coop_menu::Operation::CycleSharpness:
                         split.sharpness = (split.sharpness + 1) % static_cast<int>(coop_split::sharp_keys.size());
                         if (!save_coop_setting(coopIni, coop_split::sharp_setting, coop_split::sharp_keys[static_cast<std::size_t>(split.sharpness)]))
@@ -7223,6 +7264,11 @@ void run(void*) {
                         split.worldAtMs = tNow; // Picked by hand: at once.
                         if (!save_coop_setting(coopIni, coop_scene::setting, coop_scene::keys[static_cast<unsigned>(split.world)]))
                             set_status("P2's hair fix changed, save failed");
+                        break;
+                    case coop_menu::Operation::WatchReaders:
+                        // The menu has to close first: split screen steps aside while it is open.
+                        split.watchAtMs = tNow + 4000;
+                        set_status("Sound check: close the menu and walk apart. It starts by itself");
                         break;
                     case coop_menu::Operation::ToggleStopWarp:
                         split.stopWarp = !split.stopWarp;
@@ -8141,8 +8187,21 @@ void run(void*) {
                 }
             }
 
-            const bool soloAutomatic = clones.empty() && protagonistDevice == InputDevice::None &&
-                retainedProtagonistDevice == InputDevice::None;
+            // Taking turns at a game P1 plays: keyboard, mouse and controller all reach it, as without the mod.
+            if (g_reqTogether.exchange(false)) {
+                const bool can = !keyboardAvailable && protagonist_gameplay_device(primaryPad, false, false) != InputDevice::None && !gameplayBlocked;
+                if (split.together || can) {
+                    split.together = !split.together;
+                    split.togetherMs = tNow;
+                    api->log(split.together ? "story_probe: both players work P1 now" : "story_probe: P1 and P2 are on their own again");
+                    set_status(split.together ? "Taking turns: both of you control P1. F11 to go back" : "Everybody controls their own player again");
+                } else {
+                    set_status("Taking turns needs P1 on a controller and a friend on keyboard and mouse");
+                }
+            }
+            if (split.together && (clones.empty() || keyboardAvailable)) split.together = false;
+            const bool soloAutomatic = split.together || (clones.empty() && protagonistDevice == InputDevice::None &&
+                retainedProtagonistDevice == InputDevice::None);
             inputBridge.SetRoute(protagonist_route(primaryPad, soloAutomatic, keyboardAvailable,
                                                    autoProtUsesKeyboard, gameplayBlocked));
         }
@@ -8512,6 +8571,7 @@ void run(void*) {
             hasPhoneTask && A::IS_PED_RUNNING_MOBILE_PHONE_TASK(player, true));
         const bool protDeadNow = valid(player) && ((hasIsDead && A::IS_ENTITY_DEAD(player)) ||
                                                    (hasPedDead && A::IS_PED_DEAD_OR_DYING(player, true)));
+        if (protDeadNow) split.together = false;
         const bool playerAimReady = !p1EntryChanged && !boarding.pending() && !navigating && !g_demoTarget && !appearanceRequest &&
             !protDeadNow && finite(ppos);
         std::uint32_t equippedP1 = 0;
@@ -8568,7 +8628,7 @@ void run(void*) {
                 split.noticeUntilMs = tNow + 7000;
                 api->log("story_probe: split screen needs exactly one other player, on keyboard and mouse");
             }
-            wantSplit = wanted && keyboardP2 && placed && splitView && !protDeadNow && !navigating &&
+            wantSplit = wanted && !split.together && keyboardP2 && placed && splitView && !protDeadNow && !navigating &&
                 !appearanceRequest && !g_demoTarget && (split.sameCar || !allInSameVeh) && tNow >= recovery.cameraAt &&
                 hasCamCoord && hasCamRot && hasCamFov && hasForward && coop_input::GameHasFocus() &&
                 (!hasScreenFade || A::IS_SCREEN_FADED_IN()) &&
@@ -8655,6 +8715,16 @@ void run(void*) {
                     }
                 }
                 coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
+                if (split.watchAtMs && tNow >= split.watchAtMs && tNow - split.liveSinceMs > 3000) {
+                    split.watchAtMs = 0;
+                    if (split.world != coop_scene::Mode::Deep || !split.worldTried) {
+                        toast = {"Sound check needs the hair fix on Way 4", tNow + 5000, true};
+                    } else {
+                        api->log("story_probe: first use of the sound check");
+                        const bool looking = coop_split::WatchReaders();
+                        toast = {looking ? "Sound check done in two seconds. Send the log" : "Sound check cannot start here", tNow + 5000, !looking};
+                    }
+                }
                 // The same for these two, one after the other.
                 const auto turn_on = [&](bool& tried, Extra which, std::uint64_t slot) {
                     if (tried || !extra(which) || tNow - split.liveSinceMs < slot * (TrialMark::kSurvivedMs + 500)) return;
@@ -8663,6 +8733,10 @@ void run(void*) {
                 };
                 turn_on(split.seeTried, Extra::SeeEveryone, 2);
                 turn_on(split.detailTried, Extra::KeepDetail, 3);
+                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && tNow - split.liveSinceMs >= 4 * (TrialMark::kSurvivedMs + 500)) {
+                    split.promptsTried = true;
+                    trial.begin(coop_prompts::setting, tNow);
+                }
                 const bool seesAll = split.seeTried && extra(Extra::SeeEveryone);
                 coop_split::SeeEveryone(seesAll);
                 // At driving speed the game has enough to load already.
@@ -8681,7 +8755,7 @@ void run(void*) {
                 }
             }
         }
-        const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit;
+        const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit && !split.together;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
         }
@@ -8696,7 +8770,7 @@ void run(void*) {
         const bool p1ThrowableAiming = sharedPassenger && !assistPassengerAim && hasFreeAimCheck &&
             A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
         inputBridge.SetCameraRoute(vehicle_camera_route(playerInVeh, p1WeaponWheelOpen || p1ThrowableAiming,
-                                                        splitInCar ? InputDevice::None : vehicleDriverDev, useChase));
+                                                        splitInCar || split.together ? InputDevice::None : vehicleDriverDev, useChase));
         inputBridge.SetPassengerCombat(suppressPassengerCombat);
         if (suppressPassengerZoom && hasDisableControl) {
             A::DISABLE_CONTROL_ACTION(0, kCinematicCamControl, true);
@@ -9174,11 +9248,11 @@ void run(void*) {
         }
         update_blips(playerInVeh ? playerVehicle : Ref{}, tNow);
         const bool gameFocused = coop_input::GameHasFocus();
-        auto keyboardInput = cloneKeys.sample(key_down);
+        auto keyboardInput = split.together ? cloneKeys.sample([](int) { return false; }) : cloneKeys.sample(key_down);
         const bool keyboardPlays = std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) {
             return activeDevice(c) == InputDevice::Keyboard;
         });
-        coop_input::CaptureWheel(keyboardPlays && gameFocused && !navigating && !appearanceRequest);
+        coop_input::CaptureWheel(keyboardPlays && !split.together && gameFocused && !navigating && !appearanceRequest);
         keyboardInput.wheel = coop_input::TakeWheel();
         // Mouse aim belongs to a keyboard teammate on foot. In vehicles the host uses the mouse for the camera,
         // except in split screen, where P2 has a camera of his own.
@@ -9186,7 +9260,7 @@ void run(void*) {
         for (std::size_t i = 0; i < clones.size(); ++i) {
             if (activeDevice(clones[i]) == InputDevice::Keyboard && (!cloneInVehList[i] || split.live)) mouseSlot = clones[i].slotId;
         }
-        const bool mouseReady = mouseAimSetting && hasScreenCoord && mouseSlot && gameFocused &&
+        const bool mouseReady = mouseAimSetting && !split.together && hasScreenCoord && mouseSlot && gameFocused &&
             !navigating && !appearanceRequest;
         coop_input::ConfineCursor(mouseReady || split.running);
         auto cursor = mouseReady && !split.running ? coop_input::ReadCursor() : std::nullopt;
@@ -9584,6 +9658,46 @@ void run(void*) {
                     teleport_ped_safe_exact(c.actor, c.settlePos, hasCoordsNoOff);
                     if (c.settleHasHeading && hasHeading) A::SET_ENTITY_HEADING(c.actor, c.settleHeading);
                     cpos = A::GET_ENTITY_COORDS(c.actor, true);
+                }
+            }
+            if (keyboardClone && hasSeats && hasSitDown && workoutsOk) {
+                const bool wantsOut = in.jumpPressed || in.aim || in.fire || in.vehTogglePressed || in.coverPressed || in.crouchPressed ||
+                    std::hypot(in.moveFwd, in.moveRight) > 0.15f;
+                const auto exercise = [&] {
+                    A::TASK_START_SCENARIO_IN_PLACE_HASH(c.actor, joaat(c.workout.name()), -1, true, 0, -1.0f, false);
+                };
+                if (c.workout.active() && (wantsOut || inVeh || in.sitPressed)) {
+                    c.workout.stop();
+                    if (!inVeh) A::CLEAR_PED_TASKS(c.actor, true, true);
+                    c.wasMoving = false;
+                    c.lastTaskHdgRad = -10.0f;
+                    if (in.sitPressed) continue;
+                } else if (!c.workout.active() && in.sitPressed && in.sprint && !inVeh && !in.aim && !c.sit.active() && !valid(c.targetVeh) && !c.cover.active) {
+                    in.sitPressed = false;
+                    if (c.workout.none) {
+                        show_notice(c, "No exercises found in this game", tNow);
+                    } else {
+                        trial.begin("p2_workout", tNow);
+                        c.workout.start(tNow);
+                        c.wasMoving = false;
+                        c.crouch.set(false, 0.0f, tNow);
+                        exercise();
+                    }
+                }
+                if (c.workout.active()) {
+                    using Step = coop_actions::Workout::Step;
+                    const auto was = std::string(c.workout.name());
+                    const auto step = c.workout.update(A::IS_PED_USING_ANY_SCENARIO(c.actor, false), tNow);
+                    if (step == Step::Going) {
+                        show_notice(c, "Shift+U for another one, move to stop", tNow);
+                        api->log(("story_probe: P2 works out: " + was).c_str());
+                    } else if (step == Step::Next || step == Step::Failed) {
+                        api->log(("story_probe: this game has no " + was).c_str());
+                        A::CLEAR_PED_TASKS(c.actor, true, true);
+                        if (step == Step::Next) exercise();
+                        else show_notice(c, "No exercises found in this game", tNow);
+                    }
+                    if (c.workout.active()) continue;
                 }
             }
             if (keyboardClone && hasSeats) {
@@ -10769,7 +10883,58 @@ void run(void*) {
                 const bool wheel = split.live && p1Buttons.left && protActiveDev != InputDevice::Keyboard && protActiveDev != InputDevice::None;
                 if (!wheel) split.wheelSinceMs = 0;
                 else if (!split.wheelSinceMs) split.wheelSinceMs = tNow;
-                const bool wholeP1 = wheel && tNow - split.wheelSinceMs >= 180 && split.layout != coop_split::Layout::Whole;
+                const bool wheelShown = wheel && tNow - split.wheelSinceMs >= 180;
+                if (g_reqP1Prompts.exchange(false) && split.live) split.promptsByKey = !split.promptsByKey;
+                bool prompted = false;
+                if (split.live && split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.layout != coop_split::Layout::Whole) {
+                    // Talking to people, sitting down, lifting weights: the game shows its buttons at the edges P1 cannot see.
+                    const bool wasShown = split.promptWatch.reason() != coop_prompts::Reason::None;
+                    if (tNow - split.inputsMs >= 200) {
+                        split.inputsMs = tNow;
+                        split.inputs = coop_prompts::inputs::scan(gameBase, [](std::uint64_t at, void* to, std::size_t bytes) {
+                            unsigned long long copied = 0;
+                            return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), to, bytes, &copied) && copied == bytes;
+                        }, split.inputGroups);
+                    }
+                    coop_prompts::Moment now;
+                    now.onFoot = !playerInVeh;
+                    // On a moving train or boat he may well be standing still.
+                    now.speed = split.p1Carried.riding(false) ? 0.0f : split.p1Carried.speed();
+                    now.aiming = hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
+                    now.fighting = (hasMeleeCheck && A::IS_PED_IN_MELEE_COMBAT(player)) || (hasShootingCheck && A::IS_PED_SHOOTING(player));
+                    now.focusHeld = hasPadValue && hasArmedCheck && !A::IS_PED_ARMED(player, 7) &&
+                        (A::GET_CONTROL_NORMAL(0, 0xF84FA74Fu /* INPUT_AIM */) > 0.3f || A::GET_CONTROL_NORMAL(0, coop_prompts::joaat("INPUT_INTERACT_LOCKON")) > 0.3f);
+                    if (hasTalkTarget) {
+                        std::array<Ref, 2> picked{};
+                        const bool found = A::GET_PLAYER_INTERACTION_TARGET_ENTITY(A::GET_PLAYER_INDEX(), shvi_p2u(picked.data()), true, true) && dispatched();
+                        if (found && valid(picked[0]) && !same(picked[0], c.actor) && A::DOES_ENTITY_EXIST(picked[0])) {
+                            const Vec3 at = A::GET_ENTITY_COORDS(picked[0], true);
+                            now.person = finite(at) && finite(ppos) && dist_sq(at, ppos) < 3.5f * 3.5f;
+                        }
+                    }
+                    now.activity = hasScenarioCheck && A::IS_PED_USING_ANY_SCENARIO(player, false);
+                    now.item = hasItemCheck && A::IS_PED_RUNNING_TASK_ITEM_INTERACTION(player, false);
+                    now.controls = split.inputs.any();
+                    prompted = split.promptWatch.update(coop_prompts::why(now), now.aiming || now.fighting || playerInVeh, tNow);
+                    const auto reason = split.promptWatch.reason();
+                    const auto describe = [&](const std::string& what) {
+                        if (split.promptLines >= 60) return;
+                        ++split.promptLines;
+                        char line[240];
+                        std::snprintf(line, sizeof(line), "story_probe: %s (L2 %d, person %d, item %d, activity %d, stick %d by 0x%08x, triggers %d)", what.c_str(),
+                                      now.focusHeld, now.person, now.item, now.activity, split.inputs.stick, static_cast<unsigned>(split.inputs.control), split.inputs.triggers);
+                        api->log(line);
+                    };
+                    if (prompted && (!wasShown || reason != split.promptSaid))
+                        describe(std::string("P1's whole picture came up: ") + coop_prompts::reasons[static_cast<std::size_t>(reason)]);
+                    split.promptSaid = reason;
+                    // Asked for by hand on foot: a place where it should have come up by itself.
+                    const bool byHand = !prompted && !playerInVeh && split.promptsByKey;
+                    if (byHand && !split.handSaid) describe("P1's whole picture was asked for by hand");
+                    split.handSaid = byHand;
+                }
+                const bool wholeP1 = split.live && split.layout != coop_split::Layout::Whole &&
+                    (wheelShown || prompted || split.promptsByKey || split.prompts == coop_prompts::Mode::Always);
                 if (split.live) {
                     // Each half has its own player's health, ammo and the wanted level.
                     if (hasWantedLevel) log_first_use("the wanted level");
@@ -10921,6 +11086,10 @@ void run(void*) {
                 }
                 coop_split::Publish(std::move(frame));
                 continue;
+            }
+            if (split.together && tNow - split.togetherMs < 9000 && !menu.IsOpen()) {
+                reticles.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.075f, 0, 0, {255, 255, 255, 255}, "Taking turns: controller, mouse and keyboard all play P1", 0.40f, shvi::ui::font::Bold, shvi::ui::Align::Center});
+                reticles.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.110f, 0, 0, {200, 200, 200, 255}, "Mouse: hold right to aim, left to shoot. F11 goes back", 0.32f, 0, shvi::ui::Align::Center});
             }
             if (tNow < split.noticeUntilMs && !menu.IsOpen()) {
                 const std::string words = split.problem.empty() ? "Split screen needs exactly one friend, on keyboard and mouse"

@@ -1,4 +1,5 @@
 #include "../coop_tactics.h"
+#include "../coop_prompts.h"
 #include "../story_probe.cpp"
 #include <functional>
 
@@ -2013,9 +2014,10 @@ void test_split_screen() {
             dive.startedMs = 5000;
             expect(dive.running(5500) && !dive.running(5860) && !dive.ready(6000) && dive.ready(6700), "It takes a moment, and a breath.");
 using Way = coop_scene::Mode;
-            for (const auto mode : {Way::Short, Way::Middle, Way::Long, Way::Deep, Way::Script, Way::Off})
+            for (const auto mode : {Way::Most, Way::More, Way::Nearly, Way::Deep, Way::Off})
                 expect(coop_scene::parse(coop_scene::keys[static_cast<unsigned>(mode)]) == mode, "Every way is saved by its own name.");
-            expect(coop_scene::parse("full") == Way::Deep && coop_scene::parse("4") == Way::Deep && coop_scene::next(Way::Off) == Way::Short, "Unknown names mean the way that works.");
+            expect(coop_scene::parse("full") == Way::Deep && coop_scene::parse("4") == Way::Deep && coop_scene::parse("5") == Way::Deep && coop_scene::next(Way::Off) == Way::Most, "Unknown names mean the way that works.");
+            expect(coop_scene::hold_ms(Way::Deep, 12.0, 12.0) == 0.0 && std::fabs(coop_scene::hold_ms(Way::Nearly, 12.0, 10.0) - 9.4) < 1e-9 && coop_scene::hold_ms(Way::Most, 0.0, 0.0) == 0.0, "The shorter ways go by the shorter time.");
             Carried ground;
             for (int n = 0; n < 200; ++n) ground.update(30.0f * 0.016f * static_cast<float>(n), 5.0f, 1.0f, 0.016f);
             expect(std::fabs(ground.vx - 30.0f) < 0.1f && ground.riding(true) && ground.riding(false) && ground.share() == 1.0f, "A train is noticed.");
@@ -2037,6 +2039,76 @@ using Way = coop_scene::Mode;
             expect(seat.update(false, 3000) == Sit::Step::Nothing && seat.update(true, 3100) == Sit::Step::Settled && seat.active(), "A free seat is taken.");
             seat.start(1000);
             expect(seat.update(false, 6100) == Sit::Step::TryGround && seat.update(false, 9000) == Sit::Step::Failed && !seat.active(), "Then the ground, then nothing.");
+        }
+        {
+            namespace inputs = coop_prompts::inputs;
+            using coop_prompts::joaat, coop_prompts::Moment, coop_prompts::Reason, coop_prompts::why, coop_prompts::Watch;
+            using Shown = coop_prompts::Mode;
+            static_assert(joaat("INPUT_SCRIPT_LT") == 0x2b314a1e && joaat("INPUT_SCRIPT_RT") == 0x26e9cd17);
+            expect(coop_prompts::parse("always") == Shown::Always && coop_prompts::parse("") == Shown::Automatic && coop_prompts::next(Shown::ByHand) == Shown::Automatic, "P1's prompts have three settings.");
+            Moment m;
+            m.person = true, m.speed = 1.6f;
+            expect(why(m) == Reason::None, "Walking past people changes nothing.");
+            m.speed = 0.2f;
+            expect(why(m) == Reason::Person, "Standing by them does.");
+            m.aiming = true, m.controls = true;
+            expect(why(m) == Reason::None, "Never with a gun up.");
+            m.aiming = false;
+            expect(why(m) == Reason::Controls, "An activity comes first.");
+            Watch w;
+            expect(!w.update(Reason::Person, false, 1000) && !w.update(Reason::Person, false, 1400) && w.update(Reason::Person, false, 1500), "It waits a moment.");
+            expect(w.update(Reason::None, false, 2600) && !w.update(Reason::None, false, 2700), "And stays a moment.");
+            w.update(Reason::Activity, false, 3000);
+            expect(w.update(Reason::Activity, false, 3300) && !w.update(Reason::None, true, 3316), "Guns out: gone at once.");
+            // The game's table of buttons, laid out in a small memory of our own.
+            std::vector<std::uint8_t> memory(0x40000, 0), scratch;
+            const std::uint64_t home = 0x10000000;
+            const auto put = [&](std::uint64_t at, auto value) { std::memcpy(memory.data() + (at - home), &value, sizeof(value)); };
+            const auto read = [&](std::uint64_t at, void* to, std::size_t bytes) {
+                if (at >= home + inputs::kControls && at < home + inputs::kSources + 16) at -= inputs::kControls; // The header, moved to the front.
+                if (at < home || at + bytes > home + memory.size()) return false;
+                std::memcpy(to, memory.data() + (at - home), bytes);
+                return true;
+            };
+            const std::uint64_t controls = home + 0x1000, groupsAt = home + 0x8000, lists = home + 0x10000, maps = home + 0x11000;
+            put(home, std::uint32_t{4}), put(home + 4, controls);
+            put(home + (inputs::kSources - inputs::kControls), std::uint32_t{0x80000001u}), put(home + (inputs::kSources - inputs::kControls) + 8, groupsAt);
+            for (int j = 0; j < 16; ++j) put(groupsAt + j, std::uint8_t{0x80});
+            const auto bind = [&](int j, std::uint32_t key, std::uint32_t name, bool active, bool enabled) {
+                const auto record = groupsAt + 0x10 + j * inputs::kRecord;
+                put(groupsAt + j, std::uint8_t{1}), put(record, key), put(record + 0x0c, std::uint32_t{1}), put(record + 0x10, lists + j * 8);
+                put(lists + j * 8, maps + j * 0x80), put(maps + j * 0x80 + 0x18, static_cast<std::uint16_t>(j)), put(maps + j * 0x80 + 0x41, static_cast<std::uint8_t>(active));
+                put(controls + j * inputs::kControlSize + 0x128, name), put(controls + j * inputs::kControlSize + 0x158, static_cast<std::uint8_t>(enabled ? 2 : 0));
+            };
+            bind(0, inputs::kRightX, joaat("INPUT_LOOK_LR"), true, true);
+            bind(1, inputs::kRightY, 0x1234u, true, true);
+            expect(!inputs::scan(home, read, scratch).any(), "Looking around is not an activity.");
+            bind(0, inputs::kRightX, joaat("INPUT_LOOK_LR"), true, false);
+            expect(inputs::scan(home, read, scratch).control == 0x1234u, "The stick doing something else is.");
+            bind(1, inputs::kRightY, inputs::kRadio, true, true);
+            expect(!inputs::scan(home, read, scratch).any(), "The radio is not.");
+            bind(2, inputs::kLeftTrigger, joaat("INPUT_SCRIPT_LT"), true, true);
+            expect(!inputs::scan(home, read, scratch).any(), "One trigger is not enough.");
+            bind(3, inputs::kRightTrigger, joaat("INPUT_SCRIPT_RT"), true, true);
+            expect(inputs::scan(home, read, scratch).triggers, "Both are.");
+            expect(!inputs::scan(home + 0x100000, read, scratch).any(), "Nothing readable, nothing found.");
+        }
+        {
+            using coop_actions::Workout;
+            Workout w;
+            w.start(1000);
+            expect(w.active() && w.update(false, 1500) == Workout::Step::Nothing && w.update(false, 2900) == Workout::Step::Next && w.at == 1, "An exercise this game does not have is skipped.");
+            expect(w.update(true, 3500) == Workout::Step::Going && w.update(true, 9000) == Workout::Step::Nothing && w.active(), "The next one works and goes on.");
+            w.stop();
+            w.start(20000);
+            expect(w.at == 2, "The next time he does another one.");
+            for (int i = 0; i < 20 && w.active(); ++i) w.update(false, 22000 + 2000 * i);
+            expect(!w.active() && !w.none, "One that worked before means there is something to do.");
+            Workout never;
+            never.start(1000);
+            Workout::Step last{};
+            for (int i = 1; i < 20 && never.active(); ++i) last = never.update(false, 1000 + 2000 * i);
+            expect(last == Workout::Step::Failed && never.none, "None at all: say so and stop trying.");
         }
         {
             using namespace coop_tactics;

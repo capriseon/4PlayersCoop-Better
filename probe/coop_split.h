@@ -483,6 +483,8 @@ void PlaceWorld(coop_scene::Mode mode);
 // People only P2 looks at are made ready for his frames too.
 void SeeEveryone(bool on);
 bool NextIsP2();
+// For two seconds, writes down who reads the camera's place, for telling hair and sound apart. The result goes to the log.
+bool WatchReaders();
 void SwapPictures();
 void Stop();
 Status Current();

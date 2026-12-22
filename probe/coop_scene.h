@@ -16,18 +16,22 @@
 // place is P2's, and P1's again once the frame is built.
 namespace coop_scene {
 
-// The game's own data has to hold P2's place while his frame is built, and a while longer: hair is still
-// being placed when the build is over. Sound is placed by the same data, later in the same stretch. So the
-// ways differ in how long P2's place stays.
-//   Short, Middle, Long: this many milliseconds after the build.
-//   Deep:   until the game's next update of the camera. Hair is right, sound wanders.
-//   Script: until the mod's own turn.
-enum class Mode { Short, Middle, Long, Deep, Script, Off, Count };
+// The game's own data has to hold P2's place while his frame is built, and most of the time until the next one:
+// hair is still being placed long after the build is over. Sound is placed by the same data in that stretch. So the
+// ways differ in how much of it P2's place stays. Shorter than 8 ms was tried in the game and is too short.
+//   Most, More, Nearly: until this share of the usual time to the next camera has passed.
+//   Deep: until the game's next update of the camera. Hair is right, sound wanders.
+enum class Mode { Most, More, Nearly, Deep, Off, Count };
 inline constexpr char setting[] = "split_p2_world";
-inline constexpr std::array<const char*, 6> labels{"Way 1", "Way 2", "Way 3", "Way 4", "Way 5", "Off"};
-inline constexpr std::array<const char*, 6> keys{"1", "2", "3", "4", "5", "off"};
-// Milliseconds after the build. Nothing for the ways that wait for something else.
-constexpr double hold_ms(Mode m) { return m == Mode::Short ? 1.5 : m == Mode::Middle ? 4.0 : m == Mode::Long ? 8.0 : 0.0; }
+inline constexpr std::array<const char*, 5> labels{"Way 1", "Way 2", "Way 3", "Way 4", "Off"};
+inline constexpr std::array<const char*, 5> keys{"1", "2", "3", "4", "off"};
+constexpr double share(Mode m) { return m == Mode::Most ? 0.72 : m == Mode::More ? 0.84 : m == Mode::Nearly ? 0.94 : 0.0; }
+// Milliseconds after the build. `usual` and `last` are how long it took until the next camera, 0 when not known yet.
+// Nothing for the ways that wait for something else.
+constexpr double hold_ms(Mode m, double usual, double last) {
+    const double stretch = usual < last ? usual : last;
+    return share(m) > 0.0 && stretch > 0.5 ? share(m) * stretch : 0.0;
+}
 inline Mode parse(std::string_view value) {
     for (std::size_t i = 0; i < keys.size(); ++i)
         if (value == keys[i]) return static_cast<Mode>(i);

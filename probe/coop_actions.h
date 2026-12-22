@@ -203,4 +203,41 @@ struct Sit {
     }
 };
 
+// Exercises on the spot, next to a P1 who is lifting. The names are the ones earlier games used, so each is tried
+// for a moment and skipped if nothing happens.
+struct Workout {
+    static constexpr std::array<const char*, 5> names{"WORLD_HUMAN_PUSH_UPS", "WORLD_HUMAN_SIT_UPS", "WORLD_HUMAN_MUSCLE_FREE_WEIGHTS",
+                                                      "WORLD_HUMAN_YOGA", "WORLD_HUMAN_MUSCLE_FLEX"};
+    static constexpr std::uint64_t kTryMs = 1800;
+    enum class State { Off, Trying, Going } state = State::Off;
+    std::size_t at = 0;
+    int tried = 0;
+    bool worked = false, none = false; // None of them exist here.
+    std::uint64_t sinceMs = 0;
+
+    enum class Step { Nothing, Next, Failed, Going };
+    const char* name() const { return names[at]; }
+    bool active() const { return state != State::Off; }
+    void start(std::uint64_t now) { state = State::Trying, tried = 0, sinceMs = now; }
+    void stop() {
+        if (state == State::Going) at = (at + 1) % names.size();
+        state = State::Off;
+    }
+    Step update(bool busy, std::uint64_t now) {
+        if (state != State::Trying) return Step::Nothing;
+        if (busy && now - sinceMs > 400) {
+            state = State::Going;
+            worked = true;
+            return Step::Going;
+        }
+        if (now - sinceMs < kTryMs) return Step::Nothing;
+        at = (at + 1) % names.size();
+        sinceMs = now;
+        if (++tried < static_cast<int>(names.size())) return Step::Next;
+        state = State::Off;
+        none = !worked;
+        return Step::Failed;
+    }
+};
+
 } // namespace coop_actions

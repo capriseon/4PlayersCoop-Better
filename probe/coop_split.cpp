@@ -4,6 +4,7 @@
 #include "coop_split.h"
 #include "coop_dlss.h"
 #include "coop_scene.h"
+#include "coop_watch.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -203,7 +204,11 @@ struct Scene {
     double publishedMs = 0.0, builtMs = 0.0;    // When these last happened,
     double before = 0.0, building = 0.0, after = 0.0; // and how long each stretch takes, added up.
     int timed = 0;
+    double usual = 0.0, last = 0.0;             // From the end of a frame of P2's to the next camera.
+    bool builtP2 = false;
 } scene;
+std::atomic<double> lastBuilt{0.0};
+std::atomic<bool> scenePlaced{false}; // As `placedFor`, for whoever cannot wait for the lock.
 std::atomic<int> sceneMode{static_cast<int>(coop_scene::Mode::Off)};
 std::atomic<bool> seeEveryone{false};
 
@@ -250,6 +255,7 @@ bool plain_memory(std::uintptr_t at, std::size_t bytes) {
 // The game's data back to P1. `scene.mutex` is held.
 void restore_scene() {
     if (!std::exchange(scene.placedFor, 0)) return;
+    scenePlaced = false;
     // Nowhere to put it back by hand: let the game take P1's camera again.
     const int moved = scene.copies.move(scene.p2, scene.p1.pose.position);
     if (std::exchange(scene.turned, false) || !moved) nextPublishScene(&scene.p1);
@@ -259,6 +265,7 @@ void restore_scene() {
 void put_back(std::uint64_t frame) {
     if (scene.placedFor != frame) return;
     scene.placedFor = 0;
+    scenePlaced = false;
     scene.copies.move(scene.p2, scene.p1.pose.position);
 }
 
@@ -330,7 +337,14 @@ void on_publish_scene(const EngineCameraInput* input) {
     // What the last frame of P2's left behind goes back first, so nothing of P1's update starts from it.
     restore_scene();
     scene.publishedMs = clock_ms();
-    if (scene.builtMs > 0.0) scene.after += scene.publishedMs - scene.builtMs;
+    if (scene.builtMs > 0.0) {
+        const double stretch = scene.publishedMs - scene.builtMs;
+        scene.after += stretch;
+        if (scene.builtP2 && stretch < 100.0) {
+            scene.last = stretch;
+            scene.usual += (stretch - scene.usual) * (scene.usual > 0.0 ? 0.1 : 1.0);
+        }
+    }
     scene.p1 = *input;
     // First find out where P1's place has to go back to.
     if (!(frame & 1) || !usable(view) || !(scene.copies.found() || scene.copies.searched())) {
@@ -355,6 +369,7 @@ void on_publish_scene(const EngineCameraInput* input) {
     nextPublishScene(&adjusted);
     scene.copies.move(input->pose.position, scene.p2);
     scene.placedFor = frame;
+    scenePlaced = true;
 }
 
 void on_build_frame() {
@@ -411,6 +426,8 @@ void on_build_frame() {
     if (handing) {
         std::lock_guard lock(scene.mutex);
         scene.builtMs = clock_ms();
+        scene.builtP2 = now.p2;
+        lastBuilt = scene.builtMs;
         scene.building += scene.builtMs - start;
         ++scene.timed;
         if (!placed || scene.placedFor != frame) return;
@@ -421,7 +438,7 @@ void on_build_frame() {
             back.pose.position = scene.p2;
             nextPublishScene(&back);
         }
-        const double hold = coop_scene::hold_ms(mode);
+        const double hold = coop_scene::hold_ms(mode, scene.usual, scene.last);
         if (mode == coop_scene::Mode::Off || !scene.copies.found() || (hold > 0.0 && !keeper.after(frame, hold))) restore_scene();
     }
 }
@@ -1450,11 +1467,6 @@ bool Start(const void* api, Log logger, std::string& why) {
 }
 
 void Publish(FrameInput input) {
-    if (sceneMode.load() == static_cast<int>(coop_scene::Mode::Script)) {
-        std::lock_guard lock(scene.mutex);
-        // Only once his frame is built.
-        if (scene.placedFor && scene.placedFor <= built.load()) put_back(scene.placedFor);
-    }
     std::lock_guard lock(stateMutex);
     shared = std::move(input);
     publishedAt = GetTickCount64();
@@ -1474,6 +1486,7 @@ void start_counting() {
     scene.before = scene.building = scene.after = scene.publishedMs = scene.builtMs = 0.0;
     scene.timed = 0;
     scene.logged = false;
+    scene.usual = scene.last = 0.0;
 }
 } // namespace
 
@@ -1489,6 +1502,22 @@ void SeeEveryone(bool on) {
     if (on) log("split screen: first use of P2's direction in the world");
     std::lock_guard lock(scene.mutex);
     start_counting();
+}
+
+bool WatchReaders() {
+    std::uintptr_t spot = 0;
+    {
+        std::lock_guard lock(scene.mutex);
+        if (status.load() != Status::Live) return false;
+        scene.copies.each(0, [&](std::uintptr_t at, bool packed) { if (packed && !spot) spot = at; });
+    }
+    if (!spot || !readable(image, sizeof(IMAGE_DOS_HEADER))) return false;
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(image + reinterpret_cast<const IMAGE_DOS_HEADER*>(image)->e_lfanew);
+    std::uintptr_t end = image + 0x10000000;
+    if (readable(reinterpret_cast<std::uintptr_t>(nt), sizeof(*nt)) && nt->OptionalHeader.SizeOfImage) end = image + nt->OptionalHeader.SizeOfImage;
+    return coop_watch::start(spot, image, end,
+        [] { return static_cast<std::uint32_t>(std::max(0.0, (clock_ms() - lastBuilt.load()) * 1000.0)); },
+        [] { return scenePlaced.load(); }, [](const char* line) { log("split screen: %s", line); });
 }
 
 // Whether the next frame the engine builds is P2's.
@@ -1536,6 +1565,7 @@ void Release() {
 }
 
 void Shutdown() {
+    coop_watch::stop();
     if (host) {
         Release();
         remove_hooks();
