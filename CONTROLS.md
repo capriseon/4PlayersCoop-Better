@@ -61,6 +61,9 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Directional switch | Q / E | Flick right stick | Flick right stick |
 | Jog while aiming | — | Hold A | Hold Cross |
 | Switch between head and body while aiming | — | Click L3 | Click L3 |
+| Switch between look aim and lock-on while aiming | — | Click R3 | Click R3 |
+
+**Look aim.** The gun follows the camera: turn with the right stick, and shots go where you look. The crosshair gently takes anyone near it and lets go when you look away. It is off by default. Switch with R3 while aiming, or under **Weapons & pickups → P1 look aim**. The choice is saved.
 
 ## P2–P4 Keyboard & Mouse
 

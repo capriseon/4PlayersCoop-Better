@@ -1858,6 +1858,32 @@ void test_mouse_aim() {
     keyboardMock = nullptr;
 }
 
+void test_look_aim() {
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    const Ref player{99, 1}, ahead{99, 2}, side{99, 3};
+    const std::vector<CloneSlot> clones;
+    const Vec3 self{0, 0, 0};
+    mock.peds = {{player, self}, {ahead, {0.6f, 10, 0}}, {side, {9, 3, 0}}};
+    skinCandidates = {player, ahead, side};
+    ProtagonistCombatState state;
+    std::uint64_t now = 1000;
+    const auto look = [&](float degrees, float pitch = kLevelLookPitch) { // Clockwise from north.
+        const float angle = degrees * kPi / 180.0f;
+        now += 100;
+        return update_look_lock(state, player, self, std::sin(angle), std::cos(angle), pitch, clones, false, false, false, false, now);
+    };
+    expect(same(look(0), ahead) && state.lookCursor, "Looking in someone's general direction takes them.");
+    expect(!valid(look(-60)), "Looking away lets go at once and fires freely.");
+    expect(same(look(71), side) && same(look(0), ahead), "Turning the camera moves from one target to the next.");
+    const Vec3 level = look_point(self, 0, 1, kLevelLookPitch, 25), up = look_point(self, 0, 1, kLevelLookPitch + 0.3f, 25),
+        down = look_point(self, 0, 1, -1.5f, 25);
+    expect(std::fabs(level.z - 0.45f) < 0.001f && up.z > 7.0f && down.z < 0.0f && down.z > -13.0f && level.y == 25.0f,
+           "The resting camera fires level, and looking up or down tilts the shot within limits.");
+    skinCandidates.clear();
+    keyboardMock = nullptr;
+}
+
 void test_weapon_slots() {
     using Slot = coop_keyboard::WeaponSlot;
     const std::uint32_t pistol = 0x5875B5DCu, magnum = 0x63900E61u, rifle = 0x298D4E30u;
@@ -3134,6 +3160,7 @@ int main(int argc, char** argv) {
     test_keyboard_movement();
     test_keyboard_fallbacks();
     test_mouse_aim();
+    test_look_aim();
     test_weapon_slots();
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
     expect(pad.wButtons == (kXInputLeftThumb | kXInputY) &&

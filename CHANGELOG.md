@@ -17,6 +17,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
 - A downed keyboard player holds E to get up. Players out of view get a tag at the edge of the screen.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
+- P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
 - Every key can be changed with `key_...` lines in `coop.ini`.
 - The mouse buttons aim at a crosshair that follows the cursor. C and G keep the automatic lock. Set `mouse_aim = off` in `coop.ini` to restore the old mouse behavior.
 

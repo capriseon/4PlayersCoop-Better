@@ -499,6 +499,10 @@ struct ProtagonistCombatState {
     bool targetingModeSet = false;
     bool aimAtHead = false, prevHeadToggle = false;
     std::optional<Vec3> aimPoint; // Set while the head is the target.
+    // Look aim: the camera points the gun, and the right stick only turns the camera.
+    std::optional<coop_input::Cursor> lookCursor;
+    std::uint64_t nextLookScanMs = 0;
+    bool prevLookToggle = false;
     coop_keyboard::HitMarker hitMarker{};
 };
 
@@ -3165,6 +3169,37 @@ void append_key_help(shvi::ui::DrawList& out, const coop_keyboard::Bindings& bin
     line("6 7 8 9", "Sniper, heavy, melee, throwable");
 }
 
+// P1's look aim. The gameplay camera rests tilted down by this much, which is a level shot.
+constexpr float kLevelLookPitch = -0.20f;
+
+Vec3 look_point(Vec3 from, float dx, float dy, float cameraPitch, float distance) {
+    const float pitch = clampf(cameraPitch - kLevelLookPitch, -0.45f, 0.70f);
+    return {from.x + dx * distance, from.y + dy * distance, from.z + 0.45f + std::tan(pitch) * distance};
+}
+
+// Works like the mouse: the crosshair sits where P1 looks and gently takes whoever is near it.
+Ref update_look_lock(ProtagonistCombatState& state, Ref player, Vec3 pos, float dx, float dy, float cameraPitch,
+                     const std::vector<CloneSlot>& clones, bool hasIsDead, bool friendlyFireEnabled, bool humansOnly,
+                     bool hasSight, std::uint64_t now) {
+    constexpr float kCrosshairDistance = 12.0f, kAspect = 16.0f / 9.0f;
+    coop_input::Cursor cursor{0.0f, 0.0f, kAspect};
+    const bool shown = A::GET_SCREEN_COORD_FROM_WORLD_COORD(look_point(pos, dx, dy, cameraPitch, kCrosshairDistance),
+                                                            shvi_p2u(&cursor.x), shvi_p2u(&cursor.y)) && dispatched();
+    if (!shown || !std::isfinite(cursor.x) || !std::isfinite(cursor.y)) {
+        state.lookCursor.reset();
+        state.aimLock = {};
+        return {};
+    }
+    state.lookCursor = cursor;
+    const bool lockValid = is_valid_combat_target(state.aimLock, player, pos, 49.0f, player, clones,
+                                                  hasIsDead, friendlyFireEnabled, humansOnly);
+    if (lockValid && now < state.nextLookScanMs) return state.aimLock;
+    state.nextLookScanMs = now + 50;
+    state.aimLock = find_mouse_target({cursor, dx, dy}, lockValid ? state.aimLock : Ref{}, player, pos, 45.0f, player, clones,
+                                      hasIsDead, friendlyFireEnabled, humansOnly, hasSight);
+    return state.aimLock;
+}
+
 struct TraversalNatives {
     bool climb = false, jump = false, probe = false, cover = false;
     bool jumping = false, climbing = false, vaulting = false, falling = false;
@@ -4846,6 +4881,8 @@ void run(void*) {
     auto phoneCameraMode = coop_phone::parse(load_coop_setting(coopIni, coop_phone::setting));
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
+    bool lookAimSetting = coop_setting_is(coopIni, "p1_look_aim", "on");
+    std::uint64_t aimModeNoticeUntilMs = 0;
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -5752,6 +5789,7 @@ void run(void*) {
                 view.ammoDisplay = ammoDisplay;
                 view.infiniteAmmo = infiniteAmmo;
                 view.mouseAim = mouseAimSetting;
+                view.lookAim = lookAimSetting;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
                 view.testingEnabled = testingEnabled;
@@ -5907,6 +5945,12 @@ void run(void*) {
                         }
                         if (!save_coop_setting(coopIni, "infinite_ammo", infiniteAmmo ? "on" : "off"))
                             set_status("Infinite Ammo changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleLookAim:
+                        lookAimSetting = !lookAimSetting;
+                        protCombat.aimLock = {};
+                        if (!save_coop_setting(coopIni, "p1_look_aim", lookAimSetting ? "on" : "off"))
+                            set_status("Look aim changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleMouseAim:
                         mouseAimSetting = !mouseAimSetting;
@@ -7414,6 +7458,7 @@ void run(void*) {
             bool pFireInput = false;
             protCombat.usingKeyboard = (protActiveDev == InputDevice::Keyboard);
             bool switchLeftDown = false, switchRightDown = false;
+            bool lookToggleDown = false; // R3 while aiming.
             bool jog = false, headDown = false; // On foot: hold A/Cross to jog, click L3 for the head.
             if (protActiveDev == InputDevice::Keyboard) {
                 const bool ctrl = key_down(kVkCtrl);
@@ -7438,6 +7483,8 @@ void run(void*) {
                     switchRightDown = (gp.wButtons & kXInputRightShoulder) != 0;
                     jog = (gp.wButtons & kXInputA) != 0;
                     headDown = (gp.wButtons & (kXInputLeftThumb | kXInputRightThumb)) == kXInputLeftThumb;
+                    lookToggleDown = (gp.wButtons & (kXInputRightThumb | kXInputLeftThumb | kXInputLeftShoulder |
+                                                     kXInputRightShoulder)) == kXInputRightThumb;
                 }
             } else if (protActiveDev == InputDevice::Joy0 || protActiveDev == InputDevice::Joy1 ||
                        protActiveDev == InputDevice::Joy2 || protActiveDev == InputDevice::Joy3) {
@@ -7453,6 +7500,7 @@ void run(void*) {
                     switchRightDown = (winmmPads[j].state.dwButtons & (1u << 5)) != 0;
                     jog = (winmmPads[j].state.dwButtons & (1u << 1)) != 0;
                     headDown = (winmmPads[j].state.dwButtons & ((1u << 10) | (1u << 11))) == (1u << 10);
+                    lookToggleDown = (winmmPads[j].state.dwButtons & ((1u << 4) | (1u << 5) | (1u << 10) | (1u << 11))) == (1u << 11);
                 }
             }
             if (assistPassengerAim) {
@@ -7467,6 +7515,18 @@ void run(void*) {
             if (headDown && !protCombat.prevHeadToggle && pAimInput) protCombat.aimAtHead = !protCombat.aimAtHead;
             protCombat.prevHeadToggle = headDown;
             protCombat.aimPoint.reset();
+            protCombat.lookCursor.reset();
+            if (pAimInput && coopCam.active && !assistPassengerAim) {
+                // R3 is free for the toggle while aiming.
+                if (hasDisableControl) A::DISABLE_CONTROL_ACTION(0, 0x9959A6F0u /* INPUT_LOOK_BEHIND */, true);
+                if (lookToggleDown && !protCombat.prevLookToggle) {
+                    lookAimSetting = !lookAimSetting;
+                    protCombat.aimLock = {};
+                    aimModeNoticeUntilMs = tNow + 1800;
+                    if (!save_coop_setting(coopIni, "p1_look_aim", lookAimSetting ? "on" : "off")) set_status("Look aim changed, save failed");
+                }
+            }
+            protCombat.prevLookToggle = lookToggleDown;
 
             if (assistPassengerAim) {
                 // Keep P1's assisted shots independent of the clone's vehicle camera.
@@ -7526,7 +7586,12 @@ void run(void*) {
                 playerPose.update(hasSimulatedAim, protCurWpn, tNow, hasFreeAimCheck);
                 protCombat.wasAiming = true;
                 float pAimDx = camFx, pAimDy = camFy;
-                const Ref target = update_aim_lock(
+                const bool lookAim = lookAimSetting && hasScreenCoord;
+                const float lookPitch = lookAim && hasCamRot ? A::GET_GAMEPLAY_CAM_ROT(2).x : kLevelLookPitch;
+                const Ref target = lookAim
+                    ? update_look_lock(protCombat, player, ppos, camFx, camFy, lookPitch, clones, hasIsDead,
+                                       friendlyFireEnabled, hasHumanPed, hasSight, tNow)
+                    : update_aim_lock(
                     protCombat.aimLock, protCombat.aimStickHeld, player, ppos,
                     pStickR, pStickU, camFx, camFy, camRx, camRy,
                     45.0f, player, clones, hasForward, hasIsDead, friendlyFireEnabled, hasHumanPed,
@@ -7537,6 +7602,7 @@ void run(void*) {
                 protCombat.freeAimUntil = !valid(target) && pFireInput ? tNow + 300 : 0;
                 // When no target is locked, aim horizontally straight ahead (never at the sky!)
                 Vec3 aimPos{ppos.x + pAimDx * 25.0f, ppos.y + pAimDy * 25.0f, ppos.z + 0.45f};
+                if (lookAim && std::isfinite(lookPitch)) aimPos = look_point(ppos, camFx, camFy, lookPitch, 25.0f);
                 if (valid(target)) {
                     const Vec3 tp = target_aim_point(target);
                     if (finite(tp)) aimPos = tp;
@@ -8593,12 +8659,24 @@ void run(void*) {
                     if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
                         coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
-                        if (same(target, protCombat.aimLock)) append_hit_marks(reticles, sx, sy, 16.0f / 9.0f, protCombat.hitMarker, tNow);
+                        if (same(target, protCombat.aimLock) && !protCombat.lookCursor) append_hit_marks(reticles, sx, sy, 16.0f / 9.0f, protCombat.hitMarker, tNow);
                     }
                 };
+                if (coopCam.active && protCombat.wasAiming && protCombat.lookCursor) {
+                    const auto& look = *protCombat.lookCursor;
+                    const bool locked = valid(protCombat.aimLock);
+                    const auto color = locked ? shvi::ui::Color{255, 88, 76, 245} : kPlayerColors[0];
+                    coop_menu::Menu::AppendReticle(reticles, look.x, look.y, color,
+                                                   ammoDisplay ? indicators.slots[0].ammo.c_str() : "");
+                    append_hit_marks(reticles, look.x, look.y, look.aspect, protCombat.hitMarker, tNow);
+                }
+                if (tNow < aimModeNoticeUntilMs) {
+                    reticles.push_back({shvi::ui::DrawCmd::Text, 0.44f, 0.80f, 0, 0, kPlayerColors[0],
+                                        lookAimSetting ? "P1: Look aim" : "P1: Lock-on aim"});
+                }
                 if ((coopCam.active || assistPassengerAim) && valid(protCombat.aimLock)) {
                     append_lock_reticle(protCombat.aimLock, {80, 235, 255, 235},
-                                        assistPassengerAim ? "P1" : protCombat.aimPoint ? "P1 HEAD" :
+                                        assistPassengerAim ? "P1" : protCombat.aimPoint ? "P1 HEAD" : protCombat.lookCursor ? "P1" :
                                         protCombat.usingKeyboard ? "P1 [Q/E]" : "P1 [LB/RB]", protCombat.aimPoint);
                 }
                 for (const auto& c : clones) {

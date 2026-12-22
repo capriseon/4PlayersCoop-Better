@@ -25,7 +25,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -96,6 +96,7 @@ struct View {
     bool ammoDisplay = true;
     bool infiniteAmmo = false;
     bool mouseAim = true;
+    bool lookAim = false;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
     bool testingEnabled = false;
@@ -111,7 +112,7 @@ struct View {
             clonePickupsEnabled == other.clonePickupsEnabled &&
             sharePickupsEnabled == other.sharePickupsEnabled &&
             healthBars == other.healthBars && ammoDisplay == other.ammoDisplay &&
-            infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim &&
+            infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && lookAim == other.lookAim &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -290,6 +291,9 @@ public:
         Button(weapons, "Share P2-P4 pickups", {Operation::ToggleSharePickups})
             .Tag(view.sharePickupsEnabled ? "Team" : "Individual", view.sharePickupsEnabled ? kTagOn : kTagMuted)
             .Hint("Pass items picked up by another player to P1 and other players");
+        Button(weapons, "P1 look aim", {Operation::ToggleLookAim})
+            .Tag(view.lookAim ? "On" : "Off", view.lookAim ? kTagOn : kTagMuted)
+            .Hint("Aim where you look instead of locking on. R3 while aiming also switches");
         Button(weapons, "Keyboard mouse aim", {Operation::ToggleMouseAim})
             .Tag(view.mouseAim ? "On" : "Off", view.mouseAim ? kTagOn : kTagMuted)
             .Hint("P2-P4 on keyboard aim at the mouse. Off: automatic lock on every button");
