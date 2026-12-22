@@ -43,10 +43,9 @@ Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A 
 Open **F8 → Find teammates**:
 
 - **Screen tags**: a tag at the edge of the screen points to a teammate and shows the distance. Choose **Off screen** (default), **Always** or **Off**.
-- **Minimap blips**: P2–P4 appear on the game's own map and minimap. Off by default while a crash report is open. A downed teammate stays marked. If the game closes while they are starting, they switch themselves off.
 - **X-ray**: draws teammates through walls, faint in plain sight and bright when something is in the way. Off by default.
 
-The choices are saved as `teammate_tags`, `teammate_blips` and `teammate_xray` in `coop.ini`.
+The choices are saved as `teammate_tags` and `teammate_xray` in `coop.ini`.
 
 ## Split Screen (experimental)
 
@@ -96,7 +95,7 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
 - **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
 - **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
 - **Drag bodies**, **Hostages (test)**: see the keys below. With a body P2 only walks. People with their hands up run after about 12 seconds in which neither of you watches them. Tied ones stay.
-- **Safe house (test)**: stand together on foot and pick **Crew → Safe house → Make this our safe house**. It gets a blip and is there again next time. At home together, on foot and with nobody fighting you:
+- **Safe house (test)**: stand together on foot and pick **Crew → Safe house → Make this our safe house**. It is there again next time. At home together, on foot and with nobody fighting you:
   - Both of you rest until you are well, and ammo fills up, once every few minutes.
   - The car you came in is fixed and washed when it stands within about 35 m.
   - The police give up after 15 seconds per star. The countdown starts again when somebody fights you or you go out.
@@ -104,14 +103,14 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
   - The board shows your jobs, races and who carried. **Show the board** brings it back.
   - **Rest until the evening** and **Rest until the morning** put the clock at 22:00 or 7:00.
 
-  Everything is kept in `coop_house.txt` next to `coop.ini`. Each part is tried by itself the first time. If the game closes then, only that part is off (`house_blip`, `house_ammo`, `house_police`, `house_clock`, `house_car` or `house_look` in `coop.ini`). Switching the safe house off and on again tries it once more.
+  Everything is kept in `coop_house.txt` next to `coop.ini`. Each part is tried by itself the first time. If the game closes then, only that part is off (`house_ammo`, `house_police`, `house_clock`, `house_car` or `house_look` in `coop.ini`). Switching the safe house off and on again tries it once more.
 - **Contracts (test)**: **Crew → Contracts → Get a contract**. A contract is a place and a way to do it. Whatever the place guards is yours either way. Doing it as asked gives a small bonus on top, ten points more on the job's score, and a harder contract next time.
   - **Where:** P1's waypoint on the map, else the place P2 marked in the last minute and a half, else a place from the book. Any group of three or more guards you pass gets in the book by itself.
   - **What:** take out a number of guards (mark them first), P2 carries a number of things home, or bring a parked car from there home. Things and cars only come up where they have been seen.
   - **How:** both of you take some out, unnoticed, nobody else hurt, or the car in good shape. Unnoticed means that no guard goes for either of you. A gun with a suppressor is fine.
   - What P2 puts in his bag for a contract stays there until you are home together. Without a safe house, getting away from there is enough.
   - If it goes wrong you keep the haul. Get more than 300 m away and the contract is on again.
-  - The bonus lies at P1's feet at home. The choice of places, the level and what you brought home are kept in `coop_house.txt`. Parts that were new when the game closed are off afterwards (`contract_people`, `contract_goods`, `contract_blip`, `contract_waypoint`).
+  - The bonus lies at P1's feet at home. The choice of places, the level and what you brought home are kept in `coop_house.txt`. Parts that were new when the game closed are off afterwards (`contract_people`, `contract_goods`, `contract_waypoint`).
 - **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
 
 ## P1 Native Controls
