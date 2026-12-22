@@ -1516,6 +1516,7 @@ void test_key_bindings() {
     press({kVkCtrl, '6'});
     expect(!press({}).crouchPressed, "A Ctrl shortcut does not.");
     expect(press({'Z'}).crouchPressed && !press({'Z'}).crouchPressed, "Z crouches once per press.");
+    expect(press({0x04}).markPressed && !press({0x04}).markPressed, "The middle mouse button marks once per press.");
     const auto moving = press({kVkCtrl, 'W', kVkF});
     expect(moving.moveFwd == 1.0f && !moving.vehicleDown, "Ctrl keeps movement and holds back everything else.");
     expect(press({kVkTab}).nextWeaponDown && !press({kVkTab, kVkAlt}).nextWeaponDown, "Alt+Tab is not a weapon change.");
@@ -1923,6 +1924,30 @@ void test_find_teammates() {
     keyboardMock = nullptr;
 }
 
+void test_marks() {
+    using coop_marks::Board;
+    using coop_marks::TapOrHold;
+    Board board;
+    expect(board.toggle(1, 1) == Board::Change::Added && board.toggle(2, 1) == Board::Change::Added &&
+           board.toggle(3, 1) == Board::Change::Added && board.marks()[2].number == 3, "Marks are numbered.");
+    expect(board.toggle(2, 1) == Board::Change::Removed && board.toggle(4, 1) == Board::Change::Added &&
+           board.marks()[2].number == 2 && board.marks()[1].number == 3, "A freed number is used again and others keep theirs.");
+    board.update(1000, [](coop_marks::Mark& mark) { mark.alert = mark.lo == 3; return mark.lo != 1; });
+    expect(board.marks().size() == 2 && board.alerted() == 1, "The dead leave the board, and noticing shows.");
+    board.update(1100, [](coop_marks::Mark&) { return false; });
+    expect(board.marks().size() == 2, "Checks are spaced out.");
+    for (std::uint64_t i = 10; i < 30; ++i) board.toggle(i, 1);
+    expect(board.marks().size() == Board::kMax && board.toggle(99, 1) == Board::Change::Full, "The board has a limit.");
+
+    using Result = TapOrHold::Result;
+    TapOrHold button;
+    expect(button.update(true, 1000, 450) == Result::None && button.update(false, 1100, 450) == Result::Tap &&
+           button.update(false, 1110, 450) == Result::None, "A short press is a tap.");
+    expect(button.update(true, 2000, 450) == Result::None && button.update(true, 2450, 450) == Result::Hold &&
+           button.update(true, 2900, 450) == Result::None && button.update(false, 3000, 450) == Result::None,
+           "A long press is a hold, once, and not also a tap.");
+}
+
 void test_look_aim() {
     KeyboardMock mock;
     keyboardMock = &mock;
@@ -1945,6 +1970,48 @@ void test_look_aim() {
         down = look_point(self, 0, 1, -1.5f, 25);
     expect(std::fabs(level.z - 0.45f) < 0.001f && up.z > 7.0f && down.z < 0.0f && down.z > -13.0f && level.y == 25.0f,
            "The resting camera fires level, and looking up or down tilts the shot within limits.");
+
+    // The trigger reaches further for a moment, and what it takes stays while the camera rests.
+    using coop_aim::Assist;
+    mock.peds = {{player, self}, {ahead, {2.6f, 10, 0}}}; // About 15 degrees to the right.
+    const auto aim = [&](Assist assist, float degrees, bool trigger, std::uint64_t step = 60) {
+        const float angle = degrees * kPi / 180.0f;
+        now += step;
+        if (trigger) state.magnet.snap(now, coop_aim::kSnapMs);
+        return update_look_lock(state, player, self, std::sin(angle), std::cos(angle), kLevelLookPitch, clones, false,
+                                false, false, false, now, assist);
+    };
+    state = {};
+    expect(!valid(aim(Assist::Normal, -6, false)), "Without the trigger, 21 degrees off is out of reach.");
+    expect(!valid(aim(Assist::Light, 0, true)), "Light never snaps.");
+    state = {};
+    expect(same(aim(Assist::Normal, 0, true), ahead), "Pulling the trigger grabs someone nearby.");
+    bool kept = true;
+    for (int i = 0; i < 20; ++i) kept &= same(aim(Assist::Normal, 0, false), ahead);
+    expect(kept, "The grabbed target stays after the snap ends.");
+    expect(!valid(aim(Assist::Normal, -60, false)), "Looking right away still lets go at once.");
+    state = {};
+    aim(Assist::Normal, 0, true);
+    aim(Assist::Normal, 0, false, 400);
+    expect(same(aim(Assist::Normal, -8, false), ahead) && !valid(aim(Assist::Normal, -8, false, 300)),
+           "Drifting off lets go after a moment.");
+
+    coop_aim::Vibration vibration;
+    expect(!vibration.update(0, 0, 0, false, 1000), "Nothing to feel yet.");
+    const auto shot = vibration.update(1016, 0, 0, false, 1016), heavy = vibration.update(1100, 0, 0, true, 1100),
+        hit = vibration.update(1200, 1360, 0, false, 1200), kill = vibration.update(1300, 1360, 1750, false, 1300);
+    expect(shot && heavy && hit && kill && shot->strength < hit->strength && hit->strength < kill->strength &&
+           heavy->strength > shot->strength, "Hits feel stronger than shots, and kills strongest.");
+    expect(!vibration.update(1350, 1360, 1750, false, 1350) && vibration.update(1500, 1360, 1750, false, 1500),
+           "A kill is felt to its end.");
+    expect(coop_aim::parse("strong") == Assist::Strong && coop_aim::parse("") == Assist::Normal &&
+           coop_aim::next(Assist::Strong) == Assist::Light, "Aim assist defaults to normal and cycles.");
+    coop_aim::Glide glide;
+    glide.update(0.2f, 0.2f, 0.016f);
+    glide.update(0.6f, 0.2f, 0.016f);
+    const bool sliding = glide.x > 0.2f && glide.x < 0.5f;
+    for (int i = 0; i < 40; ++i) glide.update(0.6f, 0.2f, 0.016f);
+    expect(sliding && std::fabs(glide.x - 0.6f) < 0.001f, "The crosshair slides onto a target and settles there.");
     skinCandidates.clear();
     keyboardMock = nullptr;
 }
@@ -3226,6 +3293,7 @@ int main(int argc, char** argv) {
     test_keyboard_fallbacks();
     test_mouse_aim();
     test_find_teammates();
+    test_marks();
     test_look_aim();
     test_weapon_slots();
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});

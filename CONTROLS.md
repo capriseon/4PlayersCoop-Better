@@ -71,9 +71,16 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Directional switch | Q / E | Flick right stick | Flick right stick |
 | Jog while aiming | — | Hold A | Hold Cross |
 | Switch between head and body while aiming | — | Click L3 | Click L3 |
-| Switch between look aim and lock-on while aiming | — | Click R3 | Click R3 |
+| Mark the target for the team while aiming | — | Click R3 | Click R3 |
+| Switch between look aim and lock-on while aiming | — | Hold R3 | Hold R3 |
 
-**Look aim.** The gun follows the camera: turn with the right stick, and shots go where you look. The crosshair gently takes anyone near it and lets go when you look away. It is off by default. Switch with R3 while aiming, or under **Weapons & pickups → P1 look aim**. The choice is saved.
+**Look aim.** The gun follows the camera: turn with the right stick, and shots go where you look. The crosshair gently takes anyone near it and lets go when you look away. It is off by default. Hold R3 while aiming to switch, or under **Weapons & pickups → P1 look aim**. The choice is saved.
+
+**Aim assist.** Pulling the aim trigger grabs someone near where you look, and a kill reaches for the next target. The crosshair slides onto the target and stays with them while the camera rests. **Weapons & pickups → P1 aim assist** sets the strength: Light (no grab), Normal or Strong. It applies to look aim.
+
+**Marks.** P1 and a keyboard player can mark up to nine people. Everyone sees the marks, through walls too: yellow while they have not noticed the team, red once they have. The line at the top of the screen counts both. A mark goes away when the person is down.
+
+**Vibration.** With Dynamic Camera, P1's controller vibrates for each shot, stronger for a hit and strongest for a kill. Turn it off under **Weapons & pickups → P1 vibration**.
 
 ## P2–P4 Keyboard & Mouse
 
@@ -86,6 +93,9 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Take or leave cover | Q outside aim, next to a wall, vehicle or object |
 | Aim / fire at the cursor | Right / left mouse button |
 | Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8) |
+| Silent takedown | Fists or a melee weapon, left mouse button close behind someone who has not noticed the team |
+| Mark an enemy for the team | Middle mouse button on them. Again removes the mark |
+| Take a downed enemy's gun | E next to them |
 | Crouch | Tap Ctrl, or Z |
 | Aim / fire with the automatic lock | C / G |
 | Previous / next target | Hold right mouse button or C, then tap Q / E |
@@ -109,7 +119,7 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 
 **Weapon keys.** Press the same number again to step through weapons of that kind. Number keys work on foot and as a passenger.
 
-**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
+**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
 
 **Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 

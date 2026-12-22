@@ -19,7 +19,7 @@ inline constexpr char direct_walk_setting[] = "keyboard_direct_walk";
 // key when they never apply at the same time, like cover and previous target.
 enum class Action {
     Forward, Back, Left, Right, Sprint, Walk, Jump, Cover, Aim, Fire, LockAim, LockFire,
-    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, Crouch, CatchUp, Help, Count
+    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, Crouch, Mark, CatchUp, Help, Count
 };
 
 struct Binding {
@@ -39,6 +39,7 @@ inline constexpr std::array<Binding, static_cast<std::size_t>(Action::Count)> de
     {"key_interact", "Pick up / hold to get up", 'E'}, {"key_vehicle", "Enter / exit vehicle", 'F'},
     {"key_next_weapon", "Next weapon (or wheel)", 0x09}, {"key_last_weapon", "Last weapon", 'X'},
     {"key_reload", "Reload", 'R'}, {"key_crouch", "Crouch (or tap Ctrl)", 'Z'},
+    {"key_mark", "Mark an enemy for the team", 0x04},
     {"key_catch_up", "Hold: catch up with P1", 'T'},
     {"key_help", "Hold: show this list", 'H'},
 }};

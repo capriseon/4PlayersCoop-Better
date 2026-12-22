@@ -19,6 +19,9 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - A downed keyboard player holds E to get up.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
+- P1 aim assist (Light, Normal, Strong): the trigger grabs a nearby target, kills lead to the next one, and the crosshair slides instead of jumping. P1's controller vibrates for shots, hits and kills.
+- Marks for planning together: P1 clicks R3 while aiming, keyboard players use the middle mouse button. Marks show through walls and turn red once that person has noticed the team. Holding R3 now switches P1's aim mode.
+- Keyboard players take someone down silently from behind, and take a downed enemy's gun with E. A gun picked up from the ground is drawn at once.
 - Every key can be changed with `key_...` lines in `coop.ini`.
 - The mouse buttons aim at a crosshair that follows the cursor. C and G keep the automatic lock. Set `mouse_aim = off` in `coop.ini` to restore the old mouse behavior.
 
