@@ -842,7 +842,7 @@ void test_dead_clone() {
     view.hasClones = true;
     view.cameraAvailable = true;
     menu.Update(view);
-    for (int i = 0; i < 12; ++i) menu.Handle(Action::Down); // P2 -> Revive
+    for (int i = 0; i < 13; ++i) menu.Handle(Action::Down); // P2 -> Revive
     const auto mode = menu.Handle(Action::Select);
     expect(mode && mode->operation == coop_menu::Operation::ToggleCloneRevive,
            "The main menu must expose the Manual/Auto revive option.");
@@ -1872,6 +1872,107 @@ void test_mouse_aim() {
     keyboardMock = nullptr;
 }
 
+void test_split_screen() {
+    using namespace coop_split;
+    expect(parse_mode("") == Mode::Off && parse_mode("apart") == Mode::Apart && parse_layout("junk") == Layout::Sides &&
+           next(Mode::Always) == Mode::Off && parse_speed("") == 100 && parse_speed("9999") == 400 && parse_speed("x") == 100 &&
+           next_speed(200) == 50 && next_speed(100) == 125, "Split screen is off unless chosen, and bad settings are harmless.");
+
+    for (const Layout layout : {Layout::Sides, Layout::Stacked, Layout::Whole}) {
+        for (int eye = 0; eye < 2; ++eye) {
+            const Pane at = pane(layout, eye);
+            expect(std::fabs(at.screen.w / at.source.w - at.screen.h / at.source.h) < 1e-5f, "Pictures are never stretched.");
+            expect(at.screen.x >= 0 && at.screen.y >= 0 && at.screen.x + at.screen.w <= 1.0001f && at.screen.y + at.screen.h <= 1.0001f &&
+                   at.source.x >= 0 && at.source.y >= 0 && at.source.x + at.source.w <= 1.0001f && at.source.y + at.source.h <= 1.0001f,
+                   "Panes stay inside the window and the frame.");
+            expect(std::fabs(at.map_x(0.5f) - (at.screen.x + at.screen.w / 2)) < 1e-5f &&
+                   std::fabs(at.map_y(0.5f) - (at.screen.y + at.screen.h / 2)) < 1e-5f, "The crosshair is in the middle of its pane.");
+        }
+        const Rect a = pane(layout, 0).screen, b = pane(layout, 1).screen;
+        expect(a.x + a.w <= b.x + 1e-5f || a.y + a.h <= b.y + 1e-5f, "Panes do not overlap.");
+    }
+    float x = 0.45f, y = 0.5f, w = 0.4f, h = 0.1f;
+    expect(into_pane(pane(Layout::Sides, 0), x, y, w, h) && std::fabs(x - 0.2f) < 1e-5f && x + w <= 0.5001f, "Boxes are cut at the edge of the pane.");
+    x = 0.05f, y = 0.5f, w = 0.1f, h = 0.1f;
+    expect(!into_pane(pane(Layout::Sides, 1), x, y, w, h), "Things outside the picture are dropped.");
+
+    const View ahead = View::from_angles({0, 0, 2}, 0.0f, 0.0f, 60.0f, 2.0f);
+    expect(ahead.project({0, 10, 2}, x, y) && std::fabs(x - 0.5f) < 1e-5f && std::fabs(y - 0.5f) < 1e-5f, "Straight ahead is the middle.");
+    expect(ahead.project({1, 10, 3}, x, y) && x > 0.5f && y < 0.5f && !ahead.project({0, -1, 2}, x, y), "Right is right, up is up, behind is nowhere.");
+    expect(ahead.project({0, 10, 2 + 10 * std::tan(30 / kDegrees)}, x, y) && std::fabs(y) < 1e-4f, "The lens is vertical.");
+    const View turned = View::from_angles({5, 6, 7}, 1.1f, -0.4f, 60.0f, 2.0f);
+    const auto point = turned.along(25.0f);
+    expect(turned.project(point, x, y) && std::fabs(x - 0.5f) < 1e-4f && std::fabs(y - 0.5f) < 1e-4f, "The aim line runs through the crosshair.");
+    const auto dot = [](Point3 a, Point3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    expect(std::fabs(dot(turned.right, turned.up)) < 1e-5f && std::fabs(dot(turned.forward, turned.up)) < 1e-5f &&
+           std::fabs(dot(turned.up, turned.up) - 1) < 1e-5f && turned.up.z > 0, "The camera is square and upright.");
+    expect(widen(50, 1.0f) == 50 && widen(50, 1.22f) > 58 && widen(85, 3) <= 88, "The wider lens stays sane.");
+
+    const auto open = [](Point3, Point3) { return 1.0f; };
+    FollowCamera camera;
+    camera.start(0.0f);
+    View view = camera.place({0, 0, 1}, false, false, 0.016f, 1.0f, 1.78f, open);
+    expect(view.position.y < -2.5f && view.position.x > 0.2f && view.forward.y > 0.9f, "The camera starts behind the right shoulder.");
+    camera.look(200, 0, 1.0f, false, 0.016f);
+    expect(camera.yaw < -0.3f, "Mouse right turns right.");
+    const float level = camera.pitch;
+    camera.look(0, 100, 1.0f, false, 0.016f);
+    expect(camera.pitch < level, "Mouse down looks down.");
+    camera.look(0, -100000, 1.0f, false, 0.016f);
+    expect(camera.pitch == FollowCamera::kMaxPitch, "The camera cannot turn over.");
+    camera.start(0.0f);
+    camera.place({0, 0, 1}, false, false, 0.016f, 1.0f, 1.78f, open);
+    camera.place({0, 0, 1}, false, false, 0.016f, 1.0f, 1.78f, [](Point3, Point3) { return 0.4f; });
+    const float squeezed = camera.distance;
+    camera.place({0, 0, 1}, false, false, 0.016f, 1.0f, 1.78f, open);
+    expect(squeezed < 1.4f && squeezed > 0.3f && camera.distance > squeezed && camera.distance < 2.0f, "Walls pull it in at once, and it eases back.");
+    camera.start(2.0f);
+    for (int i = 0; i < 400; ++i) {
+        camera.look(0, 0, 1, false, 0.016f);
+        camera.trail(0.5f, true, 0.016f);
+    }
+    expect(std::fabs(camera.yaw - 0.5f) < 0.05f, "While driving it swings back behind the car.");
+
+    ApartGate gate;
+    expect(!gate.update(20) && gate.update(25) && gate.update(18) && !gate.update(14) && !gate.update(20), "Splitting and joining do not flicker.");
+
+    const auto thumb = [](int shade, int noise) {
+        Thumb out;
+        for (std::size_t i = 0; i < out.size(); ++i) out[i] = static_cast<std::uint8_t>(shade + (i * 7 + static_cast<std::size_t>(noise) * 3) % 5);
+        return out;
+    };
+    for (const int parity : {0, 1}) {
+        EyeTracker eyes;
+        eyes.settle(thumb(60, 0));
+        eyes.begin(100);
+        std::uint64_t n = 100;
+        for (; !eyes.learned() && n < 200; ++n) eyes.sample(n, n < 103 ? thumb(60, 1) : (n & 1) == static_cast<unsigned>(parity) ? thumb(150, 2) : thumb(61, 3));
+        expect(eyes.learned() && eyes.clear() && eyes.eye(100 + static_cast<unsigned>(parity)) == 1, "The frames that look away are P2's.");
+        for (int i = 0; i < 40; ++i, ++n) eyes.sample(n, eyes.eye(n) ? thumb(90, i) : thumb(60, i));
+        expect(eyes.flips() == 0, "A steady game never swaps.");
+        const int before = eyes.eye(n);
+        int wrong = 0;
+        for (int i = 0; i < 20; ++i, ++n) { // One present went missing.
+            const int truth = (static_cast<int>(i) + before + 1) & 1;
+            wrong += eyes.eye(n) != truth;
+            eyes.sample(n, truth ? thumb(90, i) : thumb(60, i));
+        }
+        expect(eyes.flips() == 1 && wrong <= 5, "A lost frame is noticed within a few frames, once.");
+        for (int i = 0; i < 40; ++i, ++n) eyes.sample(n, thumb(75, i));
+        expect(eyes.flips() == 1, "Views that look alike cause no swaps.");
+    }
+
+    PaceCheck pace;
+    std::uint64_t shown = 0, built = 0;
+    PaceCheck::Result result = PaceCheck::Result::Fine;
+    for (int i = 0; i < 400; ++i) result = pace.update(++built, ++shown);
+    expect(result == PaceCheck::Result::Fine, "One present per frame is normal.");
+    pace.reset();
+    bool noticed = false;
+    for (int i = 0; i < 400; ++i) noticed |= pace.update(built += i & 1, ++shown) == PaceCheck::Result::ExtraFrames;
+    expect(noticed, "Generated frames are noticed.");
+}
+
 void test_find_teammates() {
     using namespace coop_locate;
     expect(parse("") == Tags::OffScreen && parse("always") == Tags::Always && parse("off") == Tags::Off &&
@@ -2038,9 +2139,9 @@ void test_parked_car_locks() {
 void test_main_menu_layout() {
     using namespace shvi::ui;
     using coop_menu::Operation;
-    const std::array<const char*, 17> labels{
+    const std::array<const char*, 18> labels{
         "P1", "P2", "P3", "P4", "Reunite team", "Dynamic camera", "Health Bars", "Ammo Display",
-        "Phone (Dynamic Cam)", "Find teammates", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
+        "Phone (Dynamic Cam)", "Find teammates", "Split screen (test)", "Weapons & pickups", "Friendly Fire", "Infinite Ammo", "P2-P4 Revive",
         "Appearance borrowing", "Testing", "Menu shortcut"};
     for (int clones = 0; clones <= 3; ++clones) {
         coop_menu::View view{};
@@ -2050,14 +2151,14 @@ void test_main_menu_layout() {
         coop_menu::Menu menu;
         menu.Update(view);
         menu.Handle(Action::Open);
-        const int total = clones ? 17 : 15;
+        const int total = clones ? 18 : 16;
         auto checkPosition = [&](int n) {
             const auto layout = menu.Layout();
             const auto count = std::to_string(n) + " / " + std::to_string(total);
             expect(std::any_of(layout.begin(), layout.end(), [&](const auto& cmd) { return cmd.text == count; }),
                    "Root counter must track selectable rows only.");
             constexpr const char* headings[]{"P L A Y E R S", "D I S P L A Y", "G A M E P L A Y", "A D V A N C E D"};
-            constexpr int starts[]{0, 5, 10, 14};
+            constexpr int starts[]{0, 5, 11, 15};
             int captions = 0, segments = 0, individual = 0;
             bool footer = false;
             for (const auto& cmd : layout) {
@@ -2075,11 +2176,11 @@ void test_main_menu_layout() {
                 if (cmd.color != Color{255, 255, 255, 76}) continue;
                 const int group = segments / 2;
                 expect(group < 4 && cmd.w > 0 && std::abs(cmd.h - 0.0018f) < 0.000001f &&
-                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 17) + group * 0.018f)) < 0.00001f,
+                       std::abs(cmd.y + cmd.h / 2 - (0.180f + starts[group] * (.444f / 18) + group * 0.018f)) < 0.00001f,
                        "Split dividers must precede the correct rows.");
                 ++segments;
             }
-            expect(individual >= 11 && individual <= 13, "Only selection may hide individual dividers.");
+            expect(individual >= 12 && individual <= 14, "Only selection may hide individual dividers.");
             expect(captions == 4 && segments == 8 && footer, "Headings must fit inside the original list height.");
         };
         if (clones) {
@@ -2101,15 +2202,15 @@ void test_main_menu_layout() {
             if (!clones && (i == 4 || i == 5)) continue;
             checkPosition(++position);
             const auto command = menu.Handle(keys.Map(vk::Return));
-            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 11 || i == 12 || i == 13 || i == 16) {
+            if (i == 4 || i == 5 || i == 6 || i == 7 || i == 8 || i == 12 || i == 13 || i == 14 || i == 17) {
                 const auto expected = i == 4 ? Operation::Reunite : i == 5 ? Operation::Camera :
                     i == 6 ? Operation::CycleHealthBars : i == 7 ? Operation::ToggleAmmoDisplay :
-                    i == 8 ? Operation::CyclePhoneCamera : i == 11 ? Operation::ToggleFriendlyFire :
-                    i == 12 ? Operation::ToggleInfiniteAmmo :
-                    i == 13 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
+                    i == 8 ? Operation::CyclePhoneCamera : i == 12 ? Operation::ToggleFriendlyFire :
+                    i == 13 ? Operation::ToggleInfiniteAmmo :
+                    i == 14 ? Operation::ToggleCloneRevive : Operation::CycleMenuShortcut;
                 expect(command && command->operation == expected, "Root action must match the selected label.");
             } else {
-                expect(!command && menu.IsOnTestingPage() == (i == 15), "Only Testing enables live control.");
+                expect(!command && menu.IsOnTestingPage() == (i == 16), "Only Testing enables live control.");
                 view.cameraSelected = !view.cameraSelected;
                 menu.Update(view);
                 const auto page = menu.Layout();
@@ -2149,7 +2250,7 @@ void test_solo_camera_and_testing() {
     view.clones[1].state = coop_menu::SlotState::Active;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 15; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 16; ++i) menu.Handle(Action::Down);
     menu.Handle(Action::Select);
     menu.Handle(Action::Down);
     const auto control = menu.Handle(Action::Select);
@@ -2181,7 +2282,7 @@ void test_friendly_fire_menu() {
     view.cameraAvailable = true;
     menu.Update(view);
     menu.Handle(Action::Open);
-    for (int i = 0; i < 11; ++i) menu.Handle(Action::Down);
+    for (int i = 0; i < 12; ++i) menu.Handle(Action::Down);
     const auto shows = [&](std::string_view text) {
         const auto layout = menu.Layout();
         return std::any_of(layout.begin(), layout.end(), [text](const auto& cmd) { return cmd.text == text; });
@@ -3214,6 +3315,7 @@ int main(int argc, char** argv) {
     test_keyboard_movement();
     test_keyboard_fallbacks();
     test_mouse_aim();
+    test_split_screen();
     test_find_teammates();
     test_look_aim();
     test_weapon_slots();

@@ -131,6 +131,32 @@ void ConfineCursor(bool confine) {
 }
 
 namespace {
+bool lookHeld = false;
+}
+
+MouseLook TakeMouseLook() {
+    MouseLook out;
+    const HWND window = GetForegroundWindow();
+    RECT client{};
+    if (!GameHasFocus() || !GetClientRect(window, &client) || client.right <= 4 || client.bottom <= 4) {
+        lookHeld = false;
+        return out;
+    }
+    out.aspect = static_cast<float>(client.right) / static_cast<float>(client.bottom);
+    POINT middle{client.right / 2, client.bottom / 2}, point{};
+    if (!ClientToScreen(window, &middle) || !GetCursorPos(&point)) return out;
+    if (lookHeld) {
+        out.x = static_cast<float>(point.x - middle.x);
+        out.y = static_cast<float>(point.y - middle.y);
+    }
+    if (!lookHeld || point.x != middle.x || point.y != middle.y) SetCursorPos(middle.x, middle.y);
+    lookHeld = true;
+    return out;
+}
+
+void ReleaseMouseLook() { lookHeld = false; }
+
+namespace {
 
 HHOOK wheelHook = nullptr;
 DWORD wheelThread = 0;

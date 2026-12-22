@@ -1,0 +1,1149 @@
+// Split screen for GTA VI build 1794606036: engine hooks and the picture made at Present.
+// The hooks sit on top of the ones coop_camera_bridge.inl installs. That bridge passes a call
+// through untouched unless it comes straight from the engine, so the two never both adjust a frame.
+#include "coop_split.h"
+
+#include "minhook/include/MinHook.h"
+#include <shvi/shvi.h>
+
+#include <windows.h>
+#include <d3d12.h>
+#include <d3dcommon.h>
+#include <dxgi1_4.h>
+
+#include <atomic>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+#include <memory>
+#include <mutex>
+#include <type_traits>
+#include <utility>
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#define COOP_RETURN_ADDRESS() _ReturnAddress()
+#else
+#define COOP_RETURN_ADDRESS() __builtin_return_address(0)
+#endif
+
+namespace coop_split {
+namespace {
+
+const shvi_api* host = nullptr;
+Log logLine = nullptr;
+
+template <typename... Args>
+void log(const char* format, Args... args) {
+    if (!logLine) return;
+    char line[256];
+    std::snprintf(line, sizeof(line), format, args...);
+    logLine(line);
+}
+
+std::mutex stateMutex; // Guards everything down to the hooks.
+FrameInput shared;
+std::string failure;
+bool swapAsked = false;
+
+std::atomic<Status> status{Status::Idle};
+std::atomic<bool> alternate{false};     // The engine renders P2 every other frame.
+std::atomic<bool> showDecoy{false};     // P2's frames look away while the frames are being told apart.
+std::atomic<std::uint64_t> publishedAt{0};
+std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
+
+void engage(bool on);
+
+void fail(const char* why) {
+    {
+        std::lock_guard lock(stateMutex);
+        failure = why;
+    }
+    engage(false);
+    alternate = false;
+    status = Status::Failed;
+    log("split screen: stopped (%s)", why);
+}
+
+// ------------------------------------------------------------------ engine hooks
+
+constexpr std::uintptr_t kBuildFrameRva = 0xA81940;
+constexpr std::uintptr_t kPrepareSceneRva = 0x11C68F0;
+constexpr std::uintptr_t kPrepareSceneCallRva = 0xA81AE1;
+constexpr std::uintptr_t kBuildFrustumRva = 0x11C6CA0;
+constexpr std::uintptr_t kBuildFrustumCallRva = 0x11C6C34;
+constexpr std::uintptr_t kApplyViewRva = 0x874E80;
+constexpr std::uintptr_t kPublishCallRva = 0x4A24896;
+constexpr std::uintptr_t kSceneLensScaleRva = 0xAE6EC0;
+constexpr std::uintptr_t kMainViewportOwnerRva = 0xA94D9F0;
+
+struct PackedPosition {
+    float x, y, z;
+    std::int16_t sectorX, sectorY;
+};
+struct alignas(16) EnginePose {
+    float axes[3][4]; // Right, forward, up.
+    PackedPosition position;
+};
+struct alignas(16) EngineCameraInput {
+    EnginePose pose;
+    std::byte lensFields[0x10];
+    float fovDegrees;
+    std::byte extraFields[0x5C];
+};
+static_assert(sizeof(EnginePose) == 0x40);
+static_assert(offsetof(EngineCameraInput, fovDegrees) == 0x50);
+static_assert(sizeof(EngineCameraInput) == 0xB0);
+struct alignas(16) Vector {
+    float lane[4];
+};
+struct alignas(16) FrustumTransform {
+    Vector right, up, backward, origin;
+};
+
+using BuildFrameFn = void (*)();
+using PrepareSceneFn = void (*)(const EnginePose*, float, float, const Vector*);
+using BuildFrustumFn = void (*)(void*, const FrustumTransform*, const Vector*, const Vector*, const Vector*, const Vector*);
+using ApplyViewFn = void (*)(void*, const EngineCameraInput*);
+BuildFrameFn nextBuildFrame = nullptr;
+PrepareSceneFn nextPrepareScene = nullptr;
+BuildFrustumFn nextBuildFrustum = nullptr;
+ApplyViewFn nextApplyView = nullptr;
+
+std::uintptr_t image = 0;
+std::atomic<int> insideHooks{0};
+bool hooked = false;
+struct Patch {
+    std::uintptr_t rva;
+    std::uint8_t bytes[5];
+};
+std::array<Patch, 4> patches{{{kBuildFrameRva, {}}, {kPrepareSceneRva, {}}, {kBuildFrustumRva, {}}, {kApplyViewRva, {}}}};
+
+struct FramePlan {
+    bool p2 = false;
+    View view{};
+    float widening = 1.0f; // P1's lens. The rest of P1's camera is the game's own.
+    float lens = 0.0f;     // The field of view this frame's scene was prepared with.
+};
+// The engine prepares a frame on the thread that builds it.
+thread_local FramePlan* plan = nullptr;
+
+PackedPosition encode(Point3 at) {
+    const auto sector = [](float value) {
+        const float scaled = std::clamp(value / 32.0f, -32768.0f, 32767.0f);
+        return static_cast<std::int16_t>(std::lround(scaled));
+    };
+    PackedPosition out{};
+    out.sectorX = sector(at.x);
+    out.sectorY = sector(at.y);
+    out.x = at.x - 32.0f * out.sectorX;
+    out.y = at.y - 32.0f * out.sectorY;
+    out.z = at.z;
+    return out;
+}
+
+void set_pose(EnginePose& pose, const View& view) {
+    const Point3 rows[3]{view.right, view.forward, view.up};
+    for (int row = 0; row < 3; ++row) {
+        pose.axes[row][0] = rows[row].x;
+        pose.axes[row][1] = rows[row].y;
+        pose.axes[row][2] = rows[row].z;
+        pose.axes[row][3] = 0.0f;
+    }
+    pose.position = encode(view.position);
+}
+
+bool usable(const View& view) {
+    for (const Point3& v : {view.position, view.right, view.forward, view.up})
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) return false;
+    return std::fabs(view.position.x) < 1000000.0f && std::fabs(view.position.y) < 1000000.0f &&
+        view.fov >= 20.0f && view.fov <= 100.0f;
+}
+
+struct Inside {
+    Inside() { insideHooks.fetch_add(1); }
+    ~Inside() { insideHooks.fetch_sub(1); }
+};
+
+void on_build_frame() {
+    Inside guard;
+    const auto frame = built.fetch_add(1) + 1;
+    FramePlan now;
+    if (alternate.load()) {
+        const bool p2 = frame & 1;
+        {
+            std::lock_guard lock(stateMutex);
+            now.view = showDecoy.load() ? shared.decoy : shared.p2;
+            now.widening = widening(shared.layout);
+        }
+        now.p2 = p2 && usable(now.view);
+    }
+    auto* before = plan;
+    plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
+    nextBuildFrame();
+    plan = before;
+}
+
+bool from_engine(void* caller, std::uintptr_t callRva) {
+    return reinterpret_cast<std::uintptr_t>(caller) == image + callRva + 5;
+}
+
+void on_prepare_scene(const EnginePose* pose, float fov, float lensScale, const Vector* focus) {
+    Inside guard;
+    if (!plan || !pose || !from_engine(COOP_RETURN_ADDRESS(), kPrepareSceneCallRva)) {
+        nextPrepareScene(pose, fov, lensScale, focus);
+        return;
+    }
+    EnginePose adjusted = *pose;
+    if (plan->p2) set_pose(adjusted, plan->view);
+    fov = plan->p2 ? plan->view.fov : widen(fov, plan->widening);
+    plan->lens = fov;
+    if (lensScale != 1.0f) lensScale = reinterpret_cast<float (*)(float)>(image + kSceneLensScaleRva)(fov);
+    nextPrepareScene(&adjusted, fov, lensScale, focus);
+}
+
+void on_build_frustum(void* output, const FrustumTransform* transform, const Vector* horizontal, const Vector* vertical,
+                      const Vector* nearPlane, const Vector* options) {
+    Inside guard;
+    if (!plan || !transform || !horizontal || !vertical || !from_engine(COOP_RETURN_ADDRESS(), kBuildFrustumCallRva) ||
+        !(vertical->lane[0] > 0.0f) || !std::isfinite(vertical->lane[0]) || !std::isfinite(horizontal->lane[0])) {
+        nextBuildFrustum(output, transform, horizontal, vertical, nearPlane, options);
+        return;
+    }
+    // The engine's pass uses 70% of the vertical angle and its own horizontal scale.
+    const float lens = plan->p2 ? plan->view.fov : plan->lens;
+    float tangent = std::tan(lens * 0.00610865233f);
+    // P1's lens only grew: never cull with less than the engine asked for.
+    if (!plan->p2) tangent = std::isfinite(tangent) ? std::max(tangent, vertical->lane[0]) : vertical->lane[0];
+    const float across = tangent * horizontal->lane[0] / vertical->lane[0];
+    const Vector tall{{tangent, tangent, tangent, tangent}}, wide{{across, across, across, across}};
+    if (!plan->p2) {
+        nextBuildFrustum(output, transform, &wide, &tall, nearPlane, options);
+        return;
+    }
+    FrustumTransform adjusted = *transform;
+    const View& view = plan->view;
+    const auto set = [](Vector& out, Point3 value, float sign) {
+        out.lane[0] = value.x * sign;
+        out.lane[1] = value.y * sign;
+        out.lane[2] = value.z * sign;
+    };
+    set(adjusted.right, view.right, 1.0f);
+    set(adjusted.up, view.up, 1.0f);
+    set(adjusted.backward, view.forward, -1.0f);
+    set(adjusted.origin, view.position, 1.0f);
+    nextBuildFrustum(output, &adjusted, &wide, &tall, nearPlane, options);
+}
+
+void on_apply_view(void* owner, const EngineCameraInput* input) {
+    Inside guard;
+    if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
+        owner != *reinterpret_cast<void* const*>(image + kMainViewportOwnerRva)) {
+        nextApplyView(owner, input);
+        return;
+    }
+    EngineCameraInput adjusted = *input;
+    if (plan->p2) set_pose(adjusted.pose, plan->view);
+    adjusted.fovDegrees = plan->p2 ? plan->view.fov : widen(input->fovDegrees, plan->widening);
+    nextApplyView(owner, &adjusted);
+    static std::atomic<bool> said{false};
+    if (plan->p2 && !said.exchange(true)) log("split screen: the engine accepted P2's view");
+}
+
+// The camera bridge recognises the engine's own calls by their return address. Entries that jump
+// keep it intact, so with split screen off the bridge works exactly as if nothing was here.
+struct Gate {
+    volatile std::uint32_t* engaged = nullptr;
+    void** targets = nullptr; // Per hook: ours, then the bridge's.
+    std::uint8_t* entries = nullptr;
+    static constexpr std::size_t kEntry = 32, kPage = 4096;
+
+    bool make() {
+        if (entries) return true;
+        auto* memory = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, kPage * 2, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!memory) return false;
+        engaged = reinterpret_cast<std::uint32_t*>(memory + kPage);
+        targets = reinterpret_cast<void**>(memory + kPage + 16);
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            std::uint8_t* code = memory + i * kEntry;
+            const auto relative = [&](std::uint8_t* field, const volatile void* to, int after) {
+                const auto distance = static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(to) -
+                                                               reinterpret_cast<std::intptr_t>(field + 4 + after));
+                std::memcpy(field, &distance, 4);
+            };
+            code[0] = 0x83, code[1] = 0x3D, code[6] = 0x00; // cmp dword [engaged], 0
+            relative(code + 2, engaged, 1);
+            code[7] = 0x74, code[8] = 0x06;                 // je +6
+            code[9] = 0xFF, code[10] = 0x25;                // jmp [ours]
+            relative(code + 11, &targets[i * 2], 0);
+            code[15] = 0xFF, code[16] = 0x25;               // jmp [the bridge's]
+            relative(code + 17, &targets[i * 2 + 1], 0);
+        }
+        DWORD old = 0;
+        if (!VirtualProtect(memory, kPage, PAGE_EXECUTE_READ, &old)) return false;
+        FlushInstructionCache(GetCurrentProcess(), memory, kPage);
+        entries = memory;
+        return true;
+    }
+} gate; // Never freed: a call may be on its way through at any time.
+
+void engage(bool on) {
+    if (gate.engaged) InterlockedExchange(reinterpret_cast<volatile LONG*>(gate.engaged), on ? 1 : 0);
+}
+
+bool readable(std::uintptr_t at, std::size_t bytes) {
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info))) return false;
+    constexpr DWORD kReadable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
+        PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return info.State == MEM_COMMIT && (info.Protect & kReadable) && !(info.Protect & PAGE_GUARD) &&
+        at + bytes <= reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+}
+
+bool bytes_are(std::uintptr_t at, std::initializer_list<int> want) {
+    if (!readable(at, want.size())) return false;
+    const auto* have = reinterpret_cast<const std::uint8_t*>(at);
+    for (const int byte : want)
+        if (*have++ != byte) return false;
+    return true;
+}
+
+// The calls the hooks rely on. Other hooks change the functions' first bytes, never these.
+bool is_game(std::uintptr_t base) {
+    return bytes_are(base + kPrepareSceneCallRva, {0xE8, 0x0A, 0x4E, 0x74, 0x00}) &&
+        bytes_are(base + kBuildFrustumCallRva, {0xE8, 0x67, 0x00, 0x00, 0x00}) &&
+        bytes_are(base + kPublishCallRva, {0xE8, 0xE5, 0x05, 0xE5, 0xFB}) &&
+        bytes_are(base + kSceneLensScaleRva, {0x48, 0x83, 0xEC, 0x28, 0xC5, 0xFA, 0x59, 0x05}) &&
+        readable(base + kMainViewportOwnerRva, sizeof(void*));
+}
+
+std::uintptr_t find_game() {
+    MEMORY_BASIC_INFORMATION info{};
+    std::uintptr_t last = 0;
+    for (std::uintptr_t at = 0; VirtualQuery(reinterpret_cast<const void*>(at), &info, sizeof(info));) {
+        const auto base = reinterpret_cast<std::uintptr_t>(info.AllocationBase);
+        if (info.State != MEM_FREE && base && base != last) {
+            last = base;
+            if (is_game(base)) return base;
+        }
+        const auto next = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+        if (next <= at) break;
+        at = next;
+    }
+    return 0;
+}
+
+bool install_hooks(std::string& why) {
+    if (hooked) return true;
+    image = find_game();
+    if (!image) {
+        why = "This game version is not supported";
+        return false;
+    }
+    // The camera bridge hooks these first. Without its jump there, something else is wrong.
+    for (const auto& patch : patches) {
+        if (!bytes_are(image + patch.rva, {0xE9})) {
+            log("split screen: the shared camera is not installed at %llX", static_cast<unsigned long long>(patch.rva));
+            why = "The shared camera is not available";
+            return false;
+        }
+    }
+    if (!gate.make()) {
+        why = "Could not hook the game's camera";
+        return false;
+    }
+    auto result = MH_Initialize();
+    if (result == MH_ERROR_ALREADY_INITIALIZED) result = MH_OK;
+    std::size_t entry = 0;
+    const auto create = [&](std::uintptr_t rva, auto detour, auto& next) {
+        if (result != MH_OK) return;
+        void* original = nullptr;
+        result = MH_CreateHook(reinterpret_cast<void*>(image + rva), gate.entries + entry * Gate::kEntry, &original);
+        gate.targets[entry * 2] = reinterpret_cast<void*>(detour);
+        gate.targets[entry * 2 + 1] = original;
+        ++entry;
+        next = reinterpret_cast<std::decay_t<decltype(next)>>(original);
+    };
+    create(kBuildFrameRva, &on_build_frame, nextBuildFrame);
+    create(kPrepareSceneRva, &on_prepare_scene, nextPrepareScene);
+    create(kBuildFrustumRva, &on_build_frustum, nextBuildFrustum);
+    create(kApplyViewRva, &on_apply_view, nextApplyView);
+    if (result == MH_OK) result = MH_EnableHook(MH_ALL_HOOKS);
+    if (result != MH_OK) {
+        log("split screen: could not hook the engine (%s)", MH_StatusToString(result));
+        MH_Uninitialize();
+        why = "Could not hook the game's camera";
+        return false;
+    }
+    for (auto& patch : patches) std::memcpy(patch.bytes, reinterpret_cast<const void*>(image + patch.rva), sizeof(patch.bytes));
+    hooked = true;
+    log("split screen: hooks installed");
+    return true;
+}
+
+void remove_hooks() {
+    if (!hooked) return;
+    // Someone else rewrote these since: putting our old bytes back would break their change.
+    bool ours = true;
+    for (const auto& patch : patches) {
+        ours = ours && readable(image + patch.rva, 5) &&
+            !std::memcmp(patch.bytes, reinterpret_cast<const void*>(image + patch.rva), 5);
+    }
+    if (!ours) return;
+    MH_DisableHook(MH_ALL_HOOKS);
+    for (int wait = 0; insideHooks.load() && wait < 100; ++wait) Sleep(5);
+    Sleep(20); // A call may still be on its way in or out.
+    MH_Uninitialize();
+    hooked = false;
+}
+
+// ------------------------------------------------------------------ text
+
+struct Glyph {
+    float left = 0, top = 0, width = 0; // Pixels in the atlas.
+};
+struct Atlas {
+    static constexpr int kWidth = 1024, kHeight = 512, kCell = 48;
+    std::vector<std::uint8_t> pixels;
+    std::array<std::array<Glyph, 95>, 2> glyphs{};
+    bool ready = false;
+
+    void build() {
+        if (ready) return;
+        pixels.assign(kWidth * kHeight, 0);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = kWidth;
+        info.bmiHeader.biHeight = -kHeight;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* bits = nullptr;
+        const HDC dc = CreateCompatibleDC(nullptr);
+        const HBITMAP bitmap = dc ? CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+        if (bitmap && bits) {
+            const auto oldBitmap = SelectObject(dc, bitmap);
+            SetTextColor(dc, RGB(255, 255, 255));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextAlign(dc, TA_LEFT | TA_TOP);
+            int x = 2, y = 0;
+            for (int face = 0; face < 2; ++face) {
+                const HFONT font = CreateFontW(kCell, 0, 0, 0, face ? FW_BOLD : FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+                const auto oldFont = SelectObject(dc, font);
+                for (int i = 0; i < 95; ++i) {
+                    const wchar_t letter = static_cast<wchar_t>(32 + i);
+                    SIZE size{};
+                    GetTextExtentPoint32W(dc, &letter, 1, &size);
+                    if (x + size.cx + 4 > kWidth) {
+                        x = 2;
+                        y += kCell + 2;
+                    }
+                    if (y + kCell > kHeight) break;
+                    TextOutW(dc, x, y, &letter, 1);
+                    glyphs[face][i] = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(size.cx)};
+                    x += size.cx + 4;
+                }
+                SelectObject(dc, oldFont);
+                DeleteObject(font);
+            }
+            GdiFlush();
+            const auto* source = static_cast<const std::uint8_t*>(bits);
+            for (std::size_t i = 0; i < pixels.size(); ++i) pixels[i] = source[i * 4 + 1];
+            SelectObject(dc, oldBitmap);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+        ready = true;
+    }
+};
+Atlas atlas;
+
+// ------------------------------------------------------------------ graphics
+
+template <typename T>
+class Com {
+public:
+    Com() = default;
+    Com(const Com&) = delete;
+    Com& operator=(const Com&) = delete;
+    Com(Com&& other) noexcept : p_(std::exchange(other.p_, nullptr)) {}
+    Com& operator=(Com&& other) noexcept {
+        if (this != &other) {
+            reset();
+            p_ = std::exchange(other.p_, nullptr);
+        }
+        return *this;
+    }
+    ~Com() { reset(); }
+    void reset() {
+        if (p_) std::exchange(p_, nullptr)->Release();
+    }
+    void hold(T* p) {
+        if (p) p->AddRef();
+        reset();
+        p_ = p;
+    }
+    T* get() const { return p_; }
+    T* operator->() const { return p_; }
+    explicit operator bool() const { return p_ != nullptr; }
+    void** out() {
+        reset();
+        return reinterpret_cast<void**>(&p_);
+    }
+
+private:
+    T* p_ = nullptr;
+};
+
+struct Vertex {
+    float x, y, u, v;
+    float color[4];
+    float mode; // 0 solid, 1 P1's frame, 2 P2's frame, 3 letter, 4 small copy of the new frame.
+};
+
+constexpr char kShader[] = R"(
+Texture2D frames[2] : register(t0);
+Texture2D letters : register(t2);
+SamplerState smooth : register(s0);
+struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
+struct P { float4 at : SV_Position; float2 uv : TEXCOORD0; float4 color : COLOR0; nointerpolation float mode : TEXCOORD1; };
+P vs(V v) {
+    P p;
+    p.at = float4(v.at.x * 2 - 1, 1 - v.at.y * 2, 0, 1);
+    p.uv = v.uv; p.color = v.color; p.mode = v.mode;
+    return p;
+}
+float4 ps(P p) : SV_Target {
+    if (p.mode < 0.5) return p.color;
+    if (p.mode < 1.5) return float4(frames[0].SampleLevel(smooth, p.uv, 0).rgb, 1);
+    if (p.mode < 2.5) return float4(frames[1].SampleLevel(smooth, p.uv, 0).rgb, 1);
+    if (p.mode < 3.5) return float4(p.color.rgb, p.color.a * letters.SampleLevel(smooth, p.uv, 0).r);
+    float3 sum = 0;
+    [unroll] for (int y = 0; y < 4; ++y)
+        [unroll] for (int x = 0; x < 4; ++x) {
+            float2 at = p.uv + (float2(x, y) - 1.5) / 4 / float2(32, 18);
+            if (p.color.r > 0.5) sum += saturate(frames[1].SampleLevel(smooth, at, 0).rgb);
+            else sum += saturate(frames[0].SampleLevel(smooth, at, 0).rgb);
+        }
+    return float4(sum / 16, 1);
+}
+)";
+
+struct Code {
+    std::vector<std::uint8_t> vertex, pixel, root;
+} code;
+
+// Compiled once, on the script thread, so no frame waits for it.
+bool compile(std::string& why) {
+    if (!code.root.empty()) return true;
+    using CompileFn = HRESULT(WINAPI*)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, void*, LPCSTR, LPCSTR, UINT, UINT,
+                                       ID3DBlob**, ID3DBlob**);
+    using SerializeFn = HRESULT(WINAPI*)(const D3D12_ROOT_SIGNATURE_DESC*, D3D_ROOT_SIGNATURE_VERSION, ID3DBlob**, ID3DBlob**);
+    const HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll"), runtime = LoadLibraryW(L"d3d12.dll");
+    const auto compileShader = compiler ? reinterpret_cast<CompileFn>(reinterpret_cast<void*>(GetProcAddress(compiler, "D3DCompile"))) : nullptr;
+    const auto serialize = runtime ? reinterpret_cast<SerializeFn>(reinterpret_cast<void*>(GetProcAddress(runtime, "D3D12SerializeRootSignature"))) : nullptr;
+    if (!compileShader || !serialize) {
+        why = "d3dcompiler_47.dll is missing";
+        return false;
+    }
+    const auto keep = [](ID3DBlob* blob) {
+        const auto* data = static_cast<const std::uint8_t*>(blob->GetBufferPointer());
+        return std::vector<std::uint8_t>(data, data + blob->GetBufferSize());
+    };
+    for (const bool pixel : {false, true}) {
+        Com<ID3DBlob> out, errors;
+        const HRESULT hr = compileShader(kShader, sizeof(kShader) - 1, "coop_split", nullptr, nullptr, pixel ? "ps" : "vs",
+                                         pixel ? "ps_5_0" : "vs_5_0", 0, 0, reinterpret_cast<ID3DBlob**>(out.out()),
+                                         reinterpret_cast<ID3DBlob**>(errors.out()));
+        if (FAILED(hr) || !out) {
+            log("split screen: shader did not compile: %.180s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+            why = "The split screen shader did not compile";
+            return false;
+        }
+        (pixel ? code.pixel : code.vertex) = keep(out.get());
+    }
+    D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0};
+    D3D12_ROOT_PARAMETER table{};
+    table.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    table.DescriptorTable = {1, &range};
+    table.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    D3D12_STATIC_SAMPLER_DESC sampler{};
+    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    sampler.MaxLOD = D3D12_FLOAT32_MAX;
+    sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    const D3D12_ROOT_SIGNATURE_DESC desc{1, &table, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    Com<ID3DBlob> out, errors;
+    if (FAILED(serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, reinterpret_cast<ID3DBlob**>(out.out()),
+                         reinterpret_cast<ID3DBlob**>(errors.out()))) || !out) {
+        why = "The split screen shader could not be set up";
+        return false;
+    }
+    code.root = keep(out.get());
+    return true;
+}
+
+constexpr UINT kMaxVertices = 6 * 6000;
+constexpr std::size_t kSlots = 8, kReadbacks = 6;
+constexpr UINT kThumbPitch = 256;
+
+D3D12_RESOURCE_BARRIER change(ID3D12Resource* resource, D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+    D3D12_RESOURCE_BARRIER out{};
+    out.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    out.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
+    return out;
+}
+
+// Everything made on the game's device. Touched on the present thread, and by Shutdown once
+// the callback is gone.
+struct Graphics {
+    Com<ID3D12Device> device;
+    Com<ID3D12CommandQueue> queue;
+    Com<ID3D12Fence> fence;
+    HANDLE event = nullptr;
+    std::uint64_t fenceLast = 0;
+    Com<ID3D12RootSignature> root;
+    Com<ID3D12PipelineState> screenPass, thumbPass;
+    Com<ID3D12DescriptorHeap> srvs, rtvs;
+    UINT srvStep = 0, rtvStep = 0;
+    std::array<Com<ID3D12Resource>, 2> frames;
+    Com<ID3D12Resource> letters, lettersUpload, thumb;
+    struct Buffer {
+        Com<ID3D12Resource> resource;
+        void* mapped = nullptr;
+        std::uint64_t busyUntil = 0;
+        std::uint64_t present = 0;
+        bool pending = false, settle = false;
+    };
+    std::array<Buffer, kSlots> vertices;
+    std::array<Buffer, kReadbacks> readbacks;
+    std::vector<std::pair<std::uint64_t, Com<ID3D12Resource>>> retired;
+    UINT width = 0, height = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool lettersReady = false;
+
+    ~Graphics() {
+        if (event) CloseHandle(event);
+    }
+    bool done(std::uint64_t value) const { return fence->GetCompletedValue() >= value; }
+    void wait(std::uint64_t value, DWORD ms) {
+        if (done(value)) return;
+        if (SUCCEEDED(fence->SetEventOnCompletion(value, event))) WaitForSingleObject(event, ms);
+    }
+};
+std::unique_ptr<Graphics> gfx;
+
+bool make_buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, UINT64 bytes, Graphics::Buffer& out) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = bytes;
+    desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    const auto state = type == D3D12_HEAP_TYPE_READBACK ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_GENERIC_READ;
+    return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                                     __uuidof(ID3D12Resource), out.resource.out())) &&
+        SUCCEEDED(out.resource->Map(0, nullptr, &out.mapped));
+}
+
+bool make_texture(ID3D12Device* device, UINT width, UINT height, DXGI_FORMAT format, bool target,
+                  D3D12_RESOURCE_STATES state, Com<ID3D12Resource>& out) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = target ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE;
+    return SUCCEEDED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                                     __uuidof(ID3D12Resource), out.out()));
+}
+
+bool make_pass(Graphics& g, DXGI_FORMAT format, bool blend, Com<ID3D12PipelineState>& out) {
+    const D3D12_INPUT_ELEMENT_DESC layout[]{
+        {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 1, DXGI_FORMAT_R32_FLOAT, 0, offsetof(Vertex, mode), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    desc.pRootSignature = g.root.get();
+    desc.VS = {code.vertex.data(), code.vertex.size()};
+    desc.PS = {code.pixel.data(), code.pixel.size()};
+    auto& target = desc.BlendState.RenderTarget[0];
+    target.BlendEnable = blend;
+    target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    target.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    target.SrcBlendAlpha = D3D12_BLEND_ONE;
+    target.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    target.BlendOp = target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+    target.LogicOp = D3D12_LOGIC_OP_NOOP;
+    target.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    desc.SampleMask = ~0u;
+    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    desc.RasterizerState.DepthClipEnable = TRUE;
+    desc.InputLayout = {layout, 4};
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.NumRenderTargets = 1;
+    desc.RTVFormats[0] = format;
+    desc.SampleDesc.Count = 1;
+    return SUCCEEDED(g.device->CreateGraphicsPipelineState(&desc, __uuidof(ID3D12PipelineState), out.out()));
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE cpu(ID3D12DescriptorHeap* heap, UINT index, UINT step) {
+    auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<SIZE_T>(index) * step;
+    return handle;
+}
+
+std::unique_ptr<Graphics> make_graphics(ID3D12Device* device, ID3D12CommandQueue* queue) {
+    auto g = std::make_unique<Graphics>();
+    g->device.hold(device);
+    g->queue.hold(queue);
+    g->event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!g->event || FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), g->fence.out())) ||
+        FAILED(device->CreateRootSignature(0, code.root.data(), code.root.size(), __uuidof(ID3D12RootSignature), g->root.out())))
+        return {};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{};
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    heap.NumDescriptors = 3 * 4; // A fresh set for each size, so none in use is rewritten.
+    heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if (FAILED(device->CreateDescriptorHeap(&heap, __uuidof(ID3D12DescriptorHeap), g->srvs.out()))) return {};
+    heap = {};
+    heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+    heap.NumDescriptors = 2; // The window and the small copy.
+    if (FAILED(device->CreateDescriptorHeap(&heap, __uuidof(ID3D12DescriptorHeap), g->rtvs.out()))) return {};
+    g->srvStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    g->rtvStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    for (auto& slot : g->vertices)
+        if (!make_buffer(device, D3D12_HEAP_TYPE_UPLOAD, sizeof(Vertex) * kMaxVertices, slot)) return {};
+    for (auto& slot : g->readbacks)
+        if (!make_buffer(device, D3D12_HEAP_TYPE_READBACK, kThumbPitch * kThumbHeight, slot)) return {};
+    if (!make_texture(device, kThumbWidth, kThumbHeight, DXGI_FORMAT_R8G8B8A8_UNORM, true, D3D12_RESOURCE_STATE_RENDER_TARGET, g->thumb) ||
+        !make_texture(device, Atlas::kWidth, Atlas::kHeight, DXGI_FORMAT_R8_UNORM, false, D3D12_RESOURCE_STATE_COPY_DEST, g->letters) ||
+        !make_pass(*g, DXGI_FORMAT_R8G8B8A8_UNORM, false, g->thumbPass)) return {};
+    device->CreateRenderTargetView(g->thumb.get(), nullptr, cpu(g->rtvs.get(), 1, g->rtvStep));
+    Graphics::Buffer upload;
+    if (!make_buffer(device, D3D12_HEAP_TYPE_UPLOAD, Atlas::kWidth * Atlas::kHeight, upload)) return {};
+    std::memcpy(upload.mapped, atlas.pixels.data(), atlas.pixels.size());
+    g->lettersUpload = std::move(upload.resource);
+    return g;
+}
+
+UINT srvSet = 0;
+
+bool fit_window(Graphics& g, UINT width, UINT height, DXGI_FORMAT format) {
+    if (g.width == width && g.height == height && g.format == format) return true;
+    for (auto& frame : g.frames)
+        if (frame) g.retired.emplace_back(g.fenceLast + 1, std::move(frame));
+    g.width = g.height = 0;
+    if (format != g.format) {
+        g.wait(g.fenceLast, 1000);
+        if (!make_pass(g, format, true, g.screenPass)) return false;
+    }
+    srvSet = (srvSet + 1) % 4;
+    for (UINT i = 0; i < 2; ++i) {
+        if (!make_texture(g.device.get(), width, height, format, false, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, g.frames[i])) return false;
+        g.device->CreateShaderResourceView(g.frames[i].get(), nullptr, cpu(g.srvs.get(), srvSet * 3 + i, g.srvStep));
+    }
+    g.device->CreateShaderResourceView(g.letters.get(), nullptr, cpu(g.srvs.get(), srvSet * 3 + 2, g.srvStep));
+    g.width = width;
+    g.height = height;
+    g.format = format;
+    log("split screen: %ux%u, format %u", width, height, static_cast<unsigned>(format));
+    return true;
+}
+
+struct Batch {
+    Vertex* out;
+    UINT count = 0;
+
+    void quad(Rect at, Rect uv, const float (&color)[4], float mode) {
+        if (count + 6 > kMaxVertices) return;
+        const auto corner = [&](int right, int down) {
+            Vertex v{at.x + at.w * right, at.y + at.h * down, uv.x + uv.w * right, uv.y + uv.h * down, {}, mode};
+            std::copy(std::begin(color), std::end(color), v.color);
+            return v;
+        };
+        const Vertex a = corner(0, 0), b = corner(1, 0), c = corner(0, 1), d = corner(1, 1);
+        for (const Vertex& v : {a, b, c, c, b, d}) out[count++] = v;
+    }
+    void solid(Rect at, Color color) {
+        quad(at, {0, 0, 0, 0}, {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f}, 0.0f);
+    }
+    void picture(int eye, const Pane& pane) { quad(pane.screen, pane.source, {1, 1, 1, 1}, eye ? 2.0f : 1.0f); }
+    void letters(const Item& item, float windowAspect) {
+        const auto& face = atlas.glyphs[item.bold ? 1 : 0];
+        const float scale = item.h / Atlas::kCell; // Window heights per atlas pixel.
+        const auto glyph = [&](char c) -> const Glyph& {
+            const int i = static_cast<unsigned char>(c) - 32;
+            return face[i >= 0 && i < 95 ? i : '?' - 32];
+        };
+        float width = 0.0f;
+        for (const char c : item.words) width += glyph(c).width * scale / windowAspect;
+        float x = item.x - (item.align == 1 ? width * 0.5f : item.align == 2 ? width : 0.0f);
+        const float color[4]{item.color.r / 255.0f, item.color.g / 255.0f, item.color.b / 255.0f, item.color.a / 255.0f};
+        for (const char c : item.words) {
+            const Glyph& g = glyph(c);
+            const float w = g.width * scale / windowAspect;
+            if (c != ' ' && g.width > 0) {
+                quad({x, item.y, w, item.h},
+                     {g.left / Atlas::kWidth, g.top / Atlas::kHeight, g.width / Atlas::kWidth, float(Atlas::kCell) / Atlas::kHeight},
+                     color, 3.0f);
+            }
+            x += w;
+        }
+    }
+};
+
+struct Session {
+    enum class Step { Idle, Settling, Learning, Splitting, Leaving } step = Step::Idle;
+    std::uint64_t present = 0, since = 0;
+    bool haveP1 = false, haveP2 = false, settledThumb = false;
+    EyeTracker tracker;
+    PaceCheck pace;
+    int flips = 0;
+} session;
+
+void begin_step(Session::Step step) {
+    session.step = step;
+    session.since = session.present;
+}
+
+void read_thumbs(Graphics& g) {
+    std::vector<Graphics::Buffer*> ready;
+    for (auto& slot : g.readbacks)
+        if (slot.pending && g.done(slot.busyUntil)) ready.push_back(&slot);
+    std::sort(ready.begin(), ready.end(), [](const auto* a, const auto* b) { return a->present < b->present; });
+    for (auto* taken : ready) {
+        auto& slot = *taken;
+        slot.pending = false;
+        Thumb thumb;
+        for (int y = 0; y < kThumbHeight; ++y) {
+            const auto* row = static_cast<const std::uint8_t*>(slot.mapped) + y * kThumbPitch;
+            for (int x = 0; x < kThumbWidth; ++x)
+                thumb[y * kThumbWidth + x] = static_cast<std::uint8_t>((row[x * 4] * 2 + row[x * 4 + 1] * 5 + row[x * 4 + 2]) / 8);
+        }
+        if (slot.settle) {
+            if (session.step == Session::Step::Settling || session.step == Session::Step::Learning) {
+                session.tracker.settle(thumb);
+                session.settledThumb = true;
+            }
+        } else if (session.step == Session::Step::Learning || session.step == Session::Step::Splitting) {
+            session.tracker.sample(slot.present, thumb);
+        }
+    }
+}
+
+void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* back, int eye) {
+    auto* into = g.frames[eye].get();
+    const D3D12_RESOURCE_BARRIER before[]{change(back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                                          change(into, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)};
+    const D3D12_RESOURCE_BARRIER after[]{change(back, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET),
+                                         change(into, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)};
+    list->ResourceBarrier(2, before);
+    list->CopyResource(into, back);
+    list->ResourceBarrier(2, after);
+}
+
+void present(const shvi_present_info* info, void*) {
+    ++session.present;
+    Status now = status.load();
+    // The script stops during loading and some menus. Give the screen back until it returns.
+    if ((now == Status::Starting || now == Status::Live) && GetTickCount64() - publishedAt.load() > 700) {
+        Stop();
+        now = status.load();
+    }
+    if (now == Status::Idle || now == Status::Failed) {
+        if (session.step == Session::Step::Idle) return;
+        if (session.step != Session::Step::Leaving) {
+            // Frames of P2's are still in the queue. Hold P1's last picture until they have passed.
+            const bool taking = session.step != Session::Step::Settling;
+            begin_step(taking && session.haveP1 ? Session::Step::Leaving : Session::Step::Idle);
+        }
+        if (session.step == Session::Step::Idle || session.present - session.since > 6) {
+            session.step = Session::Step::Idle;
+            return;
+        }
+    } else if (session.step == Session::Step::Idle || session.step == Session::Step::Leaving) {
+        if (session.step == Session::Step::Leaving && session.present - session.since <= 6) {
+            // Started again at once: finish leaving first.
+        } else {
+            session = Session{Session::Step::Settling, session.present, session.present};
+        }
+    }
+
+    auto* device = static_cast<ID3D12Device*>(info->device);
+    auto* queue = static_cast<ID3D12CommandQueue*>(info->queue);
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(info->command_list);
+    auto* chain = static_cast<IDXGISwapChain3*>(info->swap_chain);
+    if (!device || !queue || !list || !chain || !info->width || !info->height) return;
+    const auto format = static_cast<DXGI_FORMAT>(info->format);
+
+    if (gfx && (gfx->device.get() != device || gfx->queue.get() != queue)) {
+        gfx->queue->Signal(gfx->fence.get(), ++gfx->fenceLast);
+        gfx->wait(gfx->fenceLast, 1000);
+        gfx.reset();
+    }
+    if (!gfx) {
+        gfx = make_graphics(device, queue);
+        if (!gfx) {
+            fail("the graphics setup failed");
+            return;
+        }
+    }
+    auto& g = *gfx;
+    // What the last callback recorded has been submitted by now.
+    queue->Signal(g.fence.get(), ++g.fenceLast);
+    g.retired.erase(std::remove_if(g.retired.begin(), g.retired.end(), [&](const auto& old) { return g.done(old.first); }), g.retired.end());
+    const bool resized = g.width != info->width || g.height != info->height || g.format != format;
+    if (!fit_window(g, info->width, info->height, format)) {
+        fail("not enough video memory");
+        return;
+    }
+    if (resized) {
+        session.haveP1 = session.haveP2 = false;
+        if (session.step == Session::Step::Leaving) {
+            session.step = Session::Step::Idle;
+            return;
+        }
+    }
+
+    using Step = Session::Step;
+    Layout layout;
+    bool minimap, swap;
+    std::vector<Item> overlay;
+    {
+        std::lock_guard lock(stateMutex);
+        layout = shared.layout;
+        minimap = shared.minimap;
+        overlay = shared.overlay;
+        swap = std::exchange(swapAsked, false);
+    }
+    read_thumbs(g);
+    if (swap && session.step == Step::Splitting) {
+        session.tracker.swap();
+        log("split screen: pictures swapped by hand");
+    }
+    if (session.step == Step::Settling && session.present - session.since >= 10 && session.settledThumb && session.haveP1) {
+        showDecoy = true;
+        alternate = true;
+        session.tracker.begin(session.present);
+        session.pace.reset();
+        begin_step(Step::Learning);
+    } else if (session.step == Step::Learning && session.tracker.learned() && showDecoy.exchange(false)) {
+        begin_step(Step::Learning); // Restart the clock: P2's real view needs a few frames to arrive.
+        log("split screen: frames told apart (%s)", session.tracker.clear() ? "clearly" : "a guess: use Swap pictures if they are the wrong way round");
+    } else if (session.step == Step::Learning && session.tracker.learned() && session.present - session.since >= 7) {
+        begin_step(Step::Splitting);
+        session.haveP2 = false;
+    }
+    if (session.step == Step::Learning || session.step == Step::Splitting) {
+        const auto pace = session.pace.update(built.load(), session.present);
+        if (pace == PaceCheck::Result::ExtraFrames) {
+            fail("extra frames are being shown: turn off Frame generation and Frame warp in VODKA");
+            return;
+        }
+        if (pace == PaceCheck::Result::MissingFrames) {
+            fail("the game skips frames");
+            return;
+        }
+        if (session.tracker.flips() != session.flips) {
+            session.flips = session.tracker.flips();
+            if (session.flips <= 5) log("split screen: a frame went missing, pictures put back in order (%d)", session.flips);
+        }
+    }
+
+    Com<ID3D12Resource> back;
+    if (FAILED(chain->GetBuffer(info->back_buffer_index, __uuidof(ID3D12Resource), back.out()))) return;
+    device->CreateRenderTargetView(back.get(), nullptr, cpu(g.rtvs.get(), 0, g.rtvStep));
+
+    if (!g.lettersReady) {
+        D3D12_TEXTURE_COPY_LOCATION into{}, from{};
+        into.pResource = g.letters.get();
+        into.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        from.pResource = g.lettersUpload.get();
+        from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        from.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UNORM, Atlas::kWidth, Atlas::kHeight, 1, Atlas::kWidth};
+        list->CopyTextureRegion(&into, 0, 0, 0, &from, nullptr);
+        const auto ready = change(g.letters.get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &ready);
+        g.lettersReady = true;
+    }
+
+    // Keep this frame for the player it belongs to.
+    int eye = -1;
+    if (session.step == Step::Settling) eye = 0;
+    else if (session.step == Step::Splitting) eye = session.tracker.eye(session.present);
+    // While learning, the second texture is only scratch space for the small copy.
+    const int store = session.step == Step::Learning ? 1 : eye;
+    if (store >= 0) copy_frame(g, list, back.get(), store);
+    if (eye == 0) session.haveP1 = true;
+    if (eye == 1) session.haveP2 = true;
+
+    auto& slot = g.vertices[session.present % kSlots];
+    g.wait(slot.busyUntil, 200);
+    if (!g.done(slot.busyUntil)) return;
+    slot.busyUntil = g.fenceLast + 1;
+    Batch batch{static_cast<Vertex*>(slot.mapped)};
+    batch.quad({0, 0, 1, 1}, {0, 0, 1, 1}, {store == 1 ? 1.0f : 0.0f, 0, 0, 0}, 4.0f); // The small copy.
+    const UINT thumbVertices = batch.count;
+    const float aspect = static_cast<float>(info->width) / static_cast<float>(info->height);
+    if ((session.step == Step::Learning || session.step == Step::Leaving || (session.step == Step::Splitting && !session.haveP2)) &&
+        session.haveP1) {
+        batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
+    } else if (session.step == Step::Splitting && session.haveP1) {
+        batch.solid({0, 0, 1, 1}, {0, 0, 0, 255});
+        for (int player = 0; player < 2; ++player) batch.picture(player, pane(layout, player));
+        if (minimap)
+            if (const auto inset = map_inset(layout)) batch.picture(0, *inset);
+        if (layout == Layout::Stacked) batch.solid({0, 0.5f - 0.0012f, 1, 0.0024f}, {0, 0, 0, 255});
+        else batch.solid({0.5f - 0.0012f / aspect, 0, 0.0024f / aspect, 1}, {0, 0, 0, 255});
+        for (const auto& item : overlay) {
+            if (item.text) batch.letters(item, aspect);
+            else batch.solid({item.x, item.y, item.w, item.h}, item.color);
+        }
+    }
+
+    list->SetGraphicsRootSignature(g.root.get());
+    ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
+    list->SetDescriptorHeaps(1, heaps);
+    auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += static_cast<UINT64>(srvSet) * 3 * g.srvStep;
+    list->SetGraphicsRootDescriptorTable(0, table);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
+    list->IASetVertexBuffers(0, 1, &view);
+    const auto target = [&](UINT index, float width, float height) {
+        const auto rtv = cpu(g.rtvs.get(), index, g.rtvStep);
+        const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+        const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list->RSSetViewports(1, &viewport);
+        list->RSSetScissorRects(1, &scissor);
+    };
+
+    if (store >= 0) {
+        for (auto& read : g.readbacks) {
+            if (read.pending) continue;
+            target(1, static_cast<float>(kThumbWidth), static_cast<float>(kThumbHeight));
+            list->SetPipelineState(g.thumbPass.get());
+            list->DrawInstanced(thumbVertices, 1, 0, 0);
+            const auto toCopy = change(g.thumb.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            const auto toDraw = change(g.thumb.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            D3D12_TEXTURE_COPY_LOCATION into{}, from{};
+            into.pResource = read.resource.get();
+            into.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            into.PlacedFootprint.Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, kThumbWidth, kThumbHeight, 1, kThumbPitch};
+            from.pResource = g.thumb.get();
+            from.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            list->ResourceBarrier(1, &toCopy);
+            list->CopyTextureRegion(&into, 0, 0, 0, &from, nullptr);
+            list->ResourceBarrier(1, &toDraw);
+            read.pending = true;
+            read.settle = session.step == Step::Settling;
+            read.present = session.present;
+            read.busyUntil = g.fenceLast + 1;
+            break;
+        }
+    }
+    target(0, static_cast<float>(info->width), static_cast<float>(info->height));
+    if (batch.count > thumbVertices) {
+        list->SetPipelineState(g.screenPass.get());
+        list->DrawInstanced(batch.count - thumbVertices, 1, thumbVertices, 0);
+    }
+    if (session.step == Step::Splitting && session.haveP2 && status.load() == Status::Starting) {
+        auto expected = Status::Starting;
+        if (status.compare_exchange_strong(expected, Status::Live)) log("split screen: live");
+    }
+}
+
+bool registered = false;
+
+} // namespace
+
+bool Start(const void* api, Log logger, std::string& why) {
+    host = static_cast<const shvi_api*>(api);
+    logLine = logger;
+    const auto now = status.load();
+    if (now == Status::Starting || now == Status::Live) return true;
+    if (!host || !SHVI_API_HAS(host, present_unregister) || !host->present_register || !host->present_unregister) {
+        why = "The overlay is not available";
+        return false;
+    }
+    if (!compile(why)) return false;
+    atlas.build();
+    if (!install_hooks(why)) return false;
+    if (!registered) {
+        if (host->present_register(&present, nullptr) != SHVI_OK) {
+            why = "The overlay is not available";
+            return false;
+        }
+        registered = true;
+    }
+    {
+        std::lock_guard lock(stateMutex);
+        failure.clear();
+        swapAsked = false;
+    }
+    alternate = false;
+    showDecoy = false;
+    publishedAt = GetTickCount64();
+    engage(true);
+    status = Status::Starting;
+    return true;
+}
+
+void Publish(FrameInput input) {
+    std::lock_guard lock(stateMutex);
+    shared = std::move(input);
+    publishedAt = GetTickCount64();
+}
+
+void SwapPictures() {
+    std::lock_guard lock(stateMutex);
+    swapAsked = true;
+}
+
+void Stop() {
+    engage(false);
+    alternate = false;
+    showDecoy = false;
+    if (status.load() != Status::Failed) status = Status::Idle;
+}
+
+Status Current() { return status.load(); }
+
+std::string Failure() {
+    std::lock_guard lock(stateMutex);
+    return failure;
+}
+
+void Release() {
+    Stop();
+    status = Status::Idle;
+    if (std::exchange(registered, false)) host->present_unregister(&present, nullptr);
+    // The callback is gone, so nothing else touches these.
+    if (gfx) {
+        gfx->queue->Signal(gfx->fence.get(), ++gfx->fenceLast);
+        gfx->wait(gfx->fenceLast, 2000);
+        if (gfx->done(gfx->fenceLast) || FAILED(gfx->device->GetDeviceRemovedReason())) gfx.reset();
+        else gfx.release(); // Still in use: losing the memory beats a crash.
+    }
+    session = {};
+}
+
+void Shutdown() {
+    if (!host) return;
+    Release();
+    remove_hooks();
+}
+
+} // namespace coop_split

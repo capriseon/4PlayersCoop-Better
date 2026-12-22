@@ -11,7 +11,11 @@ patches/minhook-coop.patch
 probe/CMakeLists.txt probe/coop_camera_core.cmake probe/coop_camera_bridge.inl
 probe/coop_camera_view.h probe/coop_spawn_bridge.inl probe/coop_phone.h
 probe/coop_phone_bridge.inl probe/coop_shortcuts.h probe/coop_menu.h probe/coop_health.h
-probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/coop_keyboard.h probe/coop_weapons.h probe/coop_locate.h probe/story_probe.cpp
+probe/coop_input_bridge.cpp probe/coop_input_bridge.h probe/coop_keyboard.h probe/coop_weapons.h probe/coop_locate.h probe/coop_split.h probe/coop_split.cpp
+probe/minhook/LICENSE.txt probe/minhook/include/MinHook.h probe/minhook/src/buffer.c probe/minhook/src/buffer.h
+probe/minhook/src/hook.c probe/minhook/src/trampoline.c probe/minhook/src/trampoline.h probe/minhook/src/hde/hde32.h
+probe/minhook/src/hde/hde64.c probe/minhook/src/hde/hde64.h probe/minhook/src/hde/pstdint.h
+probe/minhook/src/hde/table32.h probe/minhook/src/hde/table64.h probe/story_probe.cpp
 probe/build/bridge_regression.cpp probe/build/coop_regression.cpp""".split()
 
 REVIEWED_DEPS_FINGERPRINT = '5761c411dde58512a1784ed39c0c8c85bac9a5c293d849b5b19f6103c5fa17a0'

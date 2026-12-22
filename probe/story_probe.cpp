@@ -1,5 +1,6 @@
 #include "trainer.hpp"
 #include "coop_camera_view.h"
+#include "coop_split.h"
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
 #include "coop_keyboard.h"
@@ -850,6 +851,16 @@ Vec3 spot_in_front(Ref player, bool hasForward, float dist) {
 }
 
 bool build_cam_basis_3d(Vec3 camPos, Vec3 lookTarget, Vec3& outFwd, Vec3& outRight, Vec3& outUp);
+
+// In split screen the engine's own projection belongs to whichever player's frame came last.
+// While set, positions are projected through this view instead.
+std::optional<coop_split::View> g_frameView;
+
+bool screen_coord(Vec3 at, std::uint64_t x, std::uint64_t y) {
+    if (!g_frameView) return A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, x, y);
+    return g_frameView->project({at.x, at.y, at.z}, *reinterpret_cast<float*>(x), *reinterpret_cast<float*>(y));
+}
+
 constexpr auto kPublishCoopView = shvi::sdk::EngineHash("VI_COOP_SCENE_CAMERA");
 constexpr auto kPublishMovingCoopView = shvi::sdk::EngineHash("VI_COOP_SCENE_CAMERA_MOVING");
 constexpr auto kGetEntityVelocity = shvi::sdk::EngineHash("GET_ENTITY_VELOCITY");
@@ -2916,7 +2927,7 @@ Ref switch_aim_target_directional(Ref currentLock, int dir, Ref self, Vec3 selfP
         if (hasScreenCoord) {
             float screenY = 0.0f;
             const Vec3 point{tp.x, tp.y, tp.z + 0.25f};
-            if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(point, shvi_p2u(&screenX), shvi_p2u(&screenY)) ||
+            if (!screen_coord(point, shvi_p2u(&screenX), shvi_p2u(&screenY)) ||
                 !dispatched() || !(screenX >= 0.02f && screenX <= 0.98f && screenY >= 0.02f && screenY <= 0.98f)) continue;
         }
         candidates.push_back({screenX, p, occupant});
@@ -3011,8 +3022,13 @@ struct MouseAim {
 std::optional<MouseAim> resolve_mouse_aim(const std::optional<coop_input::Cursor>& cursor, Vec3 pos,
                                           float camFx, float camFy, float camRx, float camRy) {
     if (!cursor) return {};
+    if (g_frameView) { // The crosshair is fixed and the camera turns.
+        const float length = std::hypot(g_frameView->forward.x, g_frameView->forward.y);
+        if (!(length > 0.001f)) return {};
+        return MouseAim{*cursor, g_frameView->forward.x / length, g_frameView->forward.y / length};
+    }
     const auto project = [](Vec3 at, coop_keyboard::Point& out) {
-        return A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&out.x), shvi_p2u(&out.y)) && dispatched();
+        return screen_coord(at, shvi_p2u(&out.x), shvi_p2u(&out.y)) && dispatched();
     };
     constexpr float kStep = 0.5f;
     coop_keyboard::GroundProjection screen;
@@ -3029,7 +3045,8 @@ std::optional<MouseAim> resolve_mouse_aim(const std::optional<coop_input::Cursor
 Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 selfPos, float maxRange,
                       Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
                       bool friendlyFireEnabled, bool humansOnly, bool hasSight) {
-    constexpr float kCursorRadius = 0.11f; // Fraction of the screen height.
+    // Fraction of the screen height. A camera behind the shoulder can point precisely.
+    const float kCursorRadius = g_frameView ? 0.055f : 0.11f;
     constexpr float kLineDegrees = 8.0f;
     Ref best{};
     float bestScore = 1e9f;
@@ -3042,7 +3059,7 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
         const float distance = std::hypot(ox, oy);
         if (distance < 0.4f || distance > maxRange) continue;
         coop_keyboard::Point screen;
-        if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{at.x, at.y, at.z + 0.25f}, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) ||
+        if (!screen_coord(Vec3{at.x, at.y, at.z + 0.25f}, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) ||
             !dispatched()) continue;
         const float fromCursor = std::hypot((screen.x - mouse.cursor.x) * mouse.cursor.aspect, screen.y - mouse.cursor.y);
         const float dot = clampf((ox * mouse.dx + oy * mouse.dy) / distance, -1.0f, 1.0f);
@@ -3050,7 +3067,7 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
         // People under the cursor always beat people along the line to it.
         float score = fromCursor;
         if (fromCursor > kCursorRadius) {
-            if (degrees > kLineDegrees) continue;
+            if (degrees > kLineDegrees || g_frameView) continue;
             score = 1.0f + degrees / kLineDegrees + distance / maxRange;
         }
         if (same(ped, currentLock)) score -= 0.03f;
@@ -3099,7 +3116,7 @@ std::optional<Vec3> mouse_head_point(const MouseAim& mouse, Ref target, Vec3 tor
     if (!dispatched() || !finite(point) || dist_sq(point, torso) > 4.0f) return {};
     const auto from_cursor = [&](Vec3 at) {
         coop_keyboard::Point screen;
-        if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) || !dispatched()) return 1e9f;
+        if (!screen_coord(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) || !dispatched()) return 1e9f;
         return std::hypot((screen.x - mouse.cursor.x) * mouse.cursor.aspect, screen.y - mouse.cursor.y);
     };
     const float distance = from_cursor(point);
@@ -3183,7 +3200,7 @@ Ref update_look_lock(ProtagonistCombatState& state, Ref player, Vec3 pos, float 
                      bool hasSight, std::uint64_t now) {
     constexpr float kCrosshairDistance = 12.0f, kAspect = 16.0f / 9.0f;
     coop_input::Cursor cursor{0.0f, 0.0f, kAspect};
-    const bool shown = A::GET_SCREEN_COORD_FROM_WORLD_COORD(look_point(pos, dx, dy, cameraPitch, kCrosshairDistance),
+    const bool shown = screen_coord(look_point(pos, dx, dy, cameraPitch, kCrosshairDistance),
                                                             shvi_p2u(&cursor.x), shvi_p2u(&cursor.y)) && dispatched();
     if (!shown || !std::isfinite(cursor.x) || !std::isfinite(cursor.y)) {
         state.lookCursor.reset();
@@ -3234,6 +3251,20 @@ std::optional<Obstacle> probe_obstacle(Ref ped, Vec3 from, float dx, float dy, f
                                                     : Vec3{-dx, -dy, 0.0f};
     if (!finite(out.point) || dist_sq(out.point, from) > (reach + 0.3f) * (reach + 0.3f)) out.point = to;
     return out;
+}
+
+// Free fraction of a line, 1 when nothing solid is in the way. For P2's camera and shots.
+float probe_free(Ref ignore, coop_split::Point3 from, coop_split::Point3 to, int flags) {
+    const auto handle = A::START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE(Vec3{from.x, from.y, from.z}, Vec3{to.x, to.y, to.z},
+                                                                            flags, ignore, 7);
+    if (!dispatched() || !handle) return 1.0f;
+    struct Output { Vec3 value{}; std::uint64_t spare[4]{}; } end, normal, entity;
+    std::uint64_t hit[2]{};
+    A::GET_SHAPE_TEST_RESULT(handle, shvi_p2u(&hit), shvi_p2u(&end), shvi_p2u(&normal), shvi_p2u(&entity), false);
+    if (!dispatched() || !(hit[0] & 0xFF) || !finite(end.value)) return 1.0f;
+    const float whole = std::sqrt(dist_sq({from.x, from.y, from.z}, {to.x, to.y, to.z}));
+    const float part = std::sqrt(dist_sq({from.x, from.y, from.z}, end.value));
+    return whole > 0.01f && part <= whole ? part / whole : 1.0f;
 }
 
 // Entity positions sit about a metre above the feet: test waist height, then chest height.
@@ -3538,7 +3569,7 @@ void append_outline(shvi::ui::DrawList& out, Ref ped, Vec3 base, shvi::ui::Color
     using Cmd = shvi::ui::DrawCmd;
     constexpr float kAspect = 16.0f / 9.0f;
     const auto project = [](Vec3 at, coop_keyboard::Point& screen) {
-        return A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) && dispatched() &&
+        return screen_coord(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) && dispatched() &&
             std::isfinite(screen.x) && std::isfinite(screen.y);
     };
     const auto on_screen = [](coop_keyboard::Point p) { return p.x > 0.0f && p.x < 1.0f && p.y > 0.0f && p.y < 1.0f; };
@@ -4979,6 +5010,22 @@ void run(void*) {
     bool teammateBlips = !coop_setting_is(coopIni, coop_locate::blips_setting, "off");
     bool teammateXray = coop_setting_is(coopIni, coop_locate::xray_setting, "on");
     std::array<TeammateBlip, kMaxClones> blips{};
+    struct SplitScreen {
+        coop_split::Mode mode = coop_split::Mode::Off;
+        coop_split::Layout layout = coop_split::Layout::Sides;
+        bool minimap = true;
+        int mouseSpeed = 100;
+        bool running = false, live = false, used = false, reminded = false;
+        std::string problem; // Why it cannot run. Cleared by choosing a mode again.
+        std::uint64_t noticeUntilMs = 0;
+        coop_split::ApartGate gate;
+        coop_split::FollowCamera camera;
+        coop_split::View p1, p2, decoy;
+    } split;
+    split.mode = coop_split::parse_mode(load_coop_setting(coopIni, coop_split::mode_setting));
+    split.layout = coop_split::parse_layout(load_coop_setting(coopIni, coop_split::layout_setting));
+    split.minimap = !coop_setting_is(coopIni, coop_split::map_setting, "off");
+    split.mouseSpeed = coop_split::parse_speed(load_coop_setting(coopIni, coop_split::mouse_setting));
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -5198,6 +5245,17 @@ void run(void*) {
 
     CoopCamera coopCam;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
+
+    const auto end_split = [&] {
+        g_frameView.reset();
+        split.live = false;
+        if (!std::exchange(split.running, false)) return;
+        coop_split::Stop();
+        coop_input::ReleaseMouseLook();
+        // The shared camera picks up from wherever P1 is looking now.
+        coopCam.hasPose = false;
+        coopCam.nextAttemptMs = 0;
+    };
 
     const auto apply_clone_relationship = [&](Ref ped, std::uint32_t playerRel) {
         if (playerRel != 0) {
@@ -5497,6 +5555,7 @@ void run(void*) {
             inputBridge.SetPassengerCombat(false);
             if (g_demoTarget) set_demo_target(0);
             boarding = {};
+            end_split();
             if (coopCam.active) coopCam.disable();
             if (chasePublished) release_coop_view();
             chasePublished = false;
@@ -5904,6 +5963,11 @@ void run(void*) {
                 view.teammateTags = teammateTags;
                 view.teammateBlips = teammateBlips;
                 view.teammateXray = teammateXray;
+                view.splitMode = split.mode;
+                view.splitLayout = split.layout;
+                view.splitMap = split.minimap;
+                view.splitMouse = split.mouseSpeed;
+                view.splitProblem = split.problem;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
                 view.testingEnabled = testingEnabled;
@@ -6075,6 +6139,36 @@ void run(void*) {
                         teammateXray = !teammateXray;
                         if (!save_coop_setting(coopIni, coop_locate::xray_setting, teammateXray ? "on" : "off"))
                             set_status("X-ray changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleSplitMode:
+                        split.mode = coop_split::next(split.mode);
+                        split.problem.clear();
+                        split.reminded = false;
+                        split.gate = {};
+                        if (split.mode == coop_split::Mode::Off) {
+                            end_split();
+                            if (std::exchange(split.used, false)) coop_split::Release();
+                        }
+                        if (!save_coop_setting(coopIni, coop_split::mode_setting, coop_split::mode_keys[static_cast<unsigned>(split.mode)]))
+                            set_status("Split screen changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleSplitLayout:
+                        split.layout = coop_split::next(split.layout);
+                        if (!save_coop_setting(coopIni, coop_split::layout_setting, coop_split::layout_keys[static_cast<unsigned>(split.layout)]))
+                            set_status("Split layout changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleSplitMap:
+                        split.minimap = !split.minimap;
+                        if (!save_coop_setting(coopIni, coop_split::map_setting, split.minimap ? "on" : "off"))
+                            set_status("Split minimap changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleSplitMouse:
+                        split.mouseSpeed = coop_split::next_speed(split.mouseSpeed);
+                        if (!save_coop_setting(coopIni, coop_split::mouse_setting, std::to_string(split.mouseSpeed).c_str()))
+                            set_status("Split mouse speed changed, save failed");
+                        break;
+                    case coop_menu::Operation::SwapSplitPictures:
+                        coop_split::SwapPictures();
                         break;
                     case coop_menu::Operation::ToggleLookAim:
                         lookAimSetting = !lookAimSetting;
@@ -6625,7 +6719,7 @@ void run(void*) {
                 const Vec3 np = A::GET_ENTITY_COORDS(appearanceRequest->highlightedNpc, true);
                 float sx = 0.0f, sy = 0.0f;
                 if (finite(np) &&
-                    A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{np.x, np.y, np.z + 0.55f},
+                    screen_coord(Vec3{np.x, np.y, np.z + 0.55f},
                                                          shvi_p2u(&sx), shvi_p2u(&sy)) &&
                     sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
                     coop_menu::Menu::AppendReticle(prompt, sx, sy, {255, 220, 60, 255}, "NPC");
@@ -7006,6 +7100,7 @@ void run(void*) {
         }
 
         if (clones.empty()) {
+            end_split();
             update_blips({}, tNow);
             passengerWatch = {};
             boarding = {};
@@ -7348,7 +7443,72 @@ void run(void*) {
             if (phone.pause) coopCam.hasPose = false;
             else coopCam.nextAttemptMs = 0;
         }
-        const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause;
+        // Split screen needs P1's own camera, so the shared one steps aside while it runs.
+        bool wantSplit = false;
+        if (split.mode != coop_split::Mode::Off && split.problem.empty() && menuAvailable && !clones.empty()) {
+            const bool keyboardP2 = clones.size() == 1 && clones[0].slotId < 3 && activeDevice(clones[0]) == InputDevice::Keyboard;
+            const bool placed = finite(ppos) && finite(clonePositions[0]);
+            const bool far = placed && split.gate.update(std::sqrt(dist_sq(ppos, clonePositions[0])));
+            const bool wanted = split.mode == coop_split::Mode::Always || far;
+            if (wanted && !keyboardP2 && !std::exchange(split.reminded, true)) {
+                split.noticeUntilMs = tNow + 7000;
+                api->log("story_probe: split screen needs exactly one other player, on keyboard and mouse");
+            }
+            wantSplit = wanted && keyboardP2 && placed && gameplayView && !cinematicView && !protDeadNow && !navigating &&
+                !appearanceRequest && !g_demoTarget && !allInSameVeh && tNow >= recovery.cameraAt &&
+                hasCamCoord && hasCamRot && hasCamFov && hasForward && coop_input::GameHasFocus() &&
+                (!hasScreenFade || A::IS_SCREEN_FADED_IN()) &&
+                !(hasPhoneState && (shvi::invoke<std::int32_t>(kPhoneState) & coop_phone::kOpen));
+        }
+        if (split.running && coop_split::Current() == coop_split::Status::Failed) {
+            split.problem = coop_split::Failure();
+            split.noticeUntilMs = tNow + 10000;
+            wantSplit = false;
+        }
+        if (split.running && coop_split::Current() == coop_split::Status::Idle) end_split();
+        if (!wantSplit) {
+            end_split();
+        } else if (!split.running) {
+            std::string why;
+            if (coop_split::Start(api, [](const char* line) { shvi::api()->log(line); }, why)) {
+                split.running = split.used = true;
+                split.camera.start(A::GET_GAMEPLAY_CAM_ROT(2).z);
+            } else {
+                split.problem = why;
+                split.noticeUntilMs = tNow + 10000;
+                wantSplit = false;
+                api->log(("story_probe: split screen cannot start: " + why).c_str());
+            }
+        }
+        if (split.running) {
+            const auto& c = clones[0];
+            const auto look = coop_input::TakeMouseLook();
+            const bool riding = cloneInVehList[0];
+            const bool aiming = !riding && c.wasAiming;
+            const float wide = coop_split::widening(split.layout);
+            split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
+            Ref carrier = c.actor;
+            if (riding && hasGetVehUsing) {
+                if (const Ref vehicle = A::GET_VEHICLE_PED_IS_USING(c.actor, false); valid(vehicle)) {
+                    carrier = vehicle;
+                    const Vec3 ahead = A::GET_ENTITY_FORWARD_VECTOR(vehicle);
+                    if (finite(ahead)) split.camera.trail(std::atan2(-ahead.x, ahead.y), hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 2.5f, dt);
+                }
+            }
+            const Vec3 at = clonePositions[0];
+            split.p2 = split.camera.place({at.x, at.y, at.z}, riding, aiming, dt, wide, look.aspect,
+                [&](coop_split::Point3 from, coop_split::Point3 to) {
+                    return traversalNatives.probe ? probe_free(carrier, from, to, 1 | 16) : 1.0f;
+                });
+            const Vec3 eye = A::GET_GAMEPLAY_CAM_COORD(), turn = A::GET_GAMEPLAY_CAM_ROT(2);
+            const float lens = A::GET_GAMEPLAY_CAM_FOV();
+            if (finite(eye) && finite(turn) && std::isfinite(lens)) {
+                split.p1 = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z, turn.x, coop_split::widen(lens, wide), look.aspect);
+                split.decoy = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z + kPi, 1.0f, 55.0f, look.aspect);
+            }
+            split.live = coop_split::Current() == coop_split::Status::Live;
+        }
+        const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
         }
@@ -7537,6 +7697,13 @@ void run(void*) {
             }
         } else if (!hasNativeCamRot || !get_cam_rot_basis_2d(nativeCamRot, camFx, camFy, camRx, camRy)) {
             get_screen_2d_basis_from_view(activeCamPos, activeLookAt, player, hasForward, camFx, camFy, camRx, camRy);
+        }
+
+        if (split.live) { // P2's keys follow P2's camera.
+            camFx = -std::sin(split.camera.yaw);
+            camFy = std::cos(split.camera.yaw);
+            camRx = camFy;
+            camRy = -camFx;
         }
 
         // Delayed weapon sync after a clone shares a ground pickup with the protagonist
@@ -7789,8 +7956,12 @@ void run(void*) {
         }
         const bool mouseReady = mouseAimSetting && hasScreenCoord && mouseSlot && gameFocused &&
             !navigating && !appearanceRequest;
-        coop_input::ConfineCursor(mouseReady);
-        const auto cursor = mouseReady ? coop_input::ReadCursor() : std::nullopt;
+        coop_input::ConfineCursor(mouseReady || split.running);
+        auto cursor = mouseReady && !split.running ? coop_input::ReadCursor() : std::nullopt;
+        if (split.live) {
+            if (mouseSlot) cursor = coop_input::Cursor{0.5f, 0.5f, split.p2.aspect};
+            g_frameView = split.p2; // Until the players have moved. The only clone is P2.
+        }
         for (std::size_t i = 0; i < clones.size(); ++i) {
             auto& c = clones[i];
 
@@ -8547,6 +8718,14 @@ void run(void*) {
                         aimDx, aimDy, in.manualSwitchDir);
                 }
                 Vec3 aimPos{cpos.x + aimDx * 25.0f, cpos.y + aimDy * 25.0f, cpos.z + 0.45f};
+                if (split.live && mouse) {
+                    // Shoot at what is under the crosshair, not along a line beside it.
+                    const float clear = split.camera.distance + 0.6f;
+                    const auto from = split.p2.along(clear), to = split.p2.along(80.0f);
+                    const float part = traversalNatives.probe ? probe_free(c.actor, from, to, 1 | 2 | 16) : 1.0f;
+                    const auto point = split.p2.along(std::max(clear + (80.0f - clear) * part, clear + 1.0f));
+                    aimPos = {point.x, point.y, point.z};
+                }
                 if (valid(target)) {
                     Vec3 tp = target_aim_point(target);
                     if (finite(tp)) {
@@ -8730,6 +8909,8 @@ void run(void*) {
             }
         }
 
+        g_frameView.reset();
+
         // Keep overhead player badges visible while the co-op menu is open.
         if (menuAvailable) {
             reticles.clear();
@@ -8770,11 +8951,108 @@ void run(void*) {
                     }
                 }
                 float sx = 0.0f, sy = 0.0f;
-                if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(anchor, shvi_p2u(&sx), shvi_p2u(&sy))) return;
+                if (!screen_coord(anchor, shvi_p2u(&sx), shvi_p2u(&sy))) return;
                 if (sx < 0.02f || sx > 0.98f || sy < 0.03f || sy > 0.96f) return;
 
                 append_badge(reticles, sx, sy, accent, label, gauge, healthBars);
             };
+
+            if (split.running) {
+                // Draw in each player's own frame, then move it into that player's pane.
+                const auto in_pane = [&](int eye, const auto& draw) {
+                    const auto pane = coop_split::pane(split.layout, eye);
+                    const auto first = reticles.size();
+                    g_frameView = eye ? split.p2 : split.p1;
+                    draw(pane);
+                    g_frameView.reset();
+                    std::size_t kept = first;
+                    for (std::size_t i = first; i < reticles.size(); ++i) {
+                        auto& item = reticles[i];
+                        if (item.kind == shvi::ui::DrawCmd::Text) item.scale *= pane.scale();
+                        if (!coop_split::into_pane(pane, item.x, item.y, item.w, item.h)) continue;
+                        if (kept != i) reticles[kept] = std::move(item);
+                        ++kept;
+                    }
+                    reticles.resize(kept);
+                };
+                const auto find_friend = [&](const coop_split::Pane& pane, const coop_split::View& view, Ref actor, Vec3 position,
+                                             Vec3 from, shvi::ui::Color color, const char* tag, bool riding) {
+                    if (!valid(actor) || !finite(position)) return;
+                    const float ox = position.x - from.x, oy = position.y - from.y, distance = std::hypot(ox, oy);
+                    const auto& s = pane.source;
+                    float sx = 0.0f, sy = 0.0f;
+                    const bool visible = screen_coord(position, shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                        sx > s.x && sx < s.x + s.w && sy > s.y && sy < s.y + s.h;
+                    if (visible && teammateXray && !riding) {
+                        auto ink = color;
+                        const Vec3 eye{view.position.x, view.position.y, view.position.z};
+                        if (hasSightTo && A::HAS_ENTITY_CLEAR_LOS_TO_COORD(actor, eye, true, true)) ink.a = 70;
+                        append_outline(reticles, actor, position, ink, hasBoneIndex && hasBonePos);
+                    }
+                    if (visible ? teammateTags == coop_locate::Tags::Always && distance >= 12.0f
+                                : teammateTags != coop_locate::Tags::Off && distance >= 3.0f) {
+                        coop_locate::Spot spot{sx, std::min(sy + 0.05f, s.y + s.h * 0.94f)};
+                        if (!visible) {
+                            const float length = std::max(std::hypot(view.forward.x, view.forward.y), 0.001f);
+                            const float fx = view.forward.x / length, fy = view.forward.y / length;
+                            const auto edge = coop_locate::edge_spot(ox * fy - oy * fx, ox * fx + oy * fy);
+                            spot = {s.x + (0.5f + (edge.x - 0.5f) * 0.88f) * s.w, s.y + edge.y * s.h};
+                        }
+                        append_teammate_tag(reticles, spot, distance, color, tag);
+                    }
+                };
+                const auto& c = clones[0];
+                const auto color = kPlayerColors[c.slotId + 1];
+                if (split.live) {
+                    in_pane(0, [&](const coop_split::Pane& pane) {
+                        const auto& slot = indicators.slots[c.slotId + 1];
+                        append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
+                        if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
+                    });
+                    in_pane(1, [&](const coop_split::Pane& pane) {
+                        const auto& slot = indicators.slots[0];
+                        append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
+                        find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
+                        if (cursor) {
+                            append_mouse_crosshair(reticles, c, *cursor, color,
+                                                   ammoDisplay && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
+                        }
+                        if (c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
+                            const Vec3 tp = c.aimPoint ? *c.aimPoint : target_aim_point(c.lastAimLock);
+                            float sx = 0.0f, sy = 0.0f;
+                            if (finite(tp) && screen_coord(tp, shvi_p2u(&sx), shvi_p2u(&sy)))
+                                coop_menu::Menu::AppendReticle(reticles, sx, sy, color, coop_menu::slot_tag(c.slotId));
+                        }
+                        const auto& s = pane.source;
+                        const auto say = [&](const std::string& words, float height, shvi::ui::Color ink) {
+                            reticles.push_back({shvi::ui::DrawCmd::Text, s.x + s.w * 0.5f, s.y + s.h * height, 0, 0, ink, words, 0.35f, 0, shvi::ui::Align::Center});
+                        };
+                        if (tNow < c.noticeUntilMs) say(c.notice, 0.80f, color);
+                        if (c.underCloseAttack) say("Space: break free!", 0.72f, {255, 230, 80, 255});
+                    });
+                    if (keyboardPlays && keyboardInput.helpHeld) {
+                        const auto first = reticles.size();
+                        append_key_help(reticles, cloneKeys.bindings, color);
+                        if (split.layout != coop_split::Layout::Stacked)
+                            for (std::size_t i = first; i < reticles.size(); ++i) reticles[i].x += 0.5f;
+                    }
+                }
+                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, {}};
+                frame.overlay.reserve(reticles.size());
+                for (const auto& item : reticles) {
+                    const bool text = item.kind == shvi::ui::DrawCmd::Text;
+                    frame.overlay.push_back({text, item.x, item.y, item.w, text ? item.scale * 0.06f : item.h,
+                                             {item.color.r, item.color.g, item.color.b, item.color.a}, item.text, item.font != 0,
+                                             item.align == shvi::ui::Align::Center ? 1 : item.align == shvi::ui::Align::Right ? 2 : 0});
+                }
+                coop_split::Publish(std::move(frame));
+                continue;
+            }
+            if (tNow < split.noticeUntilMs && !menu.IsOpen()) {
+                const std::string words = split.problem.empty() ? "Split screen needs exactly one friend, on keyboard and mouse"
+                                                                : "Split screen stopped: " + split.problem;
+                reticles.push_back({shvi::ui::DrawCmd::Text, 0.5f, 0.12f, 0, 0, {255, 192, 104, 255}, words, 0.35f, 0, shvi::ui::Align::Center});
+            }
 
             for (std::size_t i = 0; i < indicators.slots.size(); ++i) {
                 const auto& slot = indicators.slots[i];
@@ -8788,7 +9066,7 @@ void run(void*) {
                     const Vec3 tp = exact ? *exact : target_aim_point(target);
                     if (!finite(tp)) return;
                     float sx = 0.0f, sy = 0.0f;
-                    if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                    if (screen_coord(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx >= 0.02f && sx <= 0.98f && sy >= 0.02f && sy <= 0.98f) {
                         coop_menu::Menu::AppendReticle(reticles, sx, sy, color, tag);
                         if (same(target, protCombat.aimLock) && !protCombat.lookCursor) append_hit_marks(reticles, sx, sy, 16.0f / 9.0f, protCombat.hitMarker, tNow);
@@ -8819,7 +9097,7 @@ void run(void*) {
                     if (tNow < c.noticeUntilMs && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                         const Vec3 at = A::GET_ENTITY_COORDS(c.actor, true);
                         float sx = 0.0f, sy = 0.0f;
-                        if (finite(at) && A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{at.x, at.y, at.z - 1.0f},
+                        if (finite(at) && screen_coord(Vec3{at.x, at.y, at.z - 1.0f},
                                                                                shvi_p2u(&sx), shvi_p2u(&sy)) &&
                             sx >= 0.02f && sx <= 0.90f && sy >= 0.05f && sy <= 0.95f) {
                             reticles.push_back({shvi::ui::DrawCmd::Text, sx, sy, 0, 0, kPlayerColors[c.slotId + 1], c.notice});
@@ -8832,7 +9110,7 @@ void run(void*) {
                         const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
                         float sx = 0.0f, sy = 0.0f;
                         if (finite(cp) &&
-                            A::GET_SCREEN_COORD_FROM_WORLD_COORD(Vec3{cp.x, cp.y, cp.z + 1.05f},
+                            screen_coord(Vec3{cp.x, cp.y, cp.z + 1.05f},
                                                                  shvi_p2u(&sx), shvi_p2u(&sy)) &&
                             sx >= 0.02f && sx <= 0.90f && sy >= 0.05f && sy <= 0.95f) {
                             char promptText[48];
@@ -8848,7 +9126,7 @@ void run(void*) {
                     const float ox = position.x - from.x, oy = position.y - from.y;
                     const float distance = std::hypot(ox, oy);
                     float sx = 0.0f, sy = 0.0f;
-                    const bool visible = A::GET_SCREEN_COORD_FROM_WORLD_COORD(position, shvi_p2u(&sx), shvi_p2u(&sy)) &&
+                    const bool visible = screen_coord(position, shvi_p2u(&sx), shvi_p2u(&sy)) &&
                         sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f;
                     if (visible) {
                         if (teammateXray && !riding) {
@@ -8900,5 +9178,6 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
 
 // The host frees this module on reload: leave no hook or cursor clip behind.
 extern "C" SHVI_PLUGIN_EXPORT void shvi_plugin_unload(void) {
+    coop_split::Shutdown();
     coop_input::ReleaseMouse();
 }

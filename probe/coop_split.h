@@ -1,0 +1,382 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// Experimental split screen. The game draws one view per frame, so P1's and P2's views take
+// turns and the finished frames are put side by side as they are presented.
+namespace coop_split {
+
+enum class Mode { Off, Apart, Always };
+inline constexpr char mode_setting[] = "split_screen";
+inline constexpr std::array<const char*, 3> mode_labels{"Off", "When apart", "Always"};
+inline constexpr std::array<const char*, 3> mode_keys{"off", "apart", "always"};
+
+enum class Layout { Sides, Stacked, Whole };
+inline constexpr char layout_setting[] = "split_layout";
+inline constexpr std::array<const char*, 3> layout_labels{"Left and right", "Top and bottom", "Whole picture"};
+inline constexpr std::array<const char*, 3> layout_keys{"sides", "stacked", "whole"};
+
+inline constexpr char map_setting[] = "split_minimap";
+inline constexpr char mouse_setting[] = "split_mouse_speed";
+inline constexpr std::array<int, 6> mouse_speeds{50, 75, 100, 125, 150, 200}; // Percent.
+
+template <typename E, std::size_t N>
+E parse(std::string_view value, const std::array<const char*, N>& keys, E fallback) {
+    for (std::size_t i = 0; i < N; ++i)
+        if (value == keys[i]) return static_cast<E>(i);
+    return fallback;
+}
+inline Mode parse_mode(std::string_view value) { return parse(value, mode_keys, Mode::Off); }
+inline Layout parse_layout(std::string_view value) { return parse(value, layout_keys, Layout::Sides); }
+template <typename E>
+E next(E value) { return static_cast<E>((static_cast<unsigned>(value) + 1) % 3); }
+inline int next_speed(int percent) {
+    for (const int speed : mouse_speeds)
+        if (speed > percent) return speed;
+    return mouse_speeds.front();
+}
+inline int parse_speed(std::string_view value) {
+    int out = 0;
+    for (const char c : value) {
+        if (c < '0' || c > '9' || out > 1000) return 100;
+        out = out * 10 + (c - '0');
+    }
+    return out ? std::clamp(out, 10, 400) : 100;
+}
+
+// Fractions of the window or of a rendered frame.
+struct Rect {
+    float x, y, w, h;
+};
+struct Pane {
+    Rect screen; // Where it goes in the window.
+    Rect source; // The part of the frame it shows.
+
+    float scale() const { return screen.w / source.w; }
+    float map_x(float x) const { return screen.x + (x - source.x) * scale(); }
+    float map_y(float y) const { return screen.y + (y - source.y) * scale(); }
+};
+
+// Eye 0 is P1, eye 1 is P2. Every pane keeps the picture's shape: nothing is stretched.
+inline Pane pane(Layout layout, int eye) {
+    const float half = eye ? 0.5f : 0.0f;
+    switch (layout) {
+        case Layout::Stacked: return {{0.0f, half, 1.0f, 0.5f}, {0.0f, 0.25f, 1.0f, 0.5f}};
+        case Layout::Whole: return {{half, 0.25f, 0.5f, 0.5f}, {0.0f, 0.0f, 1.0f, 1.0f}};
+        default: return {{half, 0.0f, 0.5f, 1.0f}, {0.25f, 0.0f, 0.5f, 1.0f}};
+    }
+}
+
+// The bottom-left corner of P1's frame holds the minimap, which the crop would cut away.
+inline std::optional<Pane> map_inset(Layout layout) {
+    if (layout == Layout::Whole) return {};
+    const Rect corner{0.0f, 0.73f, 0.20f, 0.27f};
+    const float scale = layout == Layout::Stacked ? 0.75f : 1.0f;
+    const Rect home = pane(layout, 0).screen;
+    return Pane{{home.x, home.y + home.h - corner.h * scale, corner.w * scale, corner.h * scale}, corner};
+}
+
+// Cropped panes lose width or height. Widen the lens a little to give some of it back.
+inline float widening(Layout layout) { return layout == Layout::Sides ? 1.22f : 1.0f; }
+inline constexpr float kDegrees = 57.2957795f;
+inline float widen(float fovDegrees, float factor) {
+    if (!(factor > 1.0f) || !std::isfinite(fovDegrees)) return fovDegrees;
+    return std::min(2.0f * std::atan(std::tan(fovDegrees * 0.5f / kDegrees) * factor) * kDegrees, 88.0f);
+}
+
+struct Point3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+
+// A camera, and the projection that goes with it.
+struct View {
+    Point3 position{}, right{1.0f, 0.0f, 0.0f}, forward{0.0f, 1.0f, 0.0f}, up{0.0f, 0.0f, 1.0f};
+    float fov = 55.0f; // Vertical, in degrees.
+    float aspect = 16.0f / 9.0f;
+
+    static View from_angles(Point3 position, float yaw, float pitch, float fov, float aspect) {
+        View out;
+        const float cp = std::cos(pitch), sp = std::sin(pitch), cy = std::cos(yaw), sy = std::sin(yaw);
+        out.position = position;
+        out.right = {cy, sy, 0.0f};
+        out.forward = {-sy * cp, cy * cp, sp};
+        out.up = {sy * sp, -cy * sp, cp};
+        out.fov = fov;
+        out.aspect = aspect;
+        return out;
+    }
+
+    // Frame fractions of a world point in front of the camera. It may lie outside 0..1.
+    bool project(Point3 at, float& x, float& y) const {
+        const float dx = at.x - position.x, dy = at.y - position.y, dz = at.z - position.z;
+        const float depth = dx * forward.x + dy * forward.y + dz * forward.z;
+        if (!(depth > 0.05f)) return false;
+        const float reach = depth * std::tan(fov * 0.5f / kDegrees);
+        x = 0.5f + 0.5f * (dx * right.x + dy * right.y + dz * right.z) / (reach * aspect);
+        y = 0.5f - 0.5f * (dx * up.x + dy * up.y + dz * up.z) / reach;
+        return std::isfinite(x) && std::isfinite(y);
+    }
+
+    Point3 along(float distance) const {
+        return {position.x + forward.x * distance, position.y + forward.y * distance, position.z + forward.z * distance};
+    }
+};
+
+// P2's own third-person camera, turned with the mouse.
+struct FollowCamera {
+    static constexpr float kRadiansPerPixel = 0.0022f;
+    static constexpr float kMinPitch = -1.15f, kMaxPitch = 0.95f;
+
+    float yaw = 0.0f, pitch = -0.12f;
+    float distance = 0.0f, shoulder = 0.45f, fov = 55.0f;
+    float idle = 0.0f; // Seconds since the mouse last moved.
+    Point3 anchor{};
+    bool placed = false;
+
+    void start(float heading) {
+        *this = {};
+        yaw = heading;
+    }
+
+    void look(float pixelsX, float pixelsY, float speed, bool aiming, float dt) {
+        idle = pixelsX != 0.0f || pixelsY != 0.0f ? 0.0f : idle + dt;
+        const float step = kRadiansPerPixel * speed * (aiming ? 0.6f : 1.0f);
+        yaw = std::remainder(yaw - pixelsX * step, 6.28318531f);
+        pitch = std::clamp(pitch - pixelsY * step, kMinPitch, kMaxPitch);
+    }
+
+    // While driving, swing back behind the vehicle once the mouse rests.
+    void trail(float heading, bool moving, float dt) {
+        if (!moving || idle < 1.0f) return;
+        const float ease = 1.0f - std::exp(-2.2f * dt);
+        yaw = std::remainder(yaw + std::remainder(heading - yaw, 6.28318531f) * ease, 6.28318531f);
+        pitch += (-0.14f - pitch) * ease;
+    }
+
+    // `blocked(from, to)` gives the free fraction of a line, 1 when nothing is in the way.
+    template <typename Blocked>
+    View place(Point3 at, bool vehicle, bool aiming, float dt, float widening, float aspect, const Blocked& blocked) {
+        const float settle = 1.0f - std::exp(-9.0f * dt);
+        const float wantDistance = vehicle ? 7.2f : aiming ? 1.9f : 3.3f;
+        const float wantShoulder = vehicle ? 0.0f : aiming ? 0.55f : 0.45f;
+        const float wantFov = aiming && !vehicle ? 46.0f : 55.0f;
+        const Point3 target{at.x, at.y, at.z + (vehicle ? 1.15f : 0.62f)};
+        const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
+        if (!placed || jump > 12.0f) {
+            anchor = target;
+            distance = wantDistance;
+            shoulder = wantShoulder;
+            fov = wantFov;
+            placed = true;
+        }
+        // Follow exactly along the ground. Only steps and kerbs are smoothed.
+        anchor.x = target.x;
+        anchor.y = target.y;
+        anchor.z += (target.z - anchor.z) * (1.0f - std::exp(-16.0f * dt));
+        shoulder += (wantShoulder - shoulder) * settle;
+        fov += (wantFov - fov) * settle;
+        const float reach = distance + (wantDistance - distance) * settle;
+
+        View view = View::from_angles(anchor, yaw, pitch, widen(fov, widening), aspect);
+        const auto spot = [&](float back) {
+            return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
+                          anchor.y + view.right.y * shoulder - view.forward.y * back,
+                          anchor.z + view.right.z * shoulder - view.forward.z * back};
+        };
+        // Pull in at once when a wall is behind, and ease back out afterwards.
+        const float free = std::clamp(blocked(anchor, spot(reach + 0.25f)), 0.0f, 1.0f);
+        distance = free >= 1.0f ? reach : std::clamp((reach + 0.25f) * free - 0.25f, 0.35f, reach);
+        view.position = spot(distance);
+        return view;
+    }
+};
+
+// Splits when the two are clearly apart and joins again when they are clearly together.
+struct ApartGate {
+    static constexpr float kSplit = 24.0f, kJoin = 15.0f;
+    bool apart = false;
+    bool update(float distance) {
+        if (std::isfinite(distance)) apart = distance > (apart ? kJoin : kSplit);
+        return apart;
+    }
+};
+
+inline constexpr int kThumbWidth = 32, kThumbHeight = 18;
+using Thumb = std::array<std::uint8_t, kThumbWidth * kThumbHeight>;
+
+inline float difference(const Thumb& a, const Thumb& b) {
+    int sum = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+    return static_cast<float>(sum) / static_cast<float>(a.size());
+}
+
+// Tells which player a presented frame belongs to. Frames wait in the game's own queue, so
+// the count of presents says "every other one", and tiny pictures of them say which.
+class EyeTracker {
+public:
+    static constexpr int kSkip = 5;   // Frames that can still be in the queue when the views start taking turns.
+    static constexpr int kLearn = 10; // Frames compared before anything is split.
+    static constexpr int kVotes = 4;  // Frames in a row that must look like the other player's.
+
+    // P1's view alone. Remembered as what P1 looks like.
+    void settle(const Thumb& thumb) {
+        known_[0] = thumb;
+        have_[0] = true;
+    }
+
+    void begin(std::uint64_t present) {
+        first_ = present;
+        learned_ = false;
+        have_[1] = false;
+        even_ = odd_ = 0.0f;
+        evenCount_ = oddCount_ = 0;
+        votes_ = 0;
+    }
+
+    void sample(std::uint64_t present, const Thumb& thumb) {
+        if (present < first_ + kSkip || !have_[0]) return;
+        if (!learned_) {
+            const float gap = difference(thumb, known_[0]);
+            (present & 1 ? odd_ : even_) += gap;
+            ++(present & 1 ? oddCount_ : evenCount_);
+            if (present < first_ + kSkip + kLearn || !evenCount_ || !oddCount_) return;
+            // P2 is shown a very different picture meanwhile, so P1's frames are the closer ones.
+            const float evenGap = even_ / evenCount_, oddGap = odd_ / oddCount_;
+            phase_ = evenGap <= oddGap ? 0 : 1;
+            clear_ = std::fabs(evenGap - oddGap) > 4.0f;
+            learned_ = true;
+            learnedAt_ = present;
+            return;
+        }
+        if (present < learnedAt_ + 8) return; // P2's real view needs a moment to arrive.
+        const int own = eye(present), other = 1 - own;
+        if (have_[own] && have_[other]) {
+            const float same = difference(thumb, known_[own]), swapped = difference(thumb, known_[other]);
+            if (swapped + 3.0f < same * 0.6f) {
+                if (++votes_ < kVotes) return;
+                phase_ ^= 1;
+                votes_ = 0;
+                ++flips_;
+                return;
+            }
+        }
+        votes_ = 0;
+        known_[own] = thumb;
+        have_[own] = true;
+    }
+
+    // The player has seen the pictures the wrong way round.
+    void swap() {
+        phase_ ^= 1;
+        votes_ = 0;
+        std::swap(known_[0], known_[1]);
+        std::swap(have_[0], have_[1]);
+    }
+
+    bool learned() const { return learned_; }
+    bool clear() const { return clear_; } // The two views really looked different while learning.
+    int eye(std::uint64_t present) const { return static_cast<int>((present + phase_) & 1); }
+    int flips() const { return flips_; }
+
+private:
+    std::array<Thumb, 2> known_{};
+    std::array<bool, 2> have_{};
+    std::uint64_t first_ = 0, learnedAt_ = 0, phase_ = 0;
+    float even_ = 0.0f, odd_ = 0.0f;
+    int evenCount_ = 0, oddCount_ = 0, votes_ = 0, flips_ = 0;
+    bool learned_ = false, clear_ = false;
+};
+
+// Frame generation and frame warp show extra frames that belong to neither player.
+class PaceCheck {
+public:
+    enum class Result { Fine, ExtraFrames, MissingFrames };
+    void reset() { *this = {}; }
+    Result update(std::uint64_t built, std::uint64_t presented) {
+        if (!started_) {
+            started_ = true;
+            built_ = built;
+            presented_ = presented;
+            return Result::Fine;
+        }
+        const auto shown = presented - presented_;
+        if (shown < 90) return Result::Fine;
+        const float ratio = static_cast<float>(built - built_) / static_cast<float>(shown);
+        built_ = built;
+        presented_ = presented;
+        const Result now = ratio < 0.75f ? Result::ExtraFrames : ratio > 1.35f ? Result::MissingFrames : Result::Fine;
+        const Result out = now == last_ ? now : Result::Fine; // Twice in a row: one hitch proves nothing.
+        last_ = now;
+        return out;
+    }
+
+private:
+    std::uint64_t built_ = 0, presented_ = 0;
+    bool started_ = false;
+    Result last_ = Result::Fine;
+};
+
+struct Color {
+    std::uint8_t r, g, b, a;
+};
+// Already placed in the window. Text is measured by its height.
+struct Item {
+    bool text = false;
+    float x = 0.0f, y = 0.0f, w = 0.0f, h = 0.0f;
+    Color color{255, 255, 255, 255};
+    std::string words;
+    bool bold = false;
+    int align = 0;
+};
+
+// Moves an item from a rendered frame into its pane. False when it falls outside.
+inline bool into_pane(const Pane& pane, float& x, float& y, float& w, float& h) {
+    x = pane.map_x(x);
+    y = pane.map_y(y);
+    w *= pane.scale();
+    h *= pane.scale();
+    const float left = std::max(x, pane.screen.x), top = std::max(y, pane.screen.y);
+    const float right = std::min(x + w, pane.screen.x + pane.screen.w), bottom = std::min(y + h, pane.screen.y + pane.screen.h);
+    if (right < left || bottom < top) return false;
+    x = left;
+    y = top;
+    w = right - left;
+    h = bottom - top;
+    return true;
+}
+
+// ---- The engine and graphics side, in coop_split.cpp.
+
+enum class Status { Idle, Starting, Live, Stopping, Failed };
+
+struct FrameInput {
+    View p2{};
+    View decoy{}; // Shown to P2's frames while learning which frames are his.
+    Layout layout = Layout::Sides;
+    bool minimap = true;
+    std::vector<Item> overlay;
+};
+
+using Log = void (*)(const char*);
+
+// Installs the hooks the first time. False, with `why` set, when this game cannot be split.
+bool Start(const void* api, Log log, std::string& why);
+void Publish(FrameInput input);
+void SwapPictures();
+void Stop();
+Status Current();
+// Why it stopped itself. Empty when it did not.
+std::string Failure();
+// Drops the present callback. Hooks stay installed but pass everything through.
+void Release();
+// Must run before the plugin unloads.
+void Shutdown();
+
+} // namespace coop_split

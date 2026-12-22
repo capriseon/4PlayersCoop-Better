@@ -3,6 +3,7 @@
 #include <shvi/vi_ui.hpp>
 #include "coop_health.h"
 #include "coop_locate.h"
+#include "coop_split.h"
 #include "coop_phone.h"
 #include "coop_shortcuts.h"
 
@@ -27,7 +28,8 @@ enum class Operation {
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim,
-    CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray
+    CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
+    CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -102,6 +104,11 @@ struct View {
     coop_locate::Tags teammateTags = coop_locate::Tags::OffScreen;
     bool teammateBlips = true;
     bool teammateXray = false;
+    coop_split::Mode splitMode = coop_split::Mode::Off;
+    coop_split::Layout splitLayout = coop_split::Layout::Sides;
+    bool splitMap = true;
+    int splitMouse = 100;
+    std::string splitProblem;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
     bool testingEnabled = false;
@@ -120,6 +127,8 @@ struct View {
             infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && lookAim == other.lookAim &&
             teammateTags == other.teammateTags && teammateBlips == other.teammateBlips &&
             teammateXray == other.teammateXray &&
+            splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
+            splitMouse == other.splitMouse && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -297,6 +306,26 @@ public:
             .Tag(view.teammateXray ? "On" : "Off", view.teammateXray ? kTagOn : kTagMuted)
             .Hint("Draw teammates through walls. Brighter when something is in the way");
 
+        auto& split = menu_->AddPage("Split screen (test)");
+        const auto splitTag = coop_split::mode_labels[static_cast<unsigned>(view.splitMode)];
+        const auto splitColor = view.splitMode == coop_split::Mode::Off ? kTagMuted : kTagOn;
+        root.Submenu("Split screen (test)", split).Tag(view.splitProblem.empty() ? splitTag : "Stopped", view.splitProblem.empty() ? splitColor : kTagMuted);
+        if (!view.splitProblem.empty()) split.Section(view.splitProblem);
+        Button(split, "Split screen", {Operation::CycleSplitMode})
+            .Tag(splitTag, splitColor)
+            .Hint("Off, only when you are far apart, or always. P2 must use the keyboard and mouse");
+        Button(split, "Layout", {Operation::CycleSplitLayout})
+            .Tag(coop_split::layout_labels[static_cast<unsigned>(view.splitLayout)], kTagOn)
+            .Hint("Whole picture cuts nothing off, but is smaller");
+        Button(split, "Minimap", {Operation::ToggleSplitMap})
+            .Tag(view.splitMap ? "On" : "Off", view.splitMap ? kTagOn : kTagMuted)
+            .Hint("Keep the corner with the minimap on P1's side");
+        Button(split, "P2 mouse speed", {Operation::CycleSplitMouse})
+            .Tag(std::to_string(view.splitMouse) + "%", kTagOn)
+            .Hint("How fast P2's camera turns");
+        Button(split, "Swap pictures", {Operation::SwapSplitPictures})
+            .Hint("Use this if P1 and P2 see each other's picture");
+
         auto& weapons = menu_->AddPage("Weapons & pickups");
         root.Submenu("Weapons & pickups", weapons)
             .Tag(view.clonePickupsEnabled ? (view.sharePickupsEnabled ? "Team" : "Individual") : "Off",
@@ -412,7 +441,7 @@ public:
 
         const auto& page = menu_->Current();
         const bool isRoot = &page == &menu_->Root();
-        if (isRoot) { style.maxVisible = 17; style.itemHeight *= 12.f / 17.f; }
+        if (isRoot) { style.maxVisible = 18; style.itemHeight *= 12.f / 18.f; }
         const auto& items = page.Items();
         const int top = menu_->ScrollTop(style);
         const int shown = std::min(style.maxVisible, static_cast<int>(items.size()) - top);
@@ -423,7 +452,7 @@ public:
         // Share the original root list height between rows and decorative captions.
         struct Group { int first; const char* caption; };
         constexpr Group groups[] = {
-            {0, "P L A Y E R S"}, {5, "D I S P L A Y"}, {10, "G A M E P L A Y"}, {14, "A D V A N C E D"}
+            {0, "P L A Y E R S"}, {5, "D I S P L A Y"}, {11, "G A M E P L A Y"}, {15, "A D V A N C E D"}
         };
         constexpr float groupHeight = 0.018f;
         constexpr float groupScale = 0.22f;
