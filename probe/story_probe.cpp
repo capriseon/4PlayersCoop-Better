@@ -9336,7 +9336,7 @@ void run(void*) {
                     split.smoothKnown = true;
                     save_coop_setting(coopIni, "smooth_halves_known", "10");
                 }
-                coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth), extra(Extra::QuickCamera));
+                coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {
                     char line[160];
@@ -12380,7 +12380,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: split screen build 9.1");
+    api->log("story_probe: NEO 4, split screen build 11");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {

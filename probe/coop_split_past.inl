@@ -100,6 +100,13 @@ void upscaled(const void* list, bool p2) {
     if (scaled.size() < 256) scaled[list] = p2 ? 1 : 0;
 }
 
+// The player whose frame was sent last, going by the order the lists were really sent in. -1 when that is not known.
+int ran_for() {
+    if (!watching.load(std::memory_order_relaxed)) return -1;
+    std::lock_guard lock(mutex);
+    return scaledFor;
+}
+
 void give_up(const char* why) {
     off = true;
     watching = false;

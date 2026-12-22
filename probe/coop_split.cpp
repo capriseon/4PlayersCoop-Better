@@ -67,7 +67,7 @@ namespace sharp {
 void built_for_p2(const View& view);
 extern std::atomic<bool> smooth;
 void onwards(int eye, std::array<coop_dlss::Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept);
-void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2);
+void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own);
 }
 namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
 void drop_engine_hooks();
@@ -442,7 +442,7 @@ void on_build_frame() {
     }
     if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
-    plan = now.p2 || now.widening > 1.0f || (alternate.load() && (past::ownCamera.load() || sharp::smooth.load())) ? &now : nullptr;
+    plan = now.p2 || now.widening > 1.0f || alternate.load() ? &now : nullptr;
     const double start = clock_ms();
     nextBuildFrame();
     plan = before;
@@ -557,7 +557,7 @@ void check_last_camera(const PackedPosition& now, const PackedPosition& mine, co
 }
 
 // Where both players look from in this frame, for the frames in between.
-void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted) {
+void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted, bool own) {
     const auto eye_from = [](const Point3 (&rows)[4], float fov) {
         coop_dlss::Camera c{};
         for (int r = 0; r < 4; ++r) c.rows[r][0] = rows[r].x, c.rows[r][1] = rows[r].y, c.rows[r][2] = rows[r].z;
@@ -582,7 +582,7 @@ void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted
     if (!usable(p2)) return;
     const auto one = from_engine_input(p1);
     const auto two = eye_from({p2.right, p2.up, {-p2.forward.x, -p2.forward.y, -p2.forward.z}, p2.position}, p2.fov);
-    if (one && two) sharp::note_cameras(plan->frame, *one, *two);
+    if (one && two) sharp::note_cameras(plan->frame, *one, *two, own);
 }
 
 void on_apply_view(void* owner, const EngineCameraInput* input) {
@@ -595,7 +595,6 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     EngineCameraInput adjusted = *input;
     if (plan->p2) set_pose(adjusted.pose, plan->view);
     adjusted.fovDegrees = plan->p2 ? plan->view.fov : widen(input->fovDegrees, plan->widening);
-    if (sharp::smooth.load() && alternate.load() && !showDecoy.load()) note_both(*input, adjusted);
     // The viewport also keeps the camera of the frame before, the other player's. The game measures how everything
     // moved from it, and coop_dlss.h takes that camera out again. When each player has his own last frame
     // (coop_split_past.inl), it has to be his own last camera: showing the viewport that one first makes it the last.
@@ -603,6 +602,7 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     static std::array<std::uint64_t, 2> lastFrame{};
     const std::size_t who = plan->p2 ? 1 : 0;
     const bool own = alternate.load() && past::ownCamera.load() && lastFrame[who] && plan->frame - lastFrame[who] <= 6;
+    if (alternate.load() && !showDecoy.load()) note_both(*input, adjusted, own);
     if (own) nextApplyView(owner, &last[who]);
     nextApplyView(owner, &adjusted);
     if (own && past::cameraTrust.load() < 60) check_last_camera(adjusted.pose.position, last[who].pose.position, last[1 - who].pose.position);
@@ -875,7 +875,7 @@ constexpr char kShader[] = R"(
 Texture2D frames[2] : register(t0);
 Texture2D letters : register(t2);
 Texture2D<float4> kept[2] : register(t3);
-Texture2D earlier[2] : register(t5);
+Texture2D earlier[2] : register(t5); // Each player's picture before this one.
 cbuffer Onward : register(b0) {
     float4 rows1[3], rows2[3]; // From a player's last picture to where he is now.
     float4 lens1, lens2;
@@ -896,7 +896,6 @@ float3 picture(bool second, float2 uv) {
 }
 // One of the frames in between. The game draws the two players in turn, so every other time a player's picture is one
 // frame old. It is moved on: by his camera, which is known, with the depth of everything in it, and by what moves by itself.
-float3 old(bool second, float2 uv) { return second ? earlier[1].SampleLevel(smooth, uv, 0).rgb : earlier[0].SampleLevel(smooth, uv, 0).rgb; }
 float2 way(bool second, float2 uv, out float far) {
     const float2 size = second ? used.zw : used.xy;
     const int3 at = int3(clamp(uv * size, 0, size - 1), 0);
@@ -908,22 +907,21 @@ float2 way(bool second, float2 uv, out float far) {
     if (q.z > -0.05) return 0;
     return q.xy * lens.zw / -q.z * float2(0.5, -0.5) + 0.5 - uv + k.xy * (second ? since.y : since.x);
 }
-float most(float3 v) { return max(v.r, max(v.g, v.b)); }
-// What the game writes over its picture, like a prompt or a number, stays where it is. Seen by what did not change
-// since his last picture although it should have moved, here or right beside it.
-bool stays(bool second, float2 uv, float2 moved, float2 pixel) {
-    if (most(abs(picture(second, uv) - old(second, uv))) > 0.009) return false;
-    int alike = 0;
-    bool odd = false;
-    static const float2 beside[5] = {float2(0, 0), float2(2, 1), float2(-2, -1), float2(1, -2), float2(-1, 2)};
-    [loop] for (int i = 0; i < 5; ++i) {
-        const float2 at = uv + beside[i] * pixel;
-        const float3 now = picture(second, at);
-        if (most(abs(now - old(second, at))) > 0.009) continue;
-        ++alike; // By chance that is only so along thin lines.
-        odd = odd || most(abs(now - old(second, at - moved * 2))) > 0.07;
+// What the game writes over its picture, like a prompt or a number, stays where it is. It shows by a hard edge that did
+// not move while everything there should have by several pixels. The edge of something in the world cannot do that: of
+// the two sides of it, one is somewhere else by then. Unless it moves along itself, and then it makes no difference.
+float3 before(bool second, int2 at) { return second ? earlier[1].Load(int3(at, 0)).rgb : earlier[0].Load(int3(at, 0)).rgb; }
+float3 shown(bool second, int2 at) { return second ? frames[1].Load(int3(at, 0)).rgb : frames[0].Load(int3(at, 0)).rgb; }
+bool written(bool second, float2 uv, float2 size) {
+    const int2 mid = int2(uv * size);
+    float3 low = 2, high = -1;
+    [loop] for (int i = 0; i < 9; ++i) {
+        const int2 at = clamp(mid + int2(i % 3, i / 3) - 1, 0, int2(size) - 1);
+        const float3 c = shown(second, at), off = abs(c - before(second, at));
+        if (max(off.r, max(off.g, off.b)) > 0.03) continue;
+        low = min(low, c), high = max(high, c);
     }
-    return odd && alike > 1;
+    return high.g - low.g > 0.22 && min(high.r, min(high.g, high.b)) > 0.66; // Bright, as the words of the game are.
 }
 float2 onward(bool second, float2 uv) {
     float2 size;
@@ -945,8 +943,7 @@ float2 onward(bool second, float2 uv) {
     if (best > 9e8) from = open; // Came into view just now: what is behind it goes on.
     const float2 moved = uv - from, pixels = moved * size;
     if (dot(pixels, pixels) < 0.0025) return uv;
-    const float2 each = moved / max(second ? since.y : since.x, 1);
-    if (dot(pixels, pixels) > 0.3 && (stays(second, uv, each, 1 / size) || stays(second, from, each, 1 / size))) return uv;
+    [branch] if (dot(pixels, pixels) > 4 && (written(second, uv, size) || written(second, from, size))) return uv;
     return from;
 }
 // Sharp although it lands between pixels.
@@ -1541,7 +1538,23 @@ void present(const shvi_present_info* info, void*) {
         }
     }
     const int scaledTimes = scaledCount.exchange(0);
-    if (session.step == Step::Splitting) {
+    // Whose picture this is. The upscaler has just worked on it and knows the camera it was drawn with, so every frame
+    // says it for itself. Counting turns goes wrong with each frame that is left out, and it then took a second to see.
+    int told = -1;
+    bool nothingNew = false;
+    if (session.step == Step::Splitting && !session.byHand) {
+        told = past::ran_for();
+        if (told < 0 && scaledTimes > 0) told = eyeCheck.who(scaledLast.load()); // The last of them, when one was left out.
+        nothingNew = told < 0 && scaledTimes == 0 && eyeCheck.knows(); // The last picture once more.
+        session.tracker.hold(told >= 0 || nothingNew);
+        if (told >= 0 && told != session.tracker.eye(session.present)) {
+            session.tracker.swap();
+            if (++session.swaps <= 8) log("split screen: a frame was left out, pictures put in order at once (%d)", session.swaps);
+        }
+    }
+    if (told >= 0 && eyeCheck.knows()) {
+        eyeCheck.restart();
+    } else if (session.step == Step::Splitting) {
         const bool trusted = session.byHand || (session.tracker.clear() && !session.flips && !session.swaps);
         const bool knew = eyeCheck.knows();
         if (eyeCheck.update(session.tracker.eye(session.present), scaledTimes == 1 ? scaledLast.load() : -1, trusted)) {
@@ -1574,11 +1587,11 @@ void present(const shvi_present_info* info, void*) {
     // Keep this frame for the player it belongs to.
     int eye = -1;
     if (session.step == Step::Settling) eye = 0;
-    else if (session.step == Step::Splitting) eye = session.tracker.eye(session.present);
+    else if (session.step == Step::Splitting) eye = nothingNew ? -1 : session.tracker.eye(session.present);
     // While learning, the second texture is only scratch space for the small copy.
     const int store = session.step == Step::Learning ? 1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
-    past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
+    if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     if (eye == 0) session.haveP1 = true;
     if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 

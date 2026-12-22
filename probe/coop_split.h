@@ -437,7 +437,7 @@ public:
         }
         if (present < learnedAt_ + 8) return; // P2's real view needs a moment to arrive.
         const int own = eye(present), other = 1 - own;
-        if (have_[own] && have_[other]) {
+        if (!held_ && have_[own] && have_[other]) {
             const float same = difference(thumb, known_[own]), swapped = difference(thumb, known_[other]);
             if (swapped + 3.0f < same * 0.6f) {
                 if (++votes_ < kVotes) return;
@@ -460,6 +460,9 @@ public:
         std::swap(have_[0], have_[1]);
     }
 
+    // Somebody else knows whose picture it is, so looks do not count.
+    void hold(bool on) { held_ = on; }
+
     bool learned() const { return learned_; }
     bool clear() const { return clear_; } // The two views really looked different while learning.
     int eye(std::uint64_t present) const { return static_cast<int>((present + phase_) & 1); }
@@ -471,7 +474,7 @@ private:
     std::uint64_t first_ = 0, learnedAt_ = 0, phase_ = 0;
     float even_ = 0.0f, odd_ = 0.0f;
     int evenCount_ = 0, oddCount_ = 0, votes_ = 0, flips_ = 0;
-    bool learned_ = false, clear_ = false;
+    bool learned_ = false, clear_ = false, held_ = false;
 };
 
 // A second opinion on whose frame is whose. The upscaler knows whose camera it works for, though not how long the
@@ -505,6 +508,8 @@ public:
         return wrong * 10 >= all * 9;
     }
     bool knows() const { return known_ != 0; }
+    // The player on screen when the upscaler last worked for `scaled`, or -1.
+    int who(int scaled) const { return !known_ || scaled < 0 ? -1 : known_ > 0 ? scaled : 1 - scaled; }
 
 private:
     int with_ = 0, against_ = 0, known_ = 0;

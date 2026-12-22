@@ -46,7 +46,7 @@ cbuffer Frame : register(b0) {
     float4 sameFromNow[3], otherFromNow[3], sameFromOther[3];
     float4 now, before;
     float2 size, scale;
-    float steps;
+    float steps, cut;
 };
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Motion : register(t1);
@@ -59,34 +59,53 @@ float2 pixel(float3 p, float2 lens) {
     return float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * size;
 }
 
-[numthreads(8, 8, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if (any(float2(id.xy) >= size)) return;
-    float2 here = float2(id.xy) + 0.5;
-    float far = now.w / (Depth[id.xy] + now.z);
-    float2 spot = float2(here.x / size.x * 2 - 1, 1 - here.y / size.y * 2);
-    float3 p = float3(spot * far / now.xy, -far);
+// Where a pixel was in this player's last picture, and how far the thing in it moves by itself in one frame.
+float2 look(int2 id, out float2 going, out float far) {
+    const float2 here = float2(id) + 0.5;
+    far = now.w / (Depth[id] + now.z);
+    going = 0;
+    const float2 spot = float2(here.x / size.x * 2 - 1, 1 - here.y / size.y * 2);
+    const float3 p = float3(spot * far / now.xy, -far);
 
     float3 q = carry(sameFromNow, p);
     float3 o = carry(otherFromNow, p);
-    float2 going = 0;
     if (o.z < -0.05) {
         // The engine measured this against the frame just before, whichever player it showed. What
         // the cameras do not explain is the thing itself moving.
-        float2 told = Motion[id.xy].xy * scale;
+        const float2 told = Motion[id].xy * scale;
         float2 own = here + told - pixel(o, before.zw);
-        if (dot(told, told) < dot(own, own)) own = told; // It took the change of view for a cut.
-        float moved = length(own);
+        // Only then: whoever walks in front of his own camera hardly moves in the picture, and is no part of the street.
+        if (cut > 0.5 && dot(told, told) < dot(own, own)) own = told;
+        const float moved = length(own);
         // The game stores this with 11 bits, so a long way brings a rounding error with it.
         if (moved > 0.35 + length(told) * 0.003 && moved < size.y * 0.12) {
-            o.xy += own * float2(2, -2) / size * -o.z / before.zw * steps;
+            const float2 shift = own * float2(2, -2) / size * -o.z / before.zw;
+            o.xy += shift * steps;
             q = carry(sameFromOther, o);
-            going = -own / size;
+            // The same step as this camera sees it.
+            const float3 w = p + shift.x * otherFromNow[0].xyz + shift.y * otherFromNow[1].xyz;
+            if (w.z < -0.05) going = (here - pixel(w, now.xy)) / size;
         }
     }
     // Behind the earlier camera: point well outside, so nothing is taken from there.
-    float2 past = q.z < -0.05 ? pixel(q, before.xy) : here + size * 2;
-    Out[id.xy] = clamp(past - here, -size * 4, size * 4) / scale;
+    return q.z < -0.05 ? pixel(q, before.xy) : here + size * 2;
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (any(float2(id.xy) >= size)) return;
+    float2 going;
+    float far;
+    const float2 past = look(id.xy, going, far);
+    Out[id.xy] = clamp(past - float2(id.xy) - 0.5, -size * 4, size * 4) / scale;
+    // An edge is a mixture of both sides. It goes with the closer one, or it stays behind as a thin line.
+    int2 close = id.xy;
+    float most = Depth[close];
+    [loop] for (int i = 0; i < 9; ++i) {
+        const int2 at = clamp(int2(id.xy) + int2(i % 3, i / 3) - 1, 0, int2(size) - 1);
+        if (Depth[at] > most) most = Depth[at], close = at;
+    }
+    [branch] if (any(close != int2(id.xy)) && now.w / (most + now.z) < far * 0.9) look(close, going, far);
     Kept[id.xy] = float4(going, min(far, 60000), 1);
 }
 )";
@@ -133,7 +152,8 @@ struct Left {                    // What a player's last frame left behind.
 std::array<Left, 2> left;
 struct Drawn { int player; std::uint64_t frame; std::array<std::uint64_t, 2> of; std::array<Eye, 2> eyes; std::array<std::array<float, 2>, 2> used; };
 std::vector<Drawn> drawn;        // Upscaled, not shown yet.
-struct SmoothCounts { int asked = 0, given = 0, unknown = 0, gone = 0, cut = 0, soon = 0; } smoothCounts;
+std::array<std::uint64_t, 2> pictureOf{}; // The frame that each player's stored picture is from.
+struct SmoothCounts { int asked = 0, given = 0, unknown = 0, gone = 0, cut = 0, soon = 0, other = 0; } smoothCounts;
 int smoothLines = 0;
 std::atomic<bool> warpLogged{false};
 bool attached = false;
@@ -443,12 +463,16 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     const bool reset = step.reset || fresh || resumed;
     resumed = false;
     auto& mine = left[static_cast<std::size_t>(player)];
-    // Lists of another kind cannot hand anything to the picture's shader.
-    const bool keep = smooth.load() && !step.reset && list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && fit_kept(mine, asked.told);
     mine.frame = 0;
+    const auto which = cameras.find(player, *eye);
+    // From whose last camera the game measured in this very frame, which was built a while ago.
+    const bool own = which ? cameras.own(*which) && past::cameraTrust.load() >= 0 : past::ownCamera.load() && past::cameraTrust.load() > 0;
+    // Measured from the other player's camera, nobody can say how somebody moves towards that one or away from it, and
+    // people come apart. Then the picture is better left alone. Lists of another kind cannot hand anything to its shader.
+    const bool keep = smooth.load() && own && !step.reset && list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && fit_kept(mine, asked.told);
     if (smooth.load()) {
         ++smoothCounts.asked;
-        const auto which = cameras.find(player, *eye);
+        smoothCounts.other += !own;
         smoothCounts.unknown += !which;
         if (which && keep) mine.frame = *which, mine.eye = *eye, mine.used[0] = static_cast<float>(asked.width), mine.used[1] = static_cast<float>(asked.height);
         if (which) {
@@ -458,8 +482,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     }
     if (!step.reset) {
         record_motion(list, asked.depth, asked.told,
-                      constants(*eye, step.same, past::ownCamera.load() && past::cameraTrust.load() > 0 ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
-                                asked.scaleX, asked.scaleY, step.steps), keep ? mine.kept.get() : nullptr);
+                      constants(*eye, step.same, own ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
+                                asked.scaleX, asked.scaleY, step.steps, asked.engineReset != 0), keep ? mine.kept.get() : nullptr);
         map.set("MotionVectors", motion.get());
         if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * static_cast<float>(step.steps));
     }
@@ -514,10 +538,15 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
     kept = {};
     if (!smooth.load()) return;
     std::lock_guard lock(sharpMutex);
-    const auto it = std::find_if(drawn.begin(), drawn.end(), [&](const Drawn& d) { return d.player == eye; });
-    if (it == drawn.end()) return;
+    // The newest of his: a frame that was drawn but never shown is still in here.
+    const auto it = std::find_if(drawn.rbegin(), drawn.rend(), [&](const Drawn& d) { return d.player == eye; });
+    if (it == drawn.rend()) {
+        pictureOf = {};
+        return;
+    }
     const Drawn now = *it;
-    drawn.erase(drawn.begin(), it + 1);
+    drawn.erase(drawn.begin(), it.base());
+    pictureOf[static_cast<std::size_t>(eye)] = now.frame;
     // The newest camera is a frame or more ahead of the picture that is about to be shown.
     const auto newest = now.frame + (quick.load() ? 1 : 0);
     const bool soon = newest == now.frame || (cameras.at(newest, 0) && cameras.at(newest, 1));
@@ -526,7 +555,8 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
     for (int player = 0; player < 2; ++player) {
         const auto p = static_cast<std::size_t>(player);
         kept[p] = left[p].kept.get();
-        if (!now.of[p] || now.of[p] >= show || !kept[p]) continue;
+        // What was kept has to belong to the picture that is there.
+        if (!now.of[p] || now.of[p] >= show || !kept[p] || pictureOf[p] != now.of[p]) continue;
         const auto *from = cameras.at(now.of[p], player), *to = cameras.at(show, player);
         if (!from || !to) {
             ++smoothCounts.gone;
@@ -542,14 +572,14 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
     }
     if (smoothCounts.asked >= 1200) {
         if (smoothLines++ < 20)
-            log("split screen: frames in between: %d made for %d frames, %d frames not recognised, %d cameras gone, %d too far, %d with the newest camera, %d in order", smoothCounts.given, smoothCounts.asked,
-                smoothCounts.unknown, smoothCounts.gone, smoothCounts.cut, smoothCounts.soon, cameras.in_order());
+            log("split screen: frames in between: %d made for %d frames, %d frames not recognised, %d cameras gone, %d too far, %d measured from the other's camera, %d in order", smoothCounts.given, smoothCounts.asked,
+                smoothCounts.unknown, smoothCounts.gone, smoothCounts.cut, smoothCounts.other, cameras.in_order());
         smoothCounts = {};
     }
 }
-void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2) {
+void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own) {
     std::lock_guard lock(sharpMutex);
-    cameras.add(frame, p1, p2);
+    cameras.add(frame, p1, p2, own);
 }
 
 // False while DLSS is not loaded yet.
