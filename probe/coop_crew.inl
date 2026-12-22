@@ -202,8 +202,8 @@ public:
         }
         scannedMs_ = f.now;
         offer_ = {};
-        std::array<Ref, 256> objects{};
-        const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_OBJECT, objects.data(), static_cast<int>(objects.size())), static_cast<int>(objects.size()));
+        std::array<Ref, 128> objects{};
+        const int n = objects_near(f.p2At, 0.0f, 2.6f, objects.data(), 48);
         float best = 1.9f * 1.9f;
         for (int i = 0; i < n; ++i) {
             const Ref o = objects[static_cast<std::size_t>(i)];
