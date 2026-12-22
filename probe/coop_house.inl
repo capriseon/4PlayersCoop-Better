@@ -81,7 +81,7 @@ struct PlaceBlip {
 };
 
 struct HouseNatives {
-    bool blips = false, heal = false, most = false, wanted = false, clear = false, clock = false, hours = false, fix = false, dirt = false, carHealth = false, combat = false,
+    bool blips = false, heal = false, most = false, wanted = false, clear = false, clock = false, hours = false, fix = false, drawable = false, dirt = false, carHealth = false, combat = false,
          using_ = false, dead = false, groups = false, armed = false, human = false, riding = false;
     bool ammoByType = false, bestAmmo = false, refill = false, readAmmo = false; // Ammo.
     bool hasWeapon = false, current = false, best = false, held = false, group = false;
@@ -360,7 +360,7 @@ private:
         }
         const Vec3 there = A::GET_ENTITY_COORDS(car_, true);
         const float engine = A::GET_VEHICLE_ENGINE_HEALTH(car_), body = A::GET_VEHICLE_BODY_HEALTH(car_);
-        if (!finite(there) || dist_sq(there, at) > 35.0f * 35.0f || (natives.dead && A::IS_ENTITY_DEAD(car_)) || !(engine > 0.0f) || (engine > 985.0f && body > 985.0f)) {
+        if (!finite(there) || dist_sq(there, at) > 35.0f * 35.0f || (natives.dead && A::IS_ENTITY_DEAD(car_)) || !natives.drawable || !A::DOES_ENTITY_HAVE_DRAWABLE(car_) || !(engine > 0.0f) || (engine > 985.0f && body > 985.0f)) {
             mended_ = true;
             return;
         }

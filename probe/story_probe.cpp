@@ -6628,7 +6628,7 @@ void run(void*) {
         n.clear = has("CLEAR_PLAYER_WANTED_LEVEL");
         n.hours = has("GET_CLOCK_HOURS") && has("GET_CLOCK_MINUTES");
         n.clock = has("SET_CLOCK_TIME");
-        n.fix = has("SET_VEHICLE_FIXED");
+        n.fix = has("SET_VEHICLE_FIXED"), n.drawable = has("DOES_ENTITY_HAVE_DRAWABLE");
         n.dirt = has("SET_VEHICLE_DIRT_LEVEL");
         n.carHealth = has("GET_VEHICLE_ENGINE_HEALTH") && has("GET_VEHICLE_BODY_HEALTH");
         n.combat = hasPedInCombat;
@@ -6654,7 +6654,7 @@ void run(void*) {
         n.sight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), n.groups = has("GET_PED_RELATIONSHIP_GROUP_HASH"), n.source = has("GET_PED_SOURCE_OF_DEATH");
         n.ragdoll = has("SET_PED_CAN_RAGDOLL"), n.knockOut = has("TASK_KNOCKED_OUT"), n.force = hasApplyForce, n.dead = hasIsDead;
         n.walkAway = has("TASK_WALK_AWAY"), n.turn = has("TASK_TURN_PED_TO_FACE_ENTITY"), n.fight = hasCombatPed;
-        n.voice = voice.supported, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.brake = has("TASK_VEHICLE_TEMP_ACTION");
+        n.voice = voice.supported, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.brake = has("TASK_VEHICLE_TEMP_ACTION"), n.drawable = has("DOES_ENTITY_HAVE_DRAWABLE");
     }
     std::uint64_t heardShotMs = 0;
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");

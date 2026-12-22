@@ -14,7 +14,7 @@ class Bystanders {
 public:
     struct Natives {
         bool speed = false, forward = false, touching = false, mission = false, scenario = false, armed = false, fleeing = false, combat = false, sight = false, groups = false,
-             source = false, ragdoll = false, knockOut = false, force = false, walkAway = false, turn = false, voice = false, seats = false, brake = false, fight = false, dead = false;
+             source = false, ragdoll = false, knockOut = false, force = false, walkAway = false, turn = false, voice = false, seats = false, brake = false, fight = false, dead = false, drawable = false;
     } natives;
     FirstSteps steps;
 
@@ -27,7 +27,7 @@ public:
         started_ = true;
         listen(f.now);
         check(f);
-        if (!f.on || !f.p2 || f.now < nextMs_ || !finite(f.at) || !natives.speed || !natives.forward) return;
+        if (!f.on || !f.p2 || f.now < nextMs_ || !finite(f.at) || !loaded(f.p2->actor) || !natives.speed || !natives.forward) return;
         nextMs_ = f.now + 150;
         const auto first = [&](const char* name) { return steps.ready(name, f.trialActive, begin); };
         const Ref p2 = f.p2->actor;
@@ -46,6 +46,10 @@ public:
 private:
     using Act = coop_notice::Act;
 
+    // Somebody who is there but not loaded for drawing has parts missing that the game takes for granted. Asking it to do
+    // something with him froze build 8. So he is left alone.
+    bool loaded(Ref e) const { return valid(e) && A::DOES_ENTITY_EXIST(e) && natives.drawable && A::DOES_ENTITY_HAVE_DRAWABLE(e); }
+
     template <typename First>
     void people(const NoticeFrame& f, const std::vector<CloneSlot>& clones, const Holdups& holdups, const coop_marks::Board& marks, float speed, Vec3 way, bool gun, const First& first) {
         const Ref p2 = f.p2->actor;
@@ -57,7 +61,7 @@ private:
             if (!is_combat_candidate(p, p2, f.player, clones, false, true)) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(p, true);
             const float dx = at.x - f.at.x, dy = at.y - f.at.y, away = std::hypot(dx, dy);
-            if (!finite(at) || away > 35.0f || std::fabs(at.z - f.at.z) > 3.0f) continue;
+            if (!finite(at) || away > 35.0f || std::fabs(at.z - f.at.z) > 3.0f || !loaded(p)) continue;
             if (natives.dead && A::IS_ENTITY_DEAD(p)) {
                 body(p, at, p2, f);
                 continue;
@@ -175,12 +179,12 @@ private:
             if (!valid(car) || !A::DOES_ENTITY_EXIST(car)) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(car, true);
             const float dx = f.at.x - at.x, dy = f.at.y - at.y;
-            if (!finite(at) || std::hypot(dx, dy) > 28.0f || std::fabs(at.z - f.at.z) > 2.5f) continue;
+            if (!finite(at) || std::hypot(dx, dy) > 28.0f || std::fabs(at.z - f.at.z) > 2.5f || !loaded(car)) continue;
             const Vec3 way = A::GET_ENTITY_FORWARD_VECTOR(car);
             const float ahead = dx * way.x + dy * way.y - 2.3f, side = dx * way.y - dy * way.x; // From the front bumper.
             if (!finite(way) || ahead < 0.0f || std::fabs(side) > 2.0f) continue;
             const Ref driver = A::GET_PED_IN_VEHICLE_SEAT(car, -1);
-            if (!is_combat_candidate(driver, f.p2->actor, f.player, clones, false, true) || (natives.dead && A::IS_ENTITY_DEAD(driver)) || (natives.mission && A::IS_ENTITY_A_MISSION_ENTITY(driver)) ||
+            if (!is_combat_candidate(driver, f.p2->actor, f.player, clones, false, true) || !loaded(driver) || (natives.dead && A::IS_ENTITY_DEAD(driver)) || (natives.mission && A::IS_ENTITY_A_MISSION_ENTITY(driver)) ||
                 (natives.fleeing && A::IS_PED_FLEEING(driver)) || (natives.combat && (A::IS_PED_IN_COMBAT(driver, f.p2->actor) || A::IS_PED_IN_COMBAT(driver, f.player)))) continue;
             auto it = std::find_if(drivers_.begin(), drivers_.end(), [&](const auto& d) { return d.lo == car.lo && d.hi == car.hi; });
             if (it == drivers_.end()) {
@@ -247,7 +251,7 @@ private:
                 ++it;
                 continue;
             }
-            const Vec3 at = A::DOES_ENTITY_EXIST(it->who) ? A::GET_ENTITY_COORDS(it->who, true) : Vec3{NAN, NAN, NAN};
+            const Vec3 at = loaded(it->who) ? A::GET_ENTITY_COORDS(it->who, true) : Vec3{NAN, NAN, NAN};
             const Vec3 looks = finite(at) ? A::GET_ENTITY_FORWARD_VECTOR(it->who) : Vec3{NAN, NAN, NAN};
             if (finite(at) && finite(looks) && finite(f.at) && lines_[static_cast<std::size_t>(it->act)]++ < 5) {
                 const float dx = f.at.x - at.x, dy = f.at.y - at.y, away = std::max(std::hypot(dx, dy), 0.01f);
