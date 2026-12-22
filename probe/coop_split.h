@@ -202,11 +202,14 @@ struct FollowCamera {
     float yaw = 0.0f, pitch = -0.12f;
     float distance = 0.0f, shoulder = 0.45f, fov = 55.0f, lift = 0.62f;
     float kickUp = 0.0f, kickSide = 0.0f;
-    coop_feel::Spring zoom;  // The lens, so that it snaps in to aim and settles.
+    // The lens, how far back, which side and how high. All of them springs with the same pull, so that going in to aim
+    // starts softly and is one movement.
+    coop_feel::Spring zoom, back, across, up;
     coop_feel::Extra extra;  // Flinching, shaking, recoil. Comes and goes on top of where he looks.
     bool sprinting = false;
     float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
+    float slower = 1.0f; // The mouse, while aiming.
     float aimFov = kAimFov, aimDistance = 1.9f; // By weapon: a sniper rifle looks closer.
     float side = 1.0f;     // Which shoulder. -1 is the left one.
     float drop = 0.0f;     // Lower while crouching.
@@ -227,7 +230,8 @@ struct FollowCamera {
         idle = pixelsX != 0.0f || pixelsY != 0.0f ? 0.0f : idle + dt;
         // Closer views turn slower, so the crosshair feels the same on the screen.
         const float closer = std::tan(aimFov * 0.5f / kDegrees) / std::tan(kAimFov * 0.5f / kDegrees);
-        const float step = kRadiansPerPixel * speed * (aiming ? 0.6f * std::min(closer, 1.0f) : 1.0f);
+        slower += ((aiming ? 0.6f * std::min(closer, 1.0f) : 1.0f) - slower) * (1.0f - std::exp(-12.0f * std::clamp(dt, 0.0f, 0.1f))); // Along with the zoom.
+        const float step = kRadiansPerPixel * speed * slower;
         yaw = std::remainder(yaw - pixelsX * step, 6.28318531f);
         pitch = std::clamp(pitch - pixelsY * step, kMinPitch, kMaxPitch);
     }
@@ -249,7 +253,6 @@ struct FollowCamera {
     // `blocked(from, to)` gives the free fraction of a line, 1 when nothing is in the way.
     template <typename Blocked>
     View place(Point3 at, bool vehicle, bool aiming, float dt, float widening, float aspect, const Blocked& blocked) {
-        const float settle = 1.0f - std::exp(-9.0f * dt);
         // A truck needs more room than a car, or its roof is all there is to see.
         const float bigger = std::clamp((length - kCarLength) * 0.7f + (height - kCarHeight) * 1.8f, -1.6f, 7.0f);
         const float over = std::clamp(roof, 0.45f, 2.6f) - kCarRoof;
@@ -257,7 +260,9 @@ struct FollowCamera {
         const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
         const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        lift += ((vehicle ? (aiming ? 1.5f : 1.15f) + over : 0.62f - drop) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
+        const float pull = aiming ? (vehicle ? 10.0f : 14.0f) : 10.5f; // Going in is a little faster than coming out.
+        const float wantLift = vehicle ? (aiming ? 1.5f : 1.15f) + over : 0.62f - drop; // Over the roof to aim.
+        lift = placed ? up.step(wantLift, 11.0f, 1.0f, dt) : (up = {wantLift, 0.0f}).at;
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
         if (!placed || jump > 12.0f) {
@@ -265,17 +270,16 @@ struct FollowCamera {
             distance = wantDistance;
             shoulder = wantShoulder;
             fov = wantFov;
-            zoom = {wantFov, 0.0f};
+            zoom = {wantFov, 0.0f}, back = {wantDistance, 0.0f}, across = {wantShoulder, 0.0f}, up = {wantLift, 0.0f};
             placed = true;
         }
         // Follow exactly along the ground. Only steps and kerbs are smoothed.
         anchor.x = target.x;
         anchor.y = target.y;
         anchor.z += (target.z - anchor.z) * (1.0f - std::exp(-16.0f * dt));
-        const float quick = aiming && !vehicle ? 1.0f - std::exp(-13.0f * dt) : settle; // Going in is faster than coming out.
-        shoulder += (wantShoulder - shoulder) * quick;
-        fov = std::clamp(zoom.step(wantFov, aiming ? 17.0f : 11.0f, aiming ? 0.80f : 1.0f, dt), 10.0f, 110.0f);
-        const float reach = distance + (wantDistance - distance) * quick;
+        shoulder = across.step(wantShoulder, pull, 1.0f, dt);
+        fov = std::clamp(zoom.step(wantFov, pull, aiming ? 0.88f : 1.0f, dt), 10.0f, 110.0f);
+        const float reach = std::max(back.step(wantDistance, pull, 1.0f, dt), 0.35f);
 
         const float recover = 1.0f - std::exp(-11.0f * dt);
         pitch = std::clamp(pitch + kickUp * recover * 0.25f, kMinPitch, kMaxPitch); // A quarter stays: hold it down yourself.
@@ -291,6 +295,7 @@ struct FollowCamera {
         // Pull in at once when a wall is behind, and ease back out afterwards.
         const float free = std::clamp(blocked(anchor, spot(reach + 0.25f)), 0.0f, 1.0f);
         distance = free >= 1.0f ? reach : std::clamp((reach + 0.25f) * free - 0.25f, 0.35f, reach);
+        if (free < 1.0f) back = {distance, 0.0f};
         view.position = spot(distance + (free >= 1.0f ? std::min(extra.back, 0.2f) : 0.0f)); // Within what was just found free.
         view.roll(extra.roll);
         return view;
@@ -606,6 +611,9 @@ void DropNotes();
 coop_screens::Screen GameScreen();
 // Shadows, fog and whatever else the game builds up over time get a last frame per player.
 void OwnPast(bool on);
+// The players' pictures come in turns. Moves the one whose turn it is not on to where he is by now, so both halves
+// change with every frame. `quick` goes by the newest camera of all, for both.
+void SmoothHalves(bool on, bool quick);
 // Things keep their detail further out, for both, while the screen is split.
 void MoreDetail(bool on);
 bool HasMoreDetail();

@@ -3996,6 +3996,30 @@ void test_fight_feel() {
     for (int i = 0; i < 1500; ++i) pace.update(false, 1.0f / 60.0f, [&](float, float) { off = -1; });
     for (int i = 0; i < 1500; ++i) pace.update(true, 1.0f / 50.0f, [&](float a, float b) { off = a, on = b; });
     expect(std::fabs(off - 60) < 1 && std::fabs(on - 50) < 1, "The log says what detail costs.");
+    {
+        coop_quality::Afford a;
+        std::string said;
+        const auto run = [&](float seconds, float withIt, float without) {
+            for (float t = 0; t < seconds;) {
+                const float dt = 1.0f / (a.on() ? withIt : without);
+                a.update(true, a.on(), dt, [&](const char* what, float, float) { said += what[0] == 'r' ? 'r' : what[0] == 's' ? 's' : what[9] == 't' ? 'n' : 'b'; });
+                t += dt;
+            }
+        };
+        run(60, 45, 60);
+        expect(a.on() && said.empty(), "Fast enough: the detail stays.");
+        run(30, 30, 42);
+        expect(!a.on() && said == "rs", "Too slow: the detail rests, because that helps.");
+        run(60, 30, 42);
+        expect(!a.on() && said == "rs", "And stays off while there is no room for it.");
+        run(20, 50, 60);
+        expect(a.on() && said.size() == 3, "It comes back when there is.");
+        a = {}, said.clear();
+        run(200, 28, 28.5f);
+        expect(a.on() && said.size() == 2 && said[0] == 'r', "It did not help: the detail stays, without trying all the time.");
+        a.update(false, false, 0.02f, [&](const char*, float, float) {});
+        expect(a.on(), "Switched off and on again: starts over.");
+    }
     expect(coop_past::tiny({1, 1, 1, 1, 41, 0}) && !coop_past::tiny({64, 64, 1, 1, 41, 0}) && !coop_past::tiny({1, 1, 1, 1, 28, 0}), "How bright it was is kept per player.");
 }
 

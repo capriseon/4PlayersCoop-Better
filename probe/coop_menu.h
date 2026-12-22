@@ -34,7 +34,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
     ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
@@ -109,7 +109,6 @@ struct View {
     bool ammoDisplay = true;
     bool infiniteAmmo = false;
     bool mouseAim = true;
-    bool directWalk = false;
     bool lookAim = false;
     coop_aim::Assist aimAssist = coop_aim::Assist::Normal;
     bool vibration = true;
@@ -146,7 +145,7 @@ struct View {
             clonePickupsEnabled == other.clonePickupsEnabled &&
             sharePickupsEnabled == other.sharePickupsEnabled &&
             healthBars == other.healthBars && ammoDisplay == other.ammoDisplay &&
-            infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && directWalk == other.directWalk && lookAim == other.lookAim &&
+            infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim && lookAim == other.lookAim &&
             aimAssist == other.aimAssist && vibration == other.vibration &&
             teammateTags == other.teammateTags && teammateBlips == other.teammateBlips &&
             teammateXray == other.teammateXray &&
@@ -450,9 +449,6 @@ public:
         Button(weapons, "Keyboard mouse aim", {Operation::ToggleMouseAim})
             .Tag(view.mouseAim ? "On" : "Off", view.mouseAim ? kTagOn : kTagMuted)
             .Hint("P2-P4 on keyboard aim at the mouse. Off: automatic lock on every button");
-        Button(weapons, "Direct keyboard walk (test)", {Operation::ToggleDirectWalk})
-            .Tag(view.directWalk ? "On" : "Off", view.directWalk ? kTagOn : kTagMuted)
-            .Hint("Walks without pathfinding. Switches itself off if the character teleports");
         weapons.Section("P1 auto-aim is active with Dynamic camera");
         weapons.Section("P2-P4 always use auto-aim (Tab / LB / L1 cycles weapons)");
 

@@ -102,6 +102,65 @@ inline Constants constants(const Eye& now, const Eye& same, const Eye& other, fl
     return c;
 }
 
+// Both players' cameras in every frame that was built, also in the frames that drew the other one. That is what the
+// frames in between are made from: where a player's camera is by now, although his last picture is one frame old.
+class Cameras {
+public:
+    void add(std::uint64_t frame, const Eye& p1, const Eye& p2) { recent_[frame % recent_.size()] = {frame, {p1, p2}}; }
+    void clear() { *this = {}; }
+    const Eye* at(std::uint64_t frame, int player) const {
+        const auto& f = recent_[frame % recent_.size()];
+        return f.frame && f.frame == frame ? &f.eyes[player] : nullptr;
+    }
+    // The frame that was drawn with this camera. A camera that stands still fits several: the one that is due wins.
+    std::optional<std::uint64_t> find(int player, const Eye& drawn) {
+        const auto fits = [&](const Frame& f) {
+            return f.frame && static_cast<int>(f.frame & 1) == player && drawn.distance_to(f.eyes[player]) < 0.03 && drawn.facing(f.eyes[player]) > 0.99999;
+        };
+        const auto due = last_ + 1;
+        const Frame* best = nullptr;
+        for (const auto& f : recent_) {
+            if (!fits(f)) continue;
+            const auto off = [&](const Frame& x) { return x.frame > due ? x.frame - due : due - x.frame; };
+            if (!best || off(f) < off(*best)) best = &f;
+        }
+        if (!best) return {};
+        inOrder_ = best->frame == due ? inOrder_ + 1 : 0;
+        return last_ = best->frame;
+    }
+    int in_order() const { return inOrder_; }
+
+private:
+    struct Frame {
+        std::uint64_t frame = 0;
+        std::array<Eye, 2> eyes{};
+    };
+    std::array<Frame, 16> recent_{};
+    std::uint64_t last_ = 0;
+    int inOrder_ = 0;
+};
+
+// How a player's last picture gets to the camera he has now.
+struct Onward {
+    Rows carry{};
+    float lens[4]{};     // sx, sy of the picture, then of now.
+    float used[2]{};     // The part of the kept motion that is in use, in pixels.
+    float frames = 0.0f; // How many frames things have moved on since. 0: leave the picture alone.
+};
+// `drawn` is the camera the picture was really drawn with. `from` and `to` are what was noted for that frame and for the
+// one to show, so whatever the engine does to a camera on the way cancels out.
+inline std::optional<Onward> onward(const Eye& drawn, const Eye& from, const Eye& to, int frames) {
+    if (frames < 1 || frames > 4 || from.distance_to(to) > 3.0 || from.facing(to) < 0.75 || !(from.sy > 0.0) || !(to.sy > 0.0)) return {};
+    const double zoom = to.sy / from.sy;
+    if (!(zoom > 0.7 && zoom < 1.4)) return {};
+    Onward out;
+    out.carry = carry(from, to);
+    out.lens[0] = static_cast<float>(drawn.sx), out.lens[1] = static_cast<float>(drawn.sy);
+    out.lens[2] = static_cast<float>(drawn.sx * zoom), out.lens[3] = static_cast<float>(drawn.sy * zoom);
+    out.frames = static_cast<float>(frames);
+    return out;
+}
+
 // Which player's camera a frame was drawn with.
 class Views {
 public:
