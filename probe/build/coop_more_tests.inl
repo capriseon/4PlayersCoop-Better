@@ -138,6 +138,7 @@ void test_long_walk() {
 
 void test_tracks() {
     using namespace coop_track;
+    expect(way(0, 140) == "140 m ahead" && way(30, 5) == "30 m to the right" && way(-30, -5) == "30 m to the left" && way(3, -40) == "40 m behind you", "Which way, without the map.");
     Track t;
     expect(t.add(0, 0, 0) && !t.add(10, 0, 0) && t.add(100, 0, 0) && t.add(100, 200, 0) && !t.add(NAN, 0, 0) && t.length() == 300.0f, "Gates with some room between them.");
     {

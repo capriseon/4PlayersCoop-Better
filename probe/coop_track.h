@@ -39,6 +39,15 @@ struct Track {
     }
 };
 
+// Where the next gate is as the camera looks. Nothing goes on the map: every session with a blip of the mod's went down.
+inline std::string way(float right, float ahead) {
+    char text[48];
+    const float far = std::hypot(right, ahead);
+    const char* side = ahead >= std::fabs(right) ? "ahead" : -ahead > std::fabs(right) ? "behind you" : right > 0 ? "to the right" : "to the left";
+    std::snprintf(text, sizeof(text), "%.0f m %s", far, side);
+    return text;
+}
+
 inline std::string clock(int ms) {
     char words[24];
     std::snprintf(words, sizeof(words), "%d:%02d.%d", ms / 60000, ms / 1000 % 60, ms / 100 % 10);

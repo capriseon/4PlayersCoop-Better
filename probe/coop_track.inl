@@ -1,30 +1,24 @@
 // The engine side of coop_track.h. Included by story_probe.cpp, inside its unnamed namespace, after coop_house.inl.
 class Tracks {
 public:
-    FirstSteps steps;
-    bool blips = false;
-
-    void load(const std::filesystem::path& ini) { steps.load(ini, {"track_blip"}); }
     void order(std::size_t what) { order_ = what; }
     struct Frame {
         std::array<Vec3, 2> at;
         bool p2 = false, down = false;            // P2 is there. One of them is down.
         bool mark = false, save = false;          // P2's keys, while a track is made.
-        bool counts = false, go = false, trialActive = false;
+        bool counts = false, go = false;
         std::uint64_t now = 0;
     };
     bool recording() const { return recording_; }
     // At the start of a track the countdown is for that.
     bool waits() const { return waits_; }
 
-    template <typename Begin>
-    void update(bool on, const Frame& f, House& house, const Begin& begin) {
+    void update(bool on, const Frame& f, House& house) {
         on_ = on;
         now_ = f.now;
         if (!on) {
             recording_ = false;
             run_.stop();
-            blip_.remove();
             return;
         }
         auto& library = house.book.tracks;
@@ -40,14 +34,6 @@ public:
             shvi::api()->log(line);
         }
         if (run_.state == coop_track::Run::State::Running) race(at, f.now, house, library);
-        // P1 has no compass, so the map shows his next gate.
-        const auto goal = target(0);
-        if (goal && blips && steps.ready("track_blip", f.trialActive, begin)) {
-            if (!same_place(blip_.at, *goal)) blip_.nextMs = std::min(blip_.nextMs, f.now); // Not only every other second.
-            blip_.keep(*goal, f.now);
-        } else if (!goal) {
-            blip_.remove();
-        }
     }
 
     coop_track::Shown shown(const House& house) const {
@@ -69,20 +55,26 @@ public:
     void compass(const Add& add) const {
         if (const auto goal = target(1)) add(*goal, coop_style::blue, name(1));
     }
-    void draw(shvi::ui::DrawList& out, const coop_split::Rect& place, std::size_t who, const std::string& markKey, const std::string& saveKey) const {
+    void draw(shvi::ui::DrawList& out, const coop_split::Rect& place, std::size_t who, Vec3 from, float lookX, float lookY, const std::string& markKey, const std::string& saveKey) const {
         namespace look = coop_style;
         std::string first, second;
+        const auto way = [&] {
+            const auto goal = target(who);
+            const float x = goal ? goal->x - from.x : 0, y = goal ? goal->y - from.y : 0, long_ = std::hypot(lookX, lookY);
+            return goal && finite(from) && long_ > 0.01f ? coop_track::way((x * lookY - y * lookX) / long_, (x * lookX + y * lookY) / long_) : std::string();
+        };
         using State = coop_track::Run::State;
         if (recording_) {
             first = "New track: " + std::to_string(made_.gates.size()) + (made_.gates.size() == 1 ? " gate" : " gates");
             second = who ? markKey + " puts a gate where you are. " + saveKey + " saves it" : "P2 puts the gates where you drive";
         } else if (run_.state == State::Ready) {
             first = coop_track::describe(run_.track, number_);
-            second = waits_ ? "P2: " + saveKey + " starts the countdown" : "Go to the start, both of you";
+            second = waits_ ? "P2: " + saveKey + " starts the countdown" : "Go to the start: " + way();
         } else if (run_.state == State::Running && run_.in[who]) {
             const int took = run_.took[who];
             first = coop_track::clock(took ? took : run_.time(now_));
             if (!took) first += "   Gate " + std::to_string(run_.next[who]) + " of " + std::to_string(run_.track.gates.size() - 1);
+            if (!took) first += ", " + way();
             second = took ? "You are there" : before_[who] ? "Your best: " + coop_track::clock(before_[who]) : "Your first time here";
         } else {
             return;
@@ -96,7 +88,6 @@ public:
     }
 
 private:
-    static bool same_place(Vec3 a, Vec3 b) { return dist_sq(a, b) < 1.0f; }
     std::optional<Vec3> target(std::size_t who) const {
         using State = coop_track::Run::State;
         const auto at = [](const coop_track::Gate& g) { return Vec3{g.x, g.y, g.z}; };
@@ -209,7 +200,6 @@ private:
 
     coop_track::Run run_;
     coop_track::Track made_;
-    PlaceBlip blip_{{"blip_style_objective", "blip_style_companion"}};
     std::array<int, 2> before_{};
     std::size_t order_ = 0, number_ = 0;
     bool on_ = false, recording_ = false, waits_ = false;
