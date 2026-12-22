@@ -51,7 +51,11 @@ struct Pair {
 };
 std::atomic<bool> wanted{false}, watching{false};
 std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
-std::atomic<int> cameraTrust{0};    // Goes up while that works, and down for good when it does not.
+std::atomic<int> cameraTrust{0};    // Goes up while that works, and down when it does not.
+// It may only have been a bad moment, as right after a menu. After a while it is tried again, a few times.
+std::atomic<std::uint64_t> cameraAgainMs{0};
+int cameraFails = 0;
+void camera_failed() { cameraAgainMs = ++cameraFails < 6 ? GetTickCount64() + 10000ull * static_cast<unsigned>(cameraFails) : UINT64_MAX; }
 std::mutex mutex;
 std::unordered_map<const void*, std::vector<Note>> open; // By list, until it is sent.
 Finder finder;
@@ -310,6 +314,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
     // Without the upscaler there is nothing to tell by, and the order is taken as it seems.
     const bool aligned = inStep + outOfStep < 30 || inStep > outOfStep * 20;
     if (!aligned && !std::exchange(saidStep, true)) log("split screen: separate shadows wait, a frame is not over when it is shown (%d, %d)", inStep, outOfStep);
+    if (cameraTrust.load() < -60 && GetTickCount64() >= cameraAgainMs.load()) cameraTrust = 0;
     const bool work = aligned && calm > 20 && cameraTrust.load() > -60;
     if (work && !ownCamera.exchange(true)) log("split screen: first use of each player's own last frame (%d pictures)", found);
     if (!work) ownCamera = false;
