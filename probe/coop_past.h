@@ -33,6 +33,14 @@ inline bool finished(const Shape& s, std::uint32_t width, std::uint32_t height) 
         if (s.format == format) return true;
     return false;
 }
+// A few numbers in a picture: how bright the last frames were, for the eyes to get used to it. With one of them for both,
+// P2 outside is blown out white while P1 stands in a dark room.
+inline bool tiny(const Shape& s) {
+    if (!s.width || !s.height || s.width > 4 || s.height > 4 || s.depth != 1 || s.levels != 1 || s.volume) return false;
+    for (const std::uint32_t format : {1u, 2u, 9u, 10u, 15u, 16u, 33u, 34u, 39u, 41u, 53u, 54u})
+        if (s.format == format) return true;
+    return false;
+}
 inline bool of_a_view(const Shape& s, float aspect) {
     if (s.width < 80 || s.height < 45 || s.width > 8192 || s.height > 8192) return false;
     if (!s.volume && s.depth > 8) return false;

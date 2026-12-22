@@ -661,16 +661,16 @@ public:
         return out;
     }
 
-    static void AppendReticle(shvi::ui::DrawList& out, float sx, float sy, shvi::ui::Color color, const char* label) {
+    static void AppendReticle(shvi::ui::DrawList& out, float sx, float sy, shvi::ui::Color color, const char* label, float open = 0.0f) {
         using Cmd = shvi::ui::DrawCmd;
         constexpr float kArm = 0.0085f;
         constexpr float kThickX = 0.0018f;
         constexpr float kThickY = 0.0032f;
-        constexpr float kGap = 0.0040f;
+        const float kGap = 0.0040f + 0.0085f * open; // Opens when he shoots or is hit.
         out.push_back({Cmd::Rect, sx - kGap - kArm, sy - kThickY * 0.5f, kArm, kThickY, color, {}});
         out.push_back({Cmd::Rect, sx + kGap, sy - kThickY * 0.5f, kArm, kThickY, color, {}});
-        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy - kGap - kArm * 1.6f, kThickX, kArm * 1.6f, color, {}});
-        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy + kGap, kThickX, kArm * 1.6f, color, {}});
+        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy - kGap - 0.0066f * open - kArm * 1.6f, kThickX, kArm * 1.6f, color, {}});
+        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy + kGap + 0.0066f * open, kThickX, kArm * 1.6f, color, {}});
         if (label && *label) {
             out.push_back({Cmd::Text, sx + kGap + kArm + 0.003f, sy - 0.011f, 0, 0, color, label});
         }

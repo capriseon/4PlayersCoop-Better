@@ -10,6 +10,7 @@ namespace past {
 using coop_past::Finder;
 using coop_past::Shape;
 using coop_past::finished;
+using coop_past::tiny;
 
 // Not in every compiler's d3d12.h.
 struct TextureBarrier {
@@ -122,7 +123,7 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
             if (desc.SampleDesc.Count != 1) continue;
             const Shape shape{static_cast<std::uint32_t>(desc.Width), desc.Height, desc.DepthOrArraySize, desc.MipLevels, static_cast<std::uint32_t>(desc.Format),
                               desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : 0u};
-            if (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth) continue; // Larger ones are menus and signs.
+            if (!tiny(shape) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
             const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
             // No level count: `firstLevel` is one subresource, or all of them.
             const bool whole = all == 1 || (!b.levels ? b.firstLevel == 0xFFFFFFFFu : b.firstLevel == 0 && b.levels >= shape.levels &&
@@ -291,6 +292,10 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
     if (finder.frames() == 90 && said < 4) {
         ++said;
         log("split screen: %zu pictures as wide as the screen, %d of them in pairs that the players share, %d written by every frame", finder.pictures().size(), found * 2, finder.every());
+        int tinies = 0, keptTinies = 0;
+        for (const auto& p : finder.pictures())
+            if (tiny(p.shape)) ++tinies, keptTinies += p.history();
+        log("split screen: %d tiny pictures (how bright it was), %d of them kept for each player", tinies, keptTinies);
         int lines = 0;
         for (const auto& p : finder.pictures()) {
             if (!p.history() && p.layout == Finder::kNothing) continue; // Scratch.

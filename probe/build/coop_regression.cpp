@@ -1,6 +1,8 @@
 #include "../coop_tactics.h"
 #include <map>
 #include "../coop_prompts.h"
+#include "../coop_past.h"
+#include "../coop_quality.h"
 #include "../story_probe.cpp"
 #include <functional>
 
@@ -1692,6 +1694,27 @@ void test_keyboard_fallbacks() {
     expect(walk(4, 4).mode == Mode::Relative && walk(4, 4).proven, "A direct task that works is kept.");
     expect(walk(0, 4).mode == Mode::Path, "A direct task that does not move is dropped.");
     expect(walk(0, 0).mode == Mode::Relative, "A wall says nothing about the task.");
+    {
+        auto slow = walk(0, 4); // Dropped, then tried again later.
+        Point at{};
+        slow.stop();
+        for (std::uint64_t now = 20000; now < 23000; now += 16) {
+            slow.update(at, {0, 1}, now);
+            at.y += 0.064f;
+        }
+        expect(slow.mode == Mode::Relative && slow.proven, "The direct task gets another try, and stays once it works.");
+        coop_keyboard::WalkTrial turning;
+        turning.mode = Mode::Relative;
+        at = {};
+        for (std::uint64_t now = 1000; now < 3000; now += 16) {
+            turning.update(at, {0, 1}, now);
+            if (now > 1600) at.y += 0.05f;
+        }
+        expect(turning.mode == Mode::Relative && !turning.dropped, "Half a second of turning around is no reason to drop it.");
+        coop_keyboard::WalkTrial off;
+        for (std::uint64_t now = 1000; now < 60000; now += 100) off.update({}, {0, 1}, now);
+        expect(off.mode == Mode::Path, "Switched off stays off.");
+    }
 
     coop_keyboard::WarpGuard warp;
     bool jumped = false;
@@ -1775,7 +1798,7 @@ void test_keyboard_fallbacks() {
     // Fists.
     const Ref player{96, 9}, foe{96, 3};
     const std::vector<CloneSlot> clones{c};
-    const BrawlNatives brawl{true, true, true, true, true, true};
+    const BrawlNatives brawl{true, true, true, true, true};
     skinCandidates = {foe};
     mock.peds = {{c.actor, {0, 0, 0}}, {foe, {0, 1.2f, 0}}};
     mock.tasks.clear();
@@ -2342,12 +2365,17 @@ using Way = coop_scene::Mode;
         expect(m.left() == 29, "Another gun has its own.");
         m.hold(5, 12);
         expect(m.left() == 3 && m.start(1000, 1500) && m.reloading() && !m.start(1100, 1500), "And the first one remembers.");
-        expect(m.update(false, 1500, 1200) == Magazine::Step::None && m.update(false, 1500, 1360) == Magazine::Step::Look && m.update(false, 1500, 1400) == Magazine::Step::None, "Looks once whether the game plays it.");
+        expect(m.update(false, 1500, 1200) == Magazine::Step::None && m.update(false, 1500, 1360) == Magazine::Step::Look && m.update(false, 1500, 1400) == Magazine::Step::None, "Looks whether the game plays it.");
+        expect(m.way() == Magazine::Aimed && m.update(false, 1500, 1820) == Magazine::Step::Look && m.way() == Magazine::Asked && !m.shown(), "Then asks for it in another way.");
         expect(m.update(false, 1500, 2499) == Magazine::Step::None && m.update(false, 1500, 2500) == Magazine::Step::Done && m.left() == 12 && !m.reloading(), "Full after its time.");
         m.fired();
         m.start(5000, 1500);
         m.update(true, 1500, 5100);
         expect(m.update(true, 1500, 7000) != Magazine::Step::Done && m.update(false, 1500, 7100) == Magazine::Step::Done, "As long as the game shows it.");
+        m.fired();
+        m.start(7200, 1500, -1, Magazine::Aimed);
+        expect(m.way() == Magazine::Aimed && m.update(true, 1500, 7300) == Magazine::Step::None && m.shown() && m.update(true, 1500, 8000) == Magazine::Step::None && m.way() == Magazine::Aimed &&
+               m.update(false, 1500, 8100) == Magazine::Step::Done, "The way that worked comes first, and stays while it is shown.");
         m.fired();
         expect(m.update(true, 1500, 9000) == Magazine::Step::Begun && m.reloading(), "The game's own reload counts too.");
         m.hold(6, 30);
@@ -3689,6 +3717,40 @@ void test_exclusive_driver_guard() {
                speed.sample(nose, Vec3{}, next, 1780) == 0.0f,
                "Native velocity reports signed forward motion and an immediate real standstill.");
     }
+    {
+        using namespace coop_driving;
+        const float base = wheelbase(4.8f);
+        const auto hold = [&](float input, float speed, float slide, int frames, Wheel& w) {
+            float angle = 0;
+            for (int i = 0; i < frames; ++i) angle = w.update(input, speed, slide, base, false, 0.025f);
+            return angle;
+        };
+        Wheel w;
+        const float first = hold(1, 25, 0, 1, w), full = hold(1, 25, 0, 40, w);
+        expect(first < 0 && first > full * 0.2f && full > -0.13f && full < -0.08f, "D steers right, builds up, and never more than the tires hold.");
+        expect(std::fabs(hold(0, 25, 0, 8, w)) < 0.001f, "Letting go straightens up quickly.");
+        Wheel slow;
+        expect(hold(-1, 3, 0, 30, slow) > 0.6f, "Parking has the full lock.");
+        for (float v = 1; v < 60; v += 1) expect(most_angle(v + 1, base) <= most_angle(v, base), "Faster means less.");
+        Wheel sliding;
+        expect(hold(0, 20, 0.4f, 1, sliding) > 0.15f && hold(0, 20, -0.4f, 1, sliding) < -0.15f && hold(0, 20, 0.03f, 1, sliding) == 0.0f, "A slide is caught, and only a slide.");
+        expect(hold(0, 3, 0.9f, 1, sliding) == 0.0f, "Not at walking speed.");
+        SteerStudy study;
+        for (int i = 0; i < 10; ++i) study.sample(20, -0.1f, -0.6f, 0.02f, base);
+        expect(study.any() && study.words().find("72 km/h") != std::string::npos && study.words().find("it turns 34") != std::string::npos, "The log says what the car makes of it.");
+
+        coop_fight::Dodge d;
+        expect(d.ready(10) && !d.stepping(10) && !d.safe(10), "No dodge yet.");
+        d.start(0, -1, 1000);
+        float way = 0;
+        for (std::uint64_t t = 1000; t < 1600; t += 10) way += d.speed(t) * 0.01f;
+        expect(way > 0.9f && way < 1.5f && d.safe(1500) && !d.safe(1530) && !d.ready(1700) && d.ready(1800), "A quick step of about a meter.");
+        expect(coop_fight::given_back(20, true, false) == 20 && coop_fight::given_back(20, false, true) == 15 && coop_fight::given_back(1, false, true) == 1 &&
+               !coop_fight::given_back(20, false, false) && !coop_fight::given_back(90, true, true) && !coop_fight::given_back(-5, true, true), "What a hit leaves behind.");
+        coop_fight::FlagWatch flags;
+        expect(!flags.look([](int) { return false; }, 100) && flags.look([](int f) { return f == 4; }, 200) && flags.mask() == 4u && flags.look([](int) { return false; }, 500) &&
+               flags.before() == 4u && flags.lasted() == 300, "Melee flags, as they change.");
+    }
     expect(vehicle_steer_bias(0.0f) == 0.0f && vehicle_steer_bias(0.02f) == 0.0f &&
            std::fabs(vehicle_steer_bias(0.15f)) > 0.04f &&
            std::fabs(vehicle_steer_bias(1.f, 0.f) - (-0.68f)) < 0.001f &&
@@ -3870,6 +3932,73 @@ void test_task_registry_pressure() {
     captureTasks = false;
 }
 
+void test_fight_feel() {
+    using namespace coop_feel;
+    Now calm;
+    std::array<float, 2> peaks{};
+    for (const int rate : {30, 120}) {
+        Fight fight;
+        const float dt = 1.0f / static_cast<float>(rate);
+        for (int i = 0; i < rate; ++i) {
+            const auto e = fight.update(calm, dt);
+            expect(std::fabs(e.yaw) + std::fabs(e.pitch) + std::fabs(e.roll) < 1e-5f, "Nothing happens, nothing moves.");
+        }
+        fight.hit(0.12f, {0.9f, 0.4f, true});
+        fight.update(calm, dt);
+        const auto look = fight.look();
+        expect(look.hurt[1] > 0.7f && look.hurt[0] < 0.1f && look.hurt[2] > look.hurt[3], "Red shows on the side a shot came from.");
+        expect(look.punch > 0.5f, "A hit blurs his picture.");
+        float peak = 0.0f, end = 1.0f;
+        for (int i = 0; i < rate * 2; ++i) {
+            const auto e = fight.update(calm, dt);
+            peak = std::max(peak, std::fabs(e.pitch) * 57.3f);
+            end = std::fabs(e.pitch) + std::fabs(e.roll) + std::fabs(e.yaw);
+        }
+        expect(peak > 0.5f && peak < 3.0f && end < 0.002f, "The camera flinches and settles.");
+        peaks[rate == 120] = peak;
+        for (int i = 0; i < 40; ++i) fight.hit(1.0f, {1.0f, 1.0f, true}), fight.blast(0.0f, 38.0f);
+        const auto wild = fight.update(calm, 0.05f);
+        expect(std::fabs(wild.pitch) < 0.13f && std::fabs(wild.roll) < 0.11f && std::fabs(wild.lens) <= 5.0f, "It never throws him around.");
+    }
+    expect(std::fabs(peaks[0] - peaks[1]) < 0.25f, "The same at any frame rate.");
+    Fight low;
+    Now hurt;
+    hurt.health = 0.08f;
+    for (int i = 0; i < 120; ++i) low.update(hurt, 0.016f);
+    expect(low.look().grey > 0.4f && low.look().dark > 0.2f, "Badly hurt, the colour drains away.");
+    for (int i = 0; i < 400; ++i) low.update(calm, 0.016f);
+    expect(low.look().grey < 0.02f && low.look().hurt[0] < 0.02f, "And comes back.");
+    expect(low.shot(Gun::Shotgun, false, 1.0f).up > low.shot(Gun::Smg, false, 1.0f).up * 4.0f, "A shotgun kicks harder than an SMG.");
+
+    const auto takes = [](float away, bool sees, bool pointed, bool crouched) {
+        Patience p;
+        float t = 0.0f;
+        while (t < 40.0f && p.update(away, sees, true, pointed, crouched, 0.15f) != Patience::Act::Attack) t += 0.15f;
+        return t;
+    };
+    expect(takes(8, true, true, false) < 1.0f && takes(4, true, false, false) > 1.5f && takes(4, true, false, false) < 4.0f, "A guard minds a gun pointed at him at once, and one beside him soon.");
+    expect(takes(9, true, false, true) > takes(9, true, false, false) + 2.0f && takes(4, false, false, false) >= 40.0f, "Crouching helps, and nobody sees behind him.");
+
+    coop_split::View view = coop_split::View::from_angles({0, 0, 0}, 0.3f, 0.2f, 50, 1.78f);
+    view.roll(0.1f);
+    expect(std::fabs(view.right.x * view.up.x + view.right.y * view.up.y + view.right.z * view.up.z) < 1e-5f && view.right.z < 0.0f, "Leaning to the right lowers the right side.");
+
+    std::array<std::uint8_t, coop_quality::kBlock> block{};
+    for (const auto& f : coop_quality::fields) {
+        coop_quality::write(block.data(), f, 1.0f);
+        const float better = coop_quality::better(f, 1.0f);
+        expect(f.less ? better < 1.0f : better > 1.0f, "Detail only goes up.");
+        expect(coop_quality::read(block.data(), f) == 1.0f && f.at + 4 <= coop_quality::kBlock, "Settings are read back as written.");
+        expect(coop_quality::better(f, -3.0f) == -3.0f && coop_quality::better(f, 900.0f) == 900.0f, "Anything unexpected stays.");
+    }
+    coop_tactics::BeforeAfter pace;
+    float off = 0, on = 0;
+    for (int i = 0; i < 1500; ++i) pace.update(false, 1.0f / 60.0f, [&](float, float) { off = -1; });
+    for (int i = 0; i < 1500; ++i) pace.update(true, 1.0f / 50.0f, [&](float a, float b) { off = a, on = b; });
+    expect(std::fabs(off - 60) < 1 && std::fabs(on - 50) < 1, "The log says what detail costs.");
+    expect(coop_past::tiny({1, 1, 1, 1, 41, 0}) && !coop_past::tiny({64, 64, 1, 1, 41, 0}) && !coop_past::tiny({1, 1, 1, 1, 28, 0}), "How bright it was is kept per player.");
+}
+
 int main(int argc, char** argv) {
     shvi_api api{};
     api.size = sizeof(api);
@@ -3947,6 +4076,7 @@ int main(int argc, char** argv) {
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();
+    test_fight_feel();
     test_vehicle_combat();
     test_vehicle_ammo();
     test_health_bars();

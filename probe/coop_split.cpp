@@ -9,6 +9,7 @@
 #include "coop_code_notes.h"
 #include "coop_notes.h"
 #include "coop_past.h"
+#include "coop_quality.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -830,7 +831,8 @@ float3 picture(bool second, float2 uv) {
 float4 ps(P p) : SV_Target {
     if (p.mode < 0.5) return p.color;
     if (p.mode < 2.5) {
-        // color: how sharp from 0 to 1, and the curve that evens out the brightness. 1 leaves it alone.
+        // color: how sharp from 0 to 1, the curve that evens out the brightness (1 leaves it alone), how much colour
+        // is gone, and how hard he was hit: blurred towards the edges, with the colours apart.
         const bool second = p.mode > 1.5;
         float2 size;
         frames[0].GetDimensions(size.x, size.y);
@@ -845,7 +847,24 @@ float4 ps(P p) : SV_Target {
             const float3 weight = -room * 0.2 * p.color.r;
             mid = clamp((mid + (a + b + c + d) * weight) / (1 + 4 * weight), low, high);
         }
+        if (p.color.a > 0.004) {
+            const float2 away = p.uv - 0.5;
+            const float far = saturate(length(away * float2(1, 0.8)) * 2.2) * p.color.a;
+            const float2 reach = away * far * 0.046;
+            const float turn = frac(52.9829189 * frac(dot(p.at.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+            float3 sum = 0;
+            [unroll] for (int i = 0; i < 6; ++i) {
+                const float2 at = clamp(p.uv - reach * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010;
+                sum += float3(picture(second, clamp(at + split, 0.001, 0.999)).r, picture(second, at).g, picture(second, clamp(at - split, 0.001, 0.999)).b);
+            }
+            mid = lerp(mid, sum / 6, saturate(far * 6));
+        }
         if (p.color.g != 1) mid = pow(saturate(mid), p.color.g);
+        if (p.color.b > 0) {
+            const float light = dot(saturate(mid), float3(0.2126, 0.7152, 0.0722));
+            const float3 cold = saturate(light + (light - 0.45) * 0.18) * float3(0.97, 0.97, 1.05);
+            mid = lerp(mid, cold, p.color.b);
+        }
         return float4(mid, 1);
     }
     if (p.mode < 3.5) return float4(p.color.rgb, p.color.a * letters.SampleLevel(smooth, p.uv, 0).r);
@@ -1148,8 +1167,8 @@ struct Batch {
     void solid(Rect at, Color color) {
         quad(at, {0, 0, 0, 0}, {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f}, 0.0f);
     }
-    void picture(int eye, const Pane& pane, float sharp = 0.0f, float curve = 1.0f) {
-        quad(pane.screen, pane.source, {sharp, curve, 1, 1}, eye ? 2.0f : 1.0f);
+    void picture(int eye, const Pane& pane, float sharp = 0.0f, float curve = 1.0f, float grey = 0.0f, float punch = 0.0f) {
+        quad(pane.screen, pane.source, {sharp, curve, grey, punch}, eye ? 2.0f : 1.0f);
     }
     void letters(const Item& item, float windowAspect) {
         const auto& face = atlas.glyphs[item.bold ? 1 : 0];
@@ -1235,6 +1254,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 }
 
 #include "coop_split_past.inl"
+#include "coop_split_quality.inl"
 
 void present(const shvi_present_info* info, void*) {
     ++session.present;
@@ -1311,7 +1331,7 @@ void present(const shvi_present_info* info, void*) {
     Layout layout;
     bool minimap, swap, whole, even;
     float sharpness;
-    std::array<float, 2> hurt;
+    std::array<coop_feel::Look, 2> look;
     std::vector<Item> overlay;
     {
         std::lock_guard lock(stateMutex);
@@ -1320,7 +1340,7 @@ void present(const shvi_present_info* info, void*) {
         whole = shared.wholeP1;
         even = shared.even;
         sharpness = shared.sharpness;
-        hurt = shared.hurt;
+        look = shared.look;
         overlay = shared.overlay;
         swap = std::exchange(swapAsked, false);
     }
@@ -1462,19 +1482,22 @@ void present(const shvi_present_info* info, void*) {
                 }
                 batch.picture(player, at, session.whole < 1.0f ? sharpness : 0.0f, curve);
             } else {
-                batch.picture(player, usual, sharpness, curve);
+                batch.picture(player, usual, sharpness, curve, look[player].grey, look[player].punch);
             }
         }
         if (opened >= 1.0f) {
             for (int player = 0; player < 2; ++player) {
                 const auto& at = pane(layout, player).screen;
-                if (hurt[player] > 0.01f) {
-                    const float wide = at.h * 0.32f / aspect, tall = at.h * 0.32f, strength = std::min(hurt[player], 1.0f) * 0.62f;
-                    batch.shade({at.x, at.y, wide, at.h}, 0, 0.55f, 0.02f, 0.02f, strength);
-                    batch.shade({at.x + at.w - wide, at.y, wide, at.h}, 1, 0.55f, 0.02f, 0.02f, strength);
-                    batch.shade({at.x, at.y, at.w, tall}, 2, 0.55f, 0.02f, 0.02f, strength * 0.7f);
-                    batch.shade({at.x, at.y + at.h - tall, at.w, tall}, 3, 0.55f, 0.02f, 0.02f, strength * 0.7f);
-                }
+                const auto edges = [&](const std::array<float, 4>& much, float deep, float r, float g, float b) {
+                    const float wide = at.h * deep * 1.5f / aspect, tall = at.h * deep;
+                    if (much[0] > 0.01f) batch.shade({at.x, at.y, wide, at.h}, 0, r, g, b, std::min(much[0], 1.0f));
+                    if (much[1] > 0.01f) batch.shade({at.x + at.w - wide, at.y, wide, at.h}, 1, r, g, b, std::min(much[1], 1.0f));
+                    if (much[2] > 0.01f) batch.shade({at.x, at.y, at.w, tall}, 2, r, g, b, std::min(much[2], 1.0f));
+                    if (much[3] > 0.01f) batch.shade({at.x, at.y + at.h - tall, at.w, tall}, 3, r, g, b, std::min(much[3], 1.0f));
+                };
+                const auto& l = look[player];
+                edges({l.dark, l.dark, l.dark * 0.7f, l.dark * 0.7f}, 0.42f, 0, 0, 0);
+                edges({l.hurt[0] * 0.52f, l.hurt[1] * 0.52f, l.hurt[2] * 0.44f, l.hurt[3] * 0.44f}, 0.34f, 0.55f, 0.02f, 0.02f);
             }
             if (minimap && session.whole <= 0.0f)
                 if (const auto inset = map_inset(layout)) batch.rounded(*inset, aspect, 0.075f);
@@ -1681,6 +1704,12 @@ bool NoteCode(Log logger) {
 
 void OwnPast(bool on) { past::wanted = on; }
 
+void MoreDetail(bool on) {
+    if (on && (status.load() != Status::Live || !quality::attach())) return;
+    quality::wanted = on;
+}
+bool HasMoreDetail() { return quality::state.load() == 1; }
+
 coop_screens::Screen GameScreen() {
     if (!image) return coop_screens::Screen::World; // Nothing was ever split.
     return coop_screens::look(image, [](std::uint64_t at, void* to, std::size_t bytes) {
@@ -1754,6 +1783,10 @@ void Shutdown() {
     }
     if (past::barrierAt) {
         past::detach();
+        wait_for_hooks();
+    }
+    if (quality::hookedAt) {
+        quality::detach();
         wait_for_hooks();
     }
     if (!hooked) MH_Uninitialize();

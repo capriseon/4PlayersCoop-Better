@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "coop_feel.h"
 #include "coop_scene.h"
 
 struct shvi_api;
@@ -167,6 +168,15 @@ struct View {
         return out;
     }
 
+    // Leans the head to the right.
+    void roll(float by) {
+        if (by == 0.0f || !std::isfinite(by)) return;
+        const float c = std::cos(by), s = std::sin(by);
+        const Point3 r = right, u = up;
+        right = {r.x * c - u.x * s, r.y * c - u.y * s, r.z * c - u.z * s};
+        up = {u.x * c + r.x * s, u.y * c + r.y * s, u.z * c + r.z * s};
+    }
+
     // Frame fractions of a world point in front of the camera. It may lie outside 0..1.
     bool project(Point3 at, float& x, float& y) const {
         const float dx = at.x - position.x, dy = at.y - position.y, dz = at.z - position.z;
@@ -192,6 +202,8 @@ struct FollowCamera {
     float yaw = 0.0f, pitch = -0.12f;
     float distance = 0.0f, shoulder = 0.45f, fov = 55.0f, lift = 0.62f;
     float kickUp = 0.0f, kickSide = 0.0f;
+    coop_feel::Spring zoom;  // The lens, so that it snaps in to aim and settles.
+    coop_feel::Extra extra;  // Flinching, shaking, recoil. Comes and goes on top of where he looks.
     bool sprinting = false;
     float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
@@ -253,30 +265,34 @@ struct FollowCamera {
             distance = wantDistance;
             shoulder = wantShoulder;
             fov = wantFov;
+            zoom = {wantFov, 0.0f};
             placed = true;
         }
         // Follow exactly along the ground. Only steps and kerbs are smoothed.
         anchor.x = target.x;
         anchor.y = target.y;
         anchor.z += (target.z - anchor.z) * (1.0f - std::exp(-16.0f * dt));
-        shoulder += (wantShoulder - shoulder) * settle;
-        fov += (wantFov - fov) * settle;
-        const float reach = distance + (wantDistance - distance) * settle;
+        const float quick = aiming && !vehicle ? 1.0f - std::exp(-13.0f * dt) : settle; // Going in is faster than coming out.
+        shoulder += (wantShoulder - shoulder) * quick;
+        fov = std::clamp(zoom.step(wantFov, aiming ? 17.0f : 11.0f, aiming ? 0.80f : 1.0f, dt), 10.0f, 110.0f);
+        const float reach = distance + (wantDistance - distance) * quick;
 
         const float recover = 1.0f - std::exp(-11.0f * dt);
         pitch = std::clamp(pitch + kickUp * recover * 0.25f, kMinPitch, kMaxPitch); // A quarter stays: hold it down yourself.
         kickUp -= kickUp * recover;
         kickSide -= kickSide * recover;
-        View view = View::from_angles(anchor, yaw + kickSide + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + kickUp, kMinPitch, kMaxPitch), widen(fov, widening), aspect);
+        View view = View::from_angles(anchor, yaw + kickSide + extra.yaw + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + kickUp + extra.pitch, kMinPitch, kMaxPitch),
+                                      widen(std::clamp(fov + extra.lens, 10.0f, 110.0f), widening), aspect);
         const auto spot = [&](float back) {
             return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
                           anchor.y + view.right.y * shoulder - view.forward.y * back,
-                          anchor.z + view.right.z * shoulder - view.forward.z * back};
+                          anchor.z + view.right.z * shoulder - view.forward.z * back + extra.up};
         };
         // Pull in at once when a wall is behind, and ease back out afterwards.
         const float free = std::clamp(blocked(anchor, spot(reach + 0.25f)), 0.0f, 1.0f);
         distance = free >= 1.0f ? reach : std::clamp((reach + 0.25f) * free - 0.25f, 0.35f, reach);
-        view.position = spot(distance);
+        view.position = spot(distance + (free >= 1.0f ? std::min(extra.back, 0.2f) : 0.0f)); // Within what was just found free.
+        view.roll(extra.roll);
         return view;
     }
 };
@@ -556,7 +572,7 @@ struct FrameInput {
     View decoy{}; // Shown to P2's frames while learning which frames are his.
     Layout layout = Layout::Sides;
     bool minimap = true;
-    std::array<float, 2> hurt{}; // Red around the edges, 0 to 1.
+    std::array<coop_feel::Look, 2> look{}; // What a fight does to each player's picture.
     bool p1Busy = false;  // P1 aims or fights: the camera's direction has to stay his.
     bool even = true;     // Even out the brightness of the two pictures.
     float sharpness = 0.0f;
@@ -590,6 +606,9 @@ void DropNotes();
 coop_screens::Screen GameScreen();
 // Shadows, fog and whatever else the game builds up over time get a last frame per player.
 void OwnPast(bool on);
+// Things keep their detail further out, for both, while the screen is split.
+void MoreDetail(bool on);
+bool HasMoreDetail();
 // People only P2 looks at are made ready for his frames too.
 void SeeEveryone(bool on);
 bool NextIsP2();

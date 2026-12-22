@@ -3501,10 +3501,10 @@ void append_hit_marks(shvi::ui::DrawList& out, float x, float y, float aspect,
 }
 
 void append_mouse_crosshair(shvi::ui::DrawList& out, const CloneSlot& c, const coop_input::Cursor& cursor,
-                            shvi::ui::Color color, const std::string& ammo, std::uint64_t now) {
+                            shvi::ui::Color color, const std::string& ammo, std::uint64_t now, float open = 0.0f) {
     if (!c.wasAiming) color.a = 120;
     else if (valid(c.lastAimLock)) color = {255, 88, 76, 245};
-    coop_menu::Menu::AppendReticle(out, cursor.x, cursor.y, color, ammo.c_str());
+    coop_menu::Menu::AppendReticle(out, cursor.x, cursor.y, color, ammo.c_str(), open);
     append_hit_marks(out, cursor.x, cursor.y, cursor.aspect, c.hitMarker, now);
 }
 
@@ -4118,6 +4118,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_presence.inl"
 #include "coop_house.inl"
 #include "coop_contract.inl"
+#include "coop_feel.inl"
 #include "coop_notice.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
@@ -4490,14 +4491,23 @@ struct PlayerShotOrigin {
     }
 };
 
+// The corners of something's model. The game knows its models by 64 bits: with only the half that GET_ENTITY_MODEL
+// is declared to return, it finds nothing and leaves both corners at zero.
+bool model_corners(Ref thing, Vec3& lower, Vec3& upper) {
+    struct Output { Vec3 value{}; std::uint64_t spare[4]{}; } low, high;
+    const auto model = trainer::ModelOf(thing);
+    if (!model || !dispatched()) return false;
+    static const auto native = shvi_engine_hash("GET_MODEL_DIMENSIONS");
+    shvi::invoke<std::uint64_t>(native, static_cast<std::uint64_t>(model), shvi_p2u(&low), shvi_p2u(&high));
+    if (!dispatched() || !finite(low.value) || !finite(high.value)) return false;
+    lower = low.value, upper = high.value;
+    return lower.x < upper.x && lower.y < upper.y && lower.z < upper.z;
+}
+
 float vehicle_ray_start(Ref vehicle, Vec3 from, Vec3 aimPos, float length) {
     const float fallback = std::min(1.05f, length * 0.35f);
-    const auto model = A::GET_ENTITY_MODEL(vehicle);
-    if (!model || !dispatched()) return fallback;
     Vec3 lower{}, upper{};
-    A::GET_MODEL_DIMENSIONS(model, shvi_p2u(&lower), shvi_p2u(&upper));
-    if (!dispatched() || !finite(lower) || !finite(upper) ||
-        lower.x >= upper.x || lower.y >= upper.y || lower.z >= upper.z) return fallback;
+    if (!model_corners(vehicle, lower, upper)) return fallback;
     const Vec3 start = A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(vehicle, from);
     if (!dispatched() || !finite(start)) return fallback;
     const Vec3 end = A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(vehicle, aimPos);
@@ -6084,6 +6094,10 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
+        bool moreTried = false;
+        coop_tactics::BeforeAfter pace;
+        std::uint64_t carsMs = 0;
+        std::array<Ref, 2> cars{};
         bool facesTried = false, seeTried = false, lightTried = false, shadowsTried = false, detailTried = false, detailOn = false;
         std::uint64_t p1BusyUntilMs = 0;
         coop_actions::Carried carried{}, p1Carried{};
@@ -6683,6 +6697,16 @@ void run(void*) {
         n.walkAway = has("TASK_WALK_AWAY"), n.turn = has("TASK_TURN_PED_TO_FACE_ENTITY"), n.fight = hasCombatPed;
         n.voice = voice.supported, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.brake = has("TASK_VEHICLE_TEMP_ACTION"), n.drawable = has("DOES_ENTITY_HAVE_DRAWABLE");
     }
+    GunFeel gunFeel;
+    gunFeel.load(coopIni);
+    gunFeel.natives = {hasEntityHealth, hasPedInCombat, has("IS_PED_SHOOTING"), hasIsDead, has("_TOGGLE_PLAYER_PED_FLINCH"), has("IS_EXPLOSION_IN_SPHERE"), has("HAS_BULLET_IMPACTED_IN_AREA"), false};
+    if (gunFeel.steps.crashed(lastTrial)) set_status("Part of what P2 feels in a fight was new when the game closed, so that part is now off");
+    Guards guards;
+    guards.load(coopIni);
+    guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
+                      hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    if (guards.steps.crashed(lastTrial)) set_status("Guards minding P2 was new when the game closed, so it is now off");
+    const bool hasForceHd = has("SET_FORCE_HD_VEHICLE");
     std::uint64_t heardShotMs = 0;
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
     const bool hasLoadGround = has("SET_ENTITY_LOAD_COLLISION_FLAG"), hasMoreGround = has("REQUEST_ADDITIONAL_COLLISION_AT_COORD"),
@@ -6713,7 +6737,7 @@ void run(void*) {
     bool doorTried = false;
     int studyLines = 0, stuckLines = 0;
     // Fights: what the game's own swings, blocks and dodges look like from outside.
-    const bool hasMeleeFlags = has("IS_PED_PERFORMING_MELEE_ACTION"), hasMeleeTarget = has("GET_MELEE_TARGET_FOR_PED");
+    const bool hasMeleeFlags = has("IS_PED_PERFORMING_MELEE_ACTION");
     std::array<coop_fight::FlagWatch, 3> meleeFlags{}; // P1, P2, whoever fights them.
     coop_study::ActionWatch p1Fight;
     std::uint64_t meleeLookMs = 0, p1FightMs = 0;
@@ -6723,11 +6747,8 @@ void run(void*) {
     std::uint64_t statusMs = 0, bodyWaitMs = 0, walkedAfterMs = 0;
     Ref measuredCar{};
     const auto thing_size = [&](Ref thing) {
-        struct Output { Vec3 value{}; std::uint64_t spare[4]{}; } lower, upper;
-        const auto model = A::GET_ENTITY_MODEL(thing);
-        if (model && dispatched()) A::GET_MODEL_DIMENSIONS(model, shvi_p2u(&lower), shvi_p2u(&upper));
-        const Vec3 size{upper.value.x - lower.value.x, upper.value.y - lower.value.y, upper.value.z - lower.value.z};
-        return finite(size) ? size : Vec3{};
+        Vec3 lower{}, upper{};
+        return model_corners(thing, lower, upper) ? Vec3{upper.x - lower.x, upper.y - lower.y, upper.z - lower.z} : Vec3{};
     };
     // Whether something is shaped like a door. Asked once per model.
     const auto is_door = [&](Ref thing) {
@@ -6735,10 +6756,10 @@ void run(void*) {
         const auto model = A::GET_ENTITY_MODEL(thing);
         if (!model || !dispatched() || notDoors.count(model)) return false;
         if (knownDoors.count(model)) return true;
-        struct Output { Vec3 value{}; std::uint64_t spare[4]{}; } lower, upper;
-        A::GET_MODEL_DIMENSIONS(model, shvi_p2u(&lower), shvi_p2u(&upper));
-        if (!dispatched() || !finite(lower.value) || !finite(upper.value)) return false;
-        const coop_magazine::Size size{upper.value.x - lower.value.x, upper.value.y - lower.value.y, upper.value.z - lower.value.z};
+        const Vec3 box = thing_size(thing);
+        if (!dispatched()) return false;
+        if (!(box.x > 0.0f && box.z > 0.0f)) return false; // Not known yet.
+        const coop_magazine::Size size{box.x, box.y, box.z};
         const bool door = coop_magazine::door_like(size);
         (door ? knownDoors : notDoors).insert(model);
         if (doorLines++ < 40) {
@@ -7636,6 +7657,7 @@ void run(void*) {
                         split.seeTried |= index == coop_tactics::at(Extra::SeeEveryone); // Picked by hand: at once.
                         split.detailTried |= index == coop_tactics::at(Extra::KeepDetail);
                         split.facesTried |= index == coop_tactics::at(Extra::Faces);
+                        split.moreTried |= index == coop_tactics::at(Extra::MoreDetail);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
@@ -9097,7 +9119,15 @@ void run(void*) {
                 const auto group = hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
                 const float push = group == joaat("GROUP_SHOTGUN") ? 2.6f : group == joaat("GROUP_SNIPER") ? 3.0f :
                     group == joaat("GROUP_PISTOL") ? 0.9f : group == joaat("GROUP_SMG") ? 0.35f : 0.5f;
-                split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
+                const auto felt = extra(Extra::GunFeel) ? gunFeel.shot(c, group, tNow) : std::nullopt;
+                if (felt) split.camera.kick(felt->up, felt->side);
+                else split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
+            }
+            {
+                const float cy = std::cos(split.camera.yaw), sy = std::sin(split.camera.yaw);
+                const GunFeel::Frame f{&c, player, clonePositions[0], cy, sy, -sy, cy, split.carried.vz, aiming, riding, split.camera.sprinting, trial.active(),
+                                       hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u, hasMaxHealth, tNow};
+                split.camera.extra = gunFeel.update(split.live && extra(Extra::GunFeel), f, clones, dt, [&](const char* setting) { trial.begin(setting, tNow); });
             }
             const auto kind = hasWpnGroup && is_firearm_weapon(c.lastEquippedWeapon) ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
             const auto gun = kind == joaat("GROUP_SNIPER") ? coop_tactics::Gun::Sniper : kind == joaat("GROUP_RIFLE") ? coop_tactics::Gun::Rifle : coop_tactics::Gun::Other;
@@ -9117,13 +9147,13 @@ void run(void*) {
                     if (!same(vehicle, measuredCar) && hasOffset) {
                         measuredCar = vehicle;
                         split.camera.length = coop_split::FollowCamera::kCarLength, split.camera.height = coop_split::FollowCamera::kCarHeight, split.camera.roof = coop_split::FollowCamera::kCarRoof;
-                        struct Output { Vec3 value{}; std::uint64_t spare[4]{}; } lower, upper;
+                        Vec3 lower{}, upper{};
                         const auto model = hasObjectCheck ? A::GET_ENTITY_MODEL(vehicle) : 0u;
-                        if (model) A::GET_MODEL_DIMENSIONS(model, shvi_p2u(&lower), shvi_p2u(&upper));
+                        if (model) model_corners(vehicle, lower, upper);
                         const Vec3 seat = A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(vehicle, clonePositions[0]);
-                        const float length = upper.value.y - lower.value.y, height = upper.value.z - lower.value.z;
+                        const float length = upper.y - lower.y, height = upper.z - lower.z;
                         if (model && finite(seat) && length > 0.8f && length < 40.0f && height > 0.3f && height < 12.0f) {
-                            split.camera.length = length, split.camera.height = height, split.camera.roof = upper.value.z - seat.z;
+                            split.camera.length = length, split.camera.height = height, split.camera.roof = upper.z - seat.z;
                             char line[128];
                             std::snprintf(line, sizeof(line), "story_probe: P2's vehicle %08X: %.1f m long, %.1f m high, the roof %.1f m above him", model, length, height, split.camera.roof);
                             api->log(line);
@@ -9201,6 +9231,29 @@ void run(void*) {
                 turn_on(split.seeTried, Extra::SeeEveryone, 4);
                 turn_on(split.detailTried, Extra::KeepDetail, 5);
                 turn_on(split.shadowsTried, Extra::OwnShadows, 7);
+                turn_on(split.moreTried, Extra::MoreDetail, 8);
+                const bool more = split.moreTried && extra(Extra::MoreDetail);
+                coop_split::MoreDetail(more);
+                split.pace.update(coop_split::HasMoreDetail(), dt, [&](float off, float on) {
+                    char line[140];
+                    std::snprintf(line, sizeof(line), "story_probe: more detail: %.1f frames per second before and %.1f with it", off, on);
+                    api->log(line);
+                    if (on < off * 0.85f && on < 50.0f) toast = {"More detail costs a lot here: F8, Split screen, turns it off", tNow + 8000, true};
+                });
+                // Their own two cars never turn plain.
+                if (more && hasForceHd && tNow >= split.carsMs) {
+                    split.carsMs = tNow + 700;
+                    const std::array<Ref, 2> now{playerInVeh ? playerVehicle : Ref{}, riding && hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{}};
+                    for (std::size_t i = 0; i < 2; ++i) {
+                        if (same(now[i], split.cars[i])) continue;
+                        if (valid(split.cars[i]) && A::DOES_ENTITY_EXIST(split.cars[i]) && !same(split.cars[i], now[1 - i])) A::SET_FORCE_HD_VEHICLE(split.cars[i], false);
+                        if (valid(now[i]) && A::DOES_ENTITY_EXIST(now[i])) {
+                            log_first_use("a car that keeps its detail");
+                            A::SET_FORCE_HD_VEHICLE(now[i], true);
+                        }
+                        split.cars[i] = now[i];
+                    }
+                }
                 const bool faces = split.facesTried && extra(Extra::Faces);
                 if (faces) detail.looksMs = detail.looksMs == UINT64_MAX ? 0 : detail.looksMs;
                 if (split.facesTried) detail.both(faces, player, c.actor, tNow);
@@ -9228,6 +9281,8 @@ void run(void*) {
                 }
             }
         }
+        // Stays through the map and menus: loading everything again each time would show.
+        if (split.mode == coop_split::Mode::Off || clones.empty()) coop_split::MoreDetail(false);
         const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit && !split.together;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -10052,7 +10107,10 @@ void run(void*) {
                 if (c.lastShotMs != std::exchange(heardShotMs, c.lastShotMs) && heardShotMs) presence.shot(c.actor, f.p2At, player, clones, tNow);
             }
             {
-                const bool pointing = f.p2 && f.p2->wasAiming;
+                const bool pointing = f.p2 && f.p2->wasAiming, armed = f.p2 && !f.p2->fists && is_firearm_weapon(f.p2->lastEquippedWeapon);
+                const Guards::Frame before{f.p2, player, f.p2At, f.dx, f.dy, armed, armed && pointing, f.p2Riding, trial.active(), tNow};
+                if (const char* words = guards.update(extra(Extra::Guards) && split.live, before, clones, [&](const char* setting) { trial.begin(setting, tNow); }))
+                    if (f.p2) show_notice(clones[0], words, tNow), clones[0].noticeUntilMs = tNow + 2600;
                 const NoticeFrame around{f.p2, player, f.p2At, extra(Extra::Bystanders), f.p2Riding, split.live && split.carried.riding(pointing), pointing, trial.active(),
                                          hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
                 bystanders.update(around, clones, holdups, marks, [&](const char* setting) { trial.begin(setting, tNow); });
@@ -11914,7 +11972,7 @@ void run(void*) {
                             reticles.push_back({shvi::ui::DrawCmd::Rect, cursor->x - across * 0.5f, cursor->y - dot * 0.5f, across, dot, {245, 246, 250, 170}, {}});
                         } else if (cursor) {
                             append_mouse_crosshair(reticles, c, *cursor, color,
-                                                   ammoDisplay && !split.cleanHud && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
+                                                   ammoDisplay && !split.cleanHud && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow, extra(Extra::GunFeel) ? gunFeel.fight.bloom() : 0.0f);
                         }
                         if (split.autoAim && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
                             const Vec3 tp = c.aimPoint ? *c.aimPoint : target_aim_point(c.lastAimLock);
@@ -11957,7 +12015,11 @@ void run(void*) {
                 drawn.position.x += split.carried.vx * ahead;
                 drawn.position.y += split.carried.vy * ahead;
                 drawn.position.z += split.carried.vz * ahead;
-                coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap, {0.0f, split.live ? split.hud[1].hurt : 0.0f}, false, true, 0.0f, wholeP1, {}};
+                coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap, {}, false, true, 0.0f, wholeP1, {}};
+                if (split.live) {
+                    frame.look[1] = gunFeel.fight.look();
+                    if (!extra(Extra::GunFeel)) frame.look[1] = {}, frame.look[1].hurt.fill(split.hud[1].hurt);
+                }
                 const bool p1Aims = (hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX())) || (hasShootingCheck && A::IS_PED_SHOOTING(player)) ||
                     (hasPadValue && !playerInVeh && (A::GET_CONTROL_NORMAL(0, 0xF84FA74Fu /* INPUT_AIM */) > 0.1f || A::GET_CONTROL_NORMAL(0, 0x07CE1E61u /* INPUT_ATTACK */) > 0.1f));
                 if (p1Aims) split.p1BusyUntilMs = tNow + 350;

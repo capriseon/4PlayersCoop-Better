@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, Count };
+                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -53,6 +53,9 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"safe_house", "Safe house (test)", "A place of your own. Get home together to rest, fill up on ammo, fix the car and lose the police. F8, Crew, Safe house", Place::Crew},
     {"p2_bystanders", "People notice P2 (test)", "They stumble when he runs into them, walk off from his gun, turn around when he follows them. Drivers brake, police step in", Place::Teamwork},
     {"contracts", "Contracts (test)", "A place you know and a way to do it, for a bonus on top of the haul. F8, Crew, Contracts", Place::Crew},
+    {"p2_gun_feel", "P2 feels the fight", "Hits, blasts and near misses shake P2's camera and picture, guns kick by kind, and colour drains when he is badly hurt", Place::Teamwork},
+    {"guards_mind_p2", "Guards mind P2 (test)", "People who guard a place lose patience when P2 hangs around with a gun, and go for him when he points it at them", Place::Teamwork},
+    {"more_detail", "More detail for both (test)", "Objects, cars, trees and textures keep their detail further out while the screen is split. Costs some speed and video memory", Place::Split},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
@@ -209,6 +212,32 @@ inline int detail_reach(float toP1, float toP2, int now) {
     if (!std::isfinite(toP1) || !std::isfinite(toP2) || toP1 <= toP2 + 8.0f) return now;
     return std::max(now, std::min(static_cast<int>(toP1 - toP2) + std::max(now, 120), 1500));
 }
+
+// What a change costs: frames per second in the ten seconds before it and in ten afterwards, said once.
+struct BeforeAfter {
+    static constexpr float kSpan = 10.0f, kSettle = 4.0f;
+    float rate = 0.0f, time = 0.0f, frames = 0.0f, waited = 0.0f;
+    bool done = false;
+
+    template <typename Say>
+    void update(bool on, float dt, const Say& say) {
+        if (done || !(dt > 0.0f) || dt > 0.5f) return;
+        if (!on) { // The latest stretch counts.
+            time += dt, frames += 1.0f;
+            if (time >= kSpan) rate = frames / time, time = frames = 0.0f;
+            return;
+        }
+        if (waited == 0.0f) {
+            if (rate <= 0.0f && time > 2.0f) rate = frames / time;
+            time = frames = 0.0f;
+        }
+        if ((waited += dt) < kSettle) return;
+        time += dt, frames += 1.0f;
+        if (time < kSpan) return;
+        done = true;
+        if (rate > 0.0f) say(rate, frames / time);
+    }
+};
 
 inline constexpr char cap_setting[] = "frame_cap";
 inline int next_cap(int cap) { return cap == 90 ? 120 : cap == 120 ? 60 : 90; }

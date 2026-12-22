@@ -38,6 +38,10 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen messages also show while there is one picture.
 - Split screen: waits count the whole session, the log says why there is one picture, and invisible bodies are not dragged.
 - Split screen: each player has his own last frame for shadows, fog and the like (test).
+- P2 feels a fight: his camera flinches from hits, near misses and explosions, guns kick by kind, aiming zooms in with a spring, the crosshair opens, and his half blurs, turns red on the side of a hit and loses its colour when he is badly hurt.
+- P2 dodges with Space and blocks with the right mouse button in a fist fight.
+- Guards mind P2 (test): they look at him when he hangs around with a gun, and go for him when he stays or points it at them.
+- Split screen: more detail for both (test). Objects, cars, trees and textures keep their detail further out.
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).
 - Split screen shows P1's whole picture in his half while the game has buttons for him: talking, using things, activities. F3 does it by hand.
 - Split screen stays on in a shared car, and P2 aims with the crosshair from any seat. Ray Reconstruction gets a history per player too.
@@ -50,7 +54,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
 - P1 aim assist (Light, Normal, Strong): the trigger grabs a nearby target, kills lead to the next one, and the crosshair slides instead of jumping. P1's controller vibrates for shots, hits and kills.
 - Marks for planning together: P1 clicks R3 while aiming, keyboard players use the middle mouse button. Marks show through walls and turn red once that person has noticed the team. Holding R3 now switches P1's aim mode.
-- Keyboard players take someone down silently from behind, and take a downed enemy's gun with E. A gun picked up from the ground is drawn at once.
+- Keyboard players take a downed enemy's gun with E. A gun picked up from the ground is drawn at once.
 - Keyboard players: 3-2-1 countdown and firing together with P1 (Y), marking a place, whistling someone over (J), sitting down (U), the other shoulder (K), car lights (L), looking back in a car, and turning a car back over.
 - Split screen: a compass, target health and distance and key hints for P2, messages when the team is noticed or everybody marked is down, a warning when the other player is hurt, and closer aiming with rifles and sniper rifles.
 - Split screen: P2's half shows people P1 is not looking at and keeps full detail around P2 (test), both pictures can be sharpened, and their brightness is evened out.
@@ -61,6 +65,11 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- P2 shows his reload. The game took his magazine for a full one, so it saw nothing to reload.
+- P2 steers gradually on the keyboard, less the faster he goes, and catches a slide instead of throwing the wheel from side to side.
+- The game knows its models by a longer number than the mod gave it, so it never learned how big anything is. Doors P2 sprints into, the camera behind his vehicle and turning cars over go by the real size now.
+- Direct walking on the keyboard gets another chance after a hiccup instead of staying on pathfinding for the whole session.
+- Split screen: how bright it was a moment ago is kept per player, so that one in a dark room should no longer turn the other's half white.
 - Split screen froze about 20 seconds in. Giving people around P2 more detail could trip over someone who was not loaded, and the game then waited forever for a lock nobody gave back. Only the two players get it now.
 - When the game trips over something the mod asked for, the mod lets it finish and give its lock back, so it goes on instead of freezing.
 - E near someone, or Space in a fight, wiped a keyboard player's tasks at once and shoved whoever was close. Only being grabbed or knocked over counts as an attack now.

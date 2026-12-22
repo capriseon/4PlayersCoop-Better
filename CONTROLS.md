@@ -69,13 +69,16 @@ The game still draws one view per frame, so the two take turns. Each half update
 - **P2 hair fix (test)**: detailed hair floats beside people in P2's half, because the game places it by P1's camera. **Way 4** hands it P2's place until the next update. That is known to work, but the sound wanders between the players. **Way 3**, **Way 2** and **Way 1** give the place back after 94, 84 and 72 percent of the time to the next update. Keep the first one with good hair and clean sound. **Sound check (test)** writes down for two seconds, with Way 4 on, which part of the game makes the sound wander. It also runs by itself, once, when both are on foot and apart. The result is in the log. It starts about ten seconds after the first split of a session.
 - **P2 sees everyone (test)**: also draws the people P1 is not looking at. P1's own direction is kept while he aims or shoots. Turn it off if P1's camera or steering acts up.
 - **Full detail around P2 (test)**: people, cars and textures near P2 keep their detail while P1 is somewhere else.
+- **More detail for both (test)**: objects, cars, trees and textures keep their detail further out while the screen is split, and your two cars never turn plain. Costs some speed and video memory. The log says how much. VODKA's **Draw distance scale** in F10 works on top of it.
 - **Even out brightness**: brings the two halves closer together when one player is indoors and the other in the sun.
 - **Sharpness**: Off, Soft (default), Medium or Strong.
 - **Frame rate cap (test)**: 60, 90 or 120, used from the next start with `Play-Coop.cmd`. VODKA's own menu stops at 60. The game may not go above 60, and it is not tested there.
 - **People notice P2 (test)**, under Teamwork: people he runs into stumble or complain, people who see the gun in his hands or somebody he brought down walk off, and people he follows turn around and then leave. Drivers brake for him and grumble when he blocks the road. An officer who sees him right after he brought somebody down goes after him. Armed people, people you marked, shopkeepers and everybody else in a script of the game's are left alone, and so are people who sit or work. How quiet a gun is stays up to the game. Parts that were new when the game closed are off afterwards (`notice_bump`, `notice_walk`, `notice_turn`, `notice_voice`, `notice_brake`, `notice_police`).
+- **P2 feels the fight**, under Teamwork: P2's camera flinches away from a hit, his picture blurs for a moment and turns red on the side it came from. Each kind of gun kicks in its own way, aiming zooms in with a spring, explosions and near misses shake him, and colour drains and his heart pounds when he is badly hurt. Only his half changes.
+- **Guards mind P2 (test)**, under Teamwork: people who guard a place look at P2 when he hangs around with a gun, and go for him when he stays too long or points it at them. Crouching, distance and staying out of their sight give him more time, and so does putting the gun away (1). P2 is told when he is being watched.
 - **Teamwork**: P2's compass, key hints and target info, team messages, whistling and slow healing, each with its own switch.
 - Known problem, because the game keeps one set of data for both cameras: shadows can look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower ray-traced shadow settings help.
-- **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
+- **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show where a hit came from.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
 - The pause menu and the map take the whole screen, and the split comes back when you close them. In shops P1's half shows his whole picture.
@@ -88,7 +91,7 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
 
 **F8 → Crew**. Each of these has its own switch.
 
-- **P2's role**: Ghost (faster, longer takedowns, a little less health), Heavy (much more health, slower), Sniper (closer zoom), Driver (faster cars).
+- **P2's role**: Ghost (faster, a little less health), Heavy (much more health, slower), Sniper (closer zoom), Driver (faster cars).
 - **Job score**: mark at least two people. When the last one is down or tied up, both see a grade, the time, who did what and who carried. Being noticed, noise, damage and a very slow pace cost points.
 - **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
 - **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
@@ -158,7 +161,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Take or leave cover | Q outside aim, next to a wall, vehicle or object |
 | Aim / fire at the cursor | Right / left mouse button |
 | Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8) |
-| Silent takedown | Fists or a melee weapon, left mouse button close behind someone who has not noticed the team |
+| Dodge | Space in a fist fight, to the side you hold. Without a direction he steps back. A hit in that moment does nothing |
+| Block | Hold the right mouse button with empty hands in a fist fight. Hits do much less |
 | Mark an enemy for the team | Middle mouse button on them. Again removes the mark |
 | Take a downed enemy's gun, or one P1 dropped | E next to it |
 | Get a copy of the gun in P1's hands | E right next to P1, if you do not have that gun |
