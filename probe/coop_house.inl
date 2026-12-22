@@ -139,9 +139,11 @@ public:
         if (f.house) live(f, clones, holdups, first);
         else homeBlip_.remove(), visit_ = {}, low_ = {}, nap_ = {};
         const auto o = order_;
-        if (o != coop_house::Order::None) obey(f, first);
+        // What a player asks for does not wait for its turn.
+        if (o != coop_house::Order::None) obey(f, [&](const char* name) { return steps.ready(name, false, begin); });
         watch_pickup(holdups, now);
         if (dirty_ && now - savedMs_ > 1500) save(now);
+        if (!f.menuOpen) next_words(now); // Behind the menu nobody would see it.
     }
 
     coop_house::Shown shown(const HouseFrame* = nullptr) const {
@@ -188,9 +190,22 @@ public:
 private:
     using Order = coop_house::Order;
 
+    // Several things happen on coming home, and each message gets its time.
     void say(std::string words, bool bad = false) {
-        toast = std::move(words);
-        toastBad = bad;
+        if (said_.size() < 6) said_.push_back({std::move(words), bad});
+    }
+    // What a player asked for in the menu gets its answer at once.
+    void answer(std::string words, bool bad = false) {
+        said_.clear();
+        saidMs_ = 0;
+        say(std::move(words), bad);
+    }
+    void next_words(std::uint64_t now) {
+        if (said_.empty() || !toast.empty() || (saidMs_ && now - saidMs_ < 2300)) return;
+        toast = said_.front().first;
+        toastBad = said_.front().second;
+        said_.erase(said_.begin());
+        saidMs_ = now;
     }
     void changed() { dirty_ = true; }
     void save(std::uint64_t now) {
@@ -273,7 +288,7 @@ private:
 
         const bool trouble = (visit_.home || f.wanted > 0) && chased(f);
         if (natives.wanted && natives.clear) lie_low(f, trouble, first);
-        if (nap_.running(now)) nap(f, first);
+        if (nap_.running(now)) nap(f);
         if (!visit_.home) return;
         if (!trouble) {
             if (now - restMs_ > 500) {
@@ -435,8 +450,7 @@ private:
         A::CLEAR_PLAYER_WANTED_LEVEL(f.crew.player);
         say("They gave up looking for you");
     }
-    template <typename First>
-    void nap(const HouseFrame& f, const First&) {
+    void nap(const HouseFrame& f) {
         if (!nap_.due(f.crew.now)) return;
         const int hour = A::GET_CLOCK_HOURS(), minute = A::GET_CLOCK_MINUTES();
         A::SET_CLOCK_TIME(nap_.hour, 0, 0, false);
@@ -452,14 +466,14 @@ private:
     }
 
     template <typename First>
-    void obey(const HouseFrame& f, const First& first) {
+    void obey(const HouseFrame& f, const First& asked) {
         const auto now = f.crew.now;
         const auto done = [&] { order_ = Order::None; };
         switch (order_) {
             case Order::Settle: {
                 done();
-                if (!together(f, 8.0f)) return say("Stand together on foot first", true);
-                if (f.wanted > 0 || chased(f)) return say("Not while they are after you", true);
+                if (!together(f, 8.0f)) return answer("Stand together on foot first", true);
+                if (f.wanted > 0 || chased(f)) return answer("Not while they are after you", true);
                 const bool moved = book.home.has_value();
                 const Vec3 at = f.crew.p1At;
                 homeBlip_.remove();
@@ -467,7 +481,7 @@ private:
                 book.home = coop_house::Spot{at.x, at.y, at.z};
                 visit_ = {};
                 save(now);
-                say(moved ? "This is your safe house now" : "Your safe house. Come back here together");
+                answer(moved ? "This is your safe house now" : "Your safe house. Come back here together");
                 char line[120];
                 std::snprintf(line, sizeof(line), "story_probe: safe house at %.1f %.1f %.1f, the two are %.1f m apart", at.x, at.y, at.z, std::sqrt(dist_sq(at, f.crew.p2At)));
                 shvi::api()->log(line);
@@ -479,20 +493,17 @@ private:
                 visit_ = {};
                 homeBlip_.remove();
                 save(now);
-                return say("The safe house is given up");
+                return answer("The safe house is given up");
             case Order::Board:
                 done();
                 boardUntilMs_ = now + 12000;
                 return;
             case Order::Dark:
             case Order::Morning: {
-                if (!f.house || !book.home || !visit_.home) return done(), say("Both of you have to be at home", true);
-                if (f.wanted > 0 || chased(f)) return done(), say("Not while they are after you", true);
-                if (!natives.clock || !natives.hours || steps.off("house_clock")) return done(), say("The clock cannot be changed in this game", true);
-                if (!first("house_clock")) { // Something else is being tried out. A few seconds at most.
-                    if (now - waitSaidMs_ > 9000) waitSaidMs_ = now, say("One moment");
-                    return;
-                }
+                if (!f.house || !book.home || !visit_.home) return done(), answer("Both of you have to be at home", true);
+                if (f.wanted > 0 || chased(f)) return done(), answer("Not while they are after you", true);
+                if (!natives.clock || !natives.hours || steps.off("house_clock")) return done(), answer("The clock cannot be changed in this game", true);
+                asked("house_clock");
                 nap_.start(order_ == Order::Dark ? coop_house::kDarkHour : coop_house::kMorningHour, now);
                 boardUntilMs_ = 0;
                 return done();
@@ -586,12 +597,14 @@ private:
 
     std::filesystem::path file_;
     Order order_ = Order::None;
+    std::vector<std::pair<std::string, bool>> said_;
+    std::uint64_t saidMs_ = 0;
     coop_house::Visit visit_;
     coop_house::LieLow low_;
     coop_house::Nap nap_;
     PlaceBlip homeBlip_{{"blip_style_friendly", "blip_style_companion", "blip_style_neutral"}};
     bool started_ = false, wasHouse_ = false, wasContracts_ = false, dirty_ = false, chased_ = false, stocked_ = false, mended_ = false, dressed_ = false;
-    std::uint64_t startedMs_ = 0, savedMs_ = 0, markedMs_ = 0, cardMs_ = 0, chasedMs_ = 0, carMs_ = 0, restMs_ = 0, leftMs_ = 0, paidMs_ = 0, dressMs_ = 0, boardUntilMs_ = 0, waitSaidMs_ = 0,
+    std::uint64_t startedMs_ = 0, savedMs_ = 0, markedMs_ = 0, cardMs_ = 0, chasedMs_ = 0, carMs_ = 0, restMs_ = 0, leftMs_ = 0, paidMs_ = 0, dressMs_ = 0, boardUntilMs_ = 0,
                   clockMs_ = UINT64_MAX;
     Vec3 jobAt_{NAN, NAN, NAN};
     Ref car_{};
