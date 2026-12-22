@@ -56,9 +56,16 @@ public:
         int age = 0, unwritten = 0;
         int side = -1;            // Whose frames write it.
         const void* partner = nullptr;
+        // Many are one picture that every frame reads first and writes afterwards. Those keep what is in them from
+        // frame to frame. Scratch pictures share their memory and are thrown away at the end or at the start.
+        bool touched = false, carried = false;
+        std::uint32_t keeps = 0;
+        bool steady = false;
+        bool history() const { return steady || partner; }
     };
+    static constexpr std::uint32_t kNothing = 0xFFFFFFFFu; // The layout of a picture whose contents do not matter.
 
-    void note(const void* at, const Shape& shape, std::uint32_t layout, bool write, bool whole) {
+    void note(const void* at, const Shape& shape, std::uint32_t layout, bool write, bool whole, std::uint32_t before = kNothing) {
         auto it = std::find_if(pictures_.begin(), pictures_.end(), [&](const Picture& p) { return p.at == at; });
         if (it == pictures_.end() || !(it->shape == shape)) {
             if (it != pictures_.end()) *it = {};
@@ -67,6 +74,7 @@ public:
             it->at = at;
             it->shape = shape;
         }
+        if (!std::exchange(it->touched, true)) it->carried = before != kNothing;
         it->layout = layout;
         it->whole = it->whole && whole;
         it->shown = it->shown || layout == 0;
@@ -90,6 +98,8 @@ public:
             const int side = turns && p.age >= kWindow && p.whole && !p.shown ? w == p1 ? 0 : w == p2 ? 1 : -1 : -1;
             changed |= side != p.side;
             p.side = side;
+            p.keeps = p.keeps << 1 | (p.written && p.carried && p.layout != kNothing ? 1u : 0u);
+            p.steady = turns && p.age >= kWindow && p.whole && !p.shown && (p.keeps & mask) == mask;
         }
         // Not written for a while: it may be gone, and another one may live there next.
         const auto before = pictures_.size();
@@ -99,12 +109,13 @@ public:
     }
     // After `end` and whatever was done with the frame's pictures.
     void begin() {
-        for (auto& p : pictures_) p.written = false;
+        for (auto& p : pictures_) p.written = p.touched = false;
     }
 
     std::vector<Picture>& pictures() { return pictures_; }
     int pairs() const { return static_cast<int>(std::count_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.partner && p.side == 0; })); }
     int frames() const { return frames_; }
+    int steady() const { return static_cast<int>(std::count_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.steady; })); }
     // Pictures of a view that every frame writes, for the log.
     int every() const { return static_cast<int>(std::count_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.age >= kWindow && (p.writes & 0xFFFFFF) == 0xFFFFFF; })); }
     void clear() { *this = {}; }

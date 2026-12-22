@@ -26,6 +26,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - New look for the menu, messages, health and ammo and the key list. Long menu hints are no longer cut off.
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
+- Split screen: waits count the whole session, the log says why there is one picture, and invisible bodies are not dragged.
 - Split screen: each player has his own last frame for shadows, fog and the like (test).
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).
 - Split screen shows P1's whole picture in his half while the game has buttons for him: talking, using things, activities. F3 does it by hand.

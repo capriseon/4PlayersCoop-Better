@@ -417,6 +417,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     // from the hit distance and the camera, which belong to the right player.
     ID3D12Resource* mirrored = nullptr;
     if (asked.denoise && map.get("GBuffer.SpecularMvec", mirrored)) map.set("GBuffer.SpecularMvec", static_cast<ID3D12Resource*>(nullptr));
+    past::upscaled(list, player != 0);
     const auto result = nextEvaluate(list, use, params, progress);
     map.set("MotionVectors", asked.told);
     if (mirrored) map.set("GBuffer.SpecularMvec", mirrored);

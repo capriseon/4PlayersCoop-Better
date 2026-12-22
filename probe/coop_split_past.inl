@@ -40,11 +40,12 @@ struct Note {
     Shape shape;
     UINT32 layout;
     bool write, whole;
+    UINT32 before;
 };
 struct Pair {
-    std::array<const void*, 2> at{};              // Written by P1's frames, by P2's.
+    std::array<const void*, 2> at{};              // Written by P1's frames, by P2's. Twice the same when it is one picture.
     std::array<Com<ID3D12Resource>, 2> kept;      // Each player's last one.
-    std::array<bool, 2> full{};
+    std::array<std::uint64_t, 2> fullAt{};
     std::uint64_t usedAt = 0;
 };
 std::atomic<bool> wanted{false}, watching{false};
@@ -54,9 +55,9 @@ std::mutex mutex;
 std::unordered_map<const void*, std::vector<Note>> open; // By list, until it is sent.
 Finder finder;
 std::vector<Pair> pairs;
-bool off = false;
+bool off = false, saidStep = false;
 std::uint32_t outWidth = 1920, outHeight = 1080;
-int calm = 0, copied = 0, ran = 0, said = 0;
+int calm = 0, most = 0, copied = 0, ran = 0, said = 0;
 std::uint64_t presents = 0, bytes = 0;
 // Other queues work side by side with the one frames are shown on. They wait for the copies.
 struct Queue {
@@ -70,6 +71,17 @@ ID3D12CommandQueue* mainQueue = nullptr;
 Com<ID3D12Fence> fence;
 std::uint64_t fenceLast = 0;
 bool copiesOut = false;
+// Where in the order of the lists the upscaler ran, and for whom. It tells whether a frame is really over when it
+// is shown, or whether part of the next one has been sent already.
+std::unordered_map<const void*, int> scaled;
+int scaledFor = -1, sent = 0, scaledAt = 0, inStep = 0, outOfStep = 0;
+double scaledPart = 0.0;
+
+void upscaled(const void* list, bool p2) {
+    if (!watching.load(std::memory_order_relaxed)) return;
+    std::lock_guard lock(mutex);
+    if (scaled.size() < 256) scaled[list] = p2 ? 1 : 0;
+}
 
 void give_up(const char* why) {
     off = true;
@@ -110,12 +122,12 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
             if (desc.SampleDesc.Count != 1) continue;
             const Shape shape{static_cast<std::uint32_t>(desc.Width), desc.Height, desc.DepthOrArraySize, desc.MipLevels, static_cast<std::uint32_t>(desc.Format),
                               desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : 0u};
-            if (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight)) continue;
+            if (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth) continue; // Larger ones are menus and signs.
             const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
             // No level count: `firstLevel` is one subresource, or all of them.
             const bool whole = all == 1 || (!b.levels ? b.firstLevel == 0xFFFFFFFFu : b.firstLevel == 0 && b.levels >= shape.levels &&
                                                                                           (shape.volume || (b.firstSlice == 0 && b.slices >= shape.depth)));
-            notes[used++] = {b.resource, shape, b.layoutAfter, is_write(b.layoutAfter), whole};
+            notes[used++] = {b.resource, shape, b.layoutAfter, is_write(b.layoutAfter), whole, b.flags & 1 ? Finder::kNothing : b.layoutBefore};
             if (used == notes.size()) flush();
         }
     }
@@ -140,9 +152,15 @@ void STDMETHODCALLTYPE on_execute(ID3D12CommandQueue* queue, UINT count, ID3D12C
             }
         }
         for (UINT i = 0; i < count; ++i) {
+            ++sent;
+            if (const auto mark = scaled.find(lists[i]); mark != scaled.end()) {
+                scaledFor = mark->second;
+                scaledAt = sent;
+                scaled.erase(mark);
+            }
             const auto it = open.find(lists[i]);
             if (it == open.end()) continue;
-            for (const auto& note : it->second) finder.note(note.at, note.shape, note.layout, note.write, note.whole);
+            for (const auto& note : it->second) finder.note(note.at, note.shape, note.layout, note.write, note.whole, note.before);
             open.erase(it);
         }
     }
@@ -199,11 +217,15 @@ void stop(Graphics& g) {
     ownCamera = false;
     std::lock_guard lock(mutex);
     open.clear();
+    scaled.clear();
+    scaledFor = -1;
+    inStep = outOfStep = 0;
+    scaledPart = 0.0;
     finder.clear();
     for (auto& q : queues) q.behind = false; // Kept: their fences may still be waited for.
     copiesOut = false;
     forget(g);
-    calm = 0;
+    calm = most = 0;
 }
 
 bool make_kept(ID3D12Device* device, const Finder::Picture& like, Com<ID3D12Resource>& out) {
@@ -255,20 +277,36 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         return;
     }
     finder.end(eye);
-    const int found = finder.pairs();
+    if (scaledFor >= 0) {
+        (scaledFor == eye ? inStep : outOfStep) += 1;
+        scaledPart += sent ? static_cast<double>(scaledAt) / sent : 0.0;
+    }
+    const bool over = scaledFor == eye;
+    scaledFor = -1;
+    sent = scaledAt = 0;
+    const int found = finder.pairs() + finder.steady();
+    if (finder.frames() == 90 && said < 4)
+        log("split screen: %d pictures keep their contents. The upscaler ran for the player on screen in %d frames, for the other in %d, after %.0f%% of the lists", finder.steady(),
+            inStep, outOfStep, inStep + outOfStep ? scaledPart * 100.0 / (inStep + outOfStep) : 0.0);
     if (finder.frames() == 90 && said < 4) {
         ++said;
         log("split screen: %zu pictures as wide as the screen, %d of them in pairs that the players share, %d written by every frame", finder.pictures().size(), found * 2, finder.every());
         int lines = 0;
         for (const auto& p : finder.pictures()) {
+            if (!p.history() && p.layout == Finder::kNothing) continue; // Scratch.
             if (++lines > 90) break;
             log("split screen: picture %ux%ux%u levels %u format %u%s writes %06X side %d order %d layout %u%s%s", p.shape.width, p.shape.height, p.shape.depth, p.shape.levels,
-                p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.partner ? " paired" : "", p.shown ? " shown" : p.whole ? "" : " in parts");
+                p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.steady ? " kept" : p.partner ? " paired" : "", p.shown ? " shown" : p.whole ? "" : " in parts");
         }
     }
-    calm = found ? calm + 1 : 0;
-    const bool work = calm > 20 && cameraTrust.load() > -60;
-    if (work && !ownCamera.exchange(true)) log("split screen: first use of each player's own last frame (%d pairs)", found);
+    // When many of them stop matching at once, a turn was skipped. The camera then has to go back as well.
+    calm = found && found * 4 >= most * 3 ? calm + 1 : 0;
+    most = calm ? std::max(most, found) : 0;
+    // Without the upscaler there is nothing to tell by, and the order is taken as it seems.
+    const bool aligned = inStep + outOfStep < 30 || inStep > outOfStep * 20;
+    if (!aligned && !std::exchange(saidStep, true)) log("split screen: separate shadows wait, a frame is not over when it is shown (%d, %d)", inStep, outOfStep);
+    const bool work = aligned && calm > 20 && cameraTrust.load() > -60;
+    if (work && !ownCamera.exchange(true)) log("split screen: first use of each player's own last frame (%d pictures)", found);
     if (!work) ownCamera = false;
     if (ownCamera.load()) {
         void* list7 = nullptr;
@@ -281,13 +319,13 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
                 q.behind = true;
             }
             for (auto& p : finder.pictures()) {
-                if (!p.written || p.side != eye || !p.partner || !reachable(p.layout)) continue;
-                const std::array<const void*, 2> at{eye ? p.partner : p.at, eye ? p.at : p.partner};
+                if (!p.written || !reachable(p.layout) || (!p.steady && (p.side != eye || !p.partner))) continue;
+                const std::array<const void*, 2> at{p.steady ? p.at : eye ? p.partner : p.at, p.steady ? p.at : eye ? p.at : p.partner};
                 auto pair = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& x) { return x.at == at; });
                 if (pair == pairs.end()) {
                     Pair made;
                     made.at = at;
-                    if (pairs.size() >= 48 || !make_kept(g.device.get(), p, made.kept[0]) || !make_kept(g.device.get(), p, made.kept[1])) continue;
+                    if (pairs.size() >= 128 || !make_kept(g.device.get(), p, made.kept[0]) || !make_kept(g.device.get(), p, made.kept[1])) continue;
                     pairs.push_back(std::move(made));
                     pair = std::prev(pairs.end());
                 }
@@ -296,8 +334,8 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
                 const auto mine = static_cast<std::size_t>(eye), other = static_cast<std::size_t>(1 - eye);
                 turn(list7, picture, p.layout, kLayoutCopySource);
                 list->CopyResource(pair->kept[mine].get(), picture);
-                pair->full[mine] = true;
-                if (pair->full[other]) {
+                pair->fullAt[mine] = presents;
+                if (over && pair->fullAt[other] && presents - pair->fullAt[other] <= 3) {
                     turn(list7, picture, kLayoutCopySource, kLayoutCopyDest);
                     list->CopyResource(picture, pair->kept[other].get());
                     turn(list7, picture, kLayoutCopyDest, p.layout);

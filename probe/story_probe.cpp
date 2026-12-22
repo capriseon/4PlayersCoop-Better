@@ -5979,7 +5979,7 @@ void run(void*) {
         std::uint64_t crashSinceMs = 0;
         bool worldTried = false;
         std::uint64_t worldAtMs = 0; // When P2's place in the world starts for the first time.
-        std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0, kickedMs = 0;
+        std::uint64_t liveSinceMs = 0, liveMs = 0, liveTickMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0, kickedMs = 0;
         bool slowSaid = false;
     } split;
     split.mode = coop_split::parse_mode(load_coop_setting(coopIni, coop_split::mode_setting));
@@ -8823,6 +8823,12 @@ void run(void*) {
         }
         if (split.running && coop_split::Current() == coop_split::Status::Idle) end_split();
         if (!wantSplit) {
+            if (split.running) {
+                const char* why = split.together ? "taking turns" : gameMenu ? "a menu or the map" : !splitView ? "a cutscene or another game camera" : protDeadNow ? "P1 is down" :
+                    navigating || appearanceRequest || g_demoTarget ? "the mod's menu" : !split.sameCar && allInSameVeh ? "the same car" : !coop_input::GameHasFocus() ? "the game is not in front" :
+                    hasScreenFade && !A::IS_SCREEN_FADED_IN() ? "a fade" : "the phone, or P2 is gone";
+                api->log(("story_probe: one picture: " + std::string(why)).c_str());
+            }
             end_split();
         } else if (!split.running) {
             std::string why;
@@ -8889,6 +8895,9 @@ void run(void*) {
                 split.liveSinceMs = tNow;
                 split.frames = 0;
             }
+            // Counted over the whole session: a look at the map must not start the wait again.
+            if (split.live) split.liveMs += wasLive ? std::min<std::uint64_t>(tNow - split.liveTickMs, 200) : 0;
+            split.liveTickMs = tNow;
             if (split.live) {
                 if (split.sharp && !std::exchange(split.sharpTried, true)) trial.begin(coop_dlss::setting, tNow);
                 coop_split::Sharpen(split.sharp);
@@ -8904,7 +8913,7 @@ void run(void*) {
                 // By itself, once ever: the two apart on foot with Way 4, everything started, nobody busy.
                 if (soundCheckDue) {
                     const bool calm = split.world == coop_scene::Mode::Deep && split.worldTried && split.detailTried && !cloneInVehList[0] && !playerInVeh &&
-                        !c.wasAiming && tNow >= split.p1BusyUntilMs && tNow - split.liveSinceMs > 60000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 14.0f * 14.0f;
+                        !c.wasAiming && tNow >= split.p1BusyUntilMs && split.liveMs > 60000 && tNow - split.liveSinceMs > 5000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 14.0f * 14.0f;
                     if (!calm) split.calmSinceMs = 0;
                     else if (!split.calmSinceMs) split.calmSinceMs = tNow;
                     else if (tNow - split.calmSinceMs > 3000) {
@@ -8926,7 +8935,7 @@ void run(void*) {
                 }
                 // The same for these two, one after the other.
                 const auto turn_on = [&](bool& tried, Extra which, std::uint64_t slot) {
-                    if (tried || !extra(which) || tNow - split.liveSinceMs < slot * (TrialMark::kSurvivedMs + 500)) return;
+                    if (tried || !extra(which) || split.liveMs < slot * (TrialMark::kSurvivedMs + 500)) return;
                     tried = true;
                     trial.begin(coop_tactics::switches[coop_tactics::at(which)].setting, tNow);
                 };
@@ -8936,7 +8945,7 @@ void run(void*) {
                 turn_on(split.shadowsTried, Extra::OwnShadows, 6);
                 coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
-                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && tNow - split.liveSinceMs >= 5 * (TrialMark::kSurvivedMs + 500)) {
+                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 5 * (TrialMark::kSurvivedMs + 500)) {
                     split.promptsTried = true;
                     trial.begin(coop_prompts::setting, tNow);
                 }
@@ -9672,7 +9681,7 @@ void run(void*) {
                 keyboardInput.sprint = keyboardInput.crouchPressed = keyboardInput.coverPressed = false;
             }
             const bool takes = f.p2 && keyboardInput.interactPressed && crew.offering();
-            if (!crew.watches && extra(Extra::Loot) && split.live && tNow - split.liveSinceMs > 62000 && !trial.active()) {
+            if (!crew.watches && extra(Extra::Loot) && split.live && split.liveMs > 62000 && !trial.active()) {
                 trial.begin("p2_bag", tNow);
                 crew.watches = true;
             }
@@ -11544,7 +11553,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: split screen build 7");
+    api->log("story_probe: split screen build 7.1");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {

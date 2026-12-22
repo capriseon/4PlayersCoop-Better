@@ -78,6 +78,12 @@ public:
         }
         if (valid(body_)) {
             if (press != Press::None || !A::DOES_ENTITY_EXIST(body_)) {
+                if (finite(bodyFrom_)) {
+                    const Vec3 at = A::GET_ENTITY_COORDS(body_, true);
+                    char line[100];
+                    std::snprintf(line, sizeof(line), "story_probe: the body moved %.1f m%s", finite(at) ? std::sqrt(dist_sq(at, bodyFrom_)) : -1.0f, stiff_ ? " (attached)" : "");
+                    shvi::api()->log(line);
+                }
                 let_go(holdups, f, false);
                 show_notice(c, "Put down", f.now);
                 return;
@@ -99,15 +105,20 @@ public:
                 begin("p2_bodies");
                 body_ = corpse;
                 stiff_ = false;
+                bodyFrom_ = A::GET_ENTITY_COORDS(body_, true);
                 bodySinceMs_ = f.now;
                 farMs_ = 0;
                 show_notice(c, "Dragging. " + key + ": put down", f.now);
-                shvi::api()->log("story_probe: P2 drags a body");
+                const Vec3 at = A::GET_ENTITY_COORDS(body_, true);
+                char line[140];
+                std::snprintf(line, sizeof(line), "story_probe: P2 drags a body, kind %08X, %.1f m away, %.1f m lower", natives.visible ? static_cast<unsigned>(A::GET_ENTITY_MODEL(body_)) : 0u,
+                              std::sqrt(dist_sq(at, f.p2At)), f.p2At.z - at.z);
+                shvi::api()->log(line);
             } else if (press == Press::None) {
                 hint(f, ": drag the body");
             }
         } else if (press == Press::Tap) {
-            show_notice(c, "Nobody to grab here", f.now);
+            show_notice(c, "Only bodies and people with their hands up", f.now);
         }
     }
     std::string key; // The name of the key for it.
@@ -343,7 +354,7 @@ private:
             if (std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) { return same(c.actor, p); })) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(p, true);
             if (!finite(at) || std::fabs(at.z - f.p2At.z) > 1.6f || dist_sq(at, f.p2At) >= best || A::IS_ENTITY_ATTACHED(p) ||
-                A::IS_PED_IN_ANY_VEHICLE(p, false, false, false)) continue;
+                (natives.visible && !A::IS_ENTITY_VISIBLE(p)) || A::IS_PED_IN_ANY_VEHICLE(p, false, false, false)) continue;
             best = dist_sq(at, f.p2At);
             nearest = p;
         }
@@ -486,6 +497,7 @@ private:
     coop_crew::Role roleSet_ = coop_crew::Role::None;
     coop_crew::Limp limp_;
     bool stiff_ = false;
+    Vec3 bodyFrom_{NAN, NAN, NAN};
     std::uint64_t bodySinceMs_ = 0, farMs_ = 0, lookedMs_ = 0, scannedMs_ = 0, learnedMs_ = 0, worldMs_ = 0, saidMs_ = 0;
     struct Wanted {
         Ref object{};
