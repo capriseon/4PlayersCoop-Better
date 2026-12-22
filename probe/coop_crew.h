@@ -35,6 +35,7 @@ struct Job {
     };
     std::array<Side, 2> sides{};
     int tied = 0;
+    int bodies = 0, found = 0, hidden = 0; // Left behind, seen by a guard, and dragged out of sight.
 
     void down(int who, bool quiet, bool head) {
         if (who < 0 || who > 1) return;
@@ -51,12 +52,14 @@ struct Job {
         int carried = -1; // Who did clearly more, or -1.
         std::array<Side, 2> sides{};
         int tied = 0, seconds = 0;
+        int bodies = 0, found = 0, hidden = 0;
         bool noticed = false;
     };
     static char grade_for(int score) { return score >= 92 ? 'S' : score >= 78 ? 'A' : score >= 60 ? 'B' : score >= 40 ? 'C' : 'D'; }
     Result finish(bool noticed, std::uint64_t tookMs) const {
         Result r;
         r.sides = sides, r.tied = tied, r.noticed = noticed;
+        r.bodies = bodies, r.found = found, r.hidden = hidden;
         r.seconds = static_cast<int>(tookMs / 1000);
         const int kills = sides[0].kills + sides[1].kills, people = std::max(kills + tied, 1);
         const int quiet = sides[0].quiet + sides[1].quiet + tied, heads = sides[0].heads + sides[1].heads;
@@ -67,6 +70,7 @@ struct Job {
         // Half a minute each is a good pace. Planning is worth taking time for, so slow costs little.
         score -= std::clamp((static_cast<float>(r.seconds) / static_cast<float>(people) - 30.0f) * 0.4f, 0.0f, 15.0f);
         score += 5.0f * static_cast<float>(heads) / static_cast<float>(people);
+        score += static_cast<float>(std::min(hidden * 3, 9) - std::min(found * 7, 21));
         r.score = std::clamp(static_cast<int>(std::lround(score)), 0, 100);
         r.grade = grade_for(r.score);
         const int a = sides[0].points(), b = sides[1].points();

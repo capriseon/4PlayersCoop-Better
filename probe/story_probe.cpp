@@ -11,6 +11,10 @@
 #include "coop_house.h"
 #include "coop_notice.h"
 #include "coop_quality.h"
+#include "coop_wheel.h"
+#include "coop_clean.h"
+#include "coop_breach.h"
+#include "coop_decoy.h"
 #include "coop_style.h"
 #include "coop_driving.h"
 #include "coop_fight.h"
@@ -4127,7 +4131,11 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_presence.inl"
 #include "coop_house.inl"
 #include "coop_walk.inl"
+#include "coop_track.inl"
 #include "coop_contract.inl"
+#include "coop_clean.inl"
+#include "coop_breach.inl"
+#include "coop_decoy.inl"
 #include "coop_feel.inl"
 #include "coop_notice.inl"
 
@@ -4167,7 +4175,8 @@ void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float di
 void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, const std::array<int, 2>& won, const coop_split::Rect& place, float strength) {
     namespace look = coop_style;
     const look::Painter paint{out, std::min(1.0f, strength)};
-    constexpr float width = 0.300f, height = 0.176f;
+    constexpr float width = 0.300f;
+    const float height = 0.176f + (r.bodies ? 0.0205f : 0.0f);
     const float left = place.x + (place.w - width) * 0.5f, top = place.y + std::max(0.04f, place.h * 0.29f), middle = left + width * 0.5f;
     paint.round(left - 0.0008f, top - 0.0014f, width + 0.0016f, height + 0.0028f, 0.0180f, {255, 255, 255, 40}, {255, 255, 255, 12}, 6);
     paint.round(left, top, width, height, 0.0166f, {40, 22, 50, 238}, {13, 10, 21, 238}, 6);
@@ -4193,6 +4202,11 @@ void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, c
     row(0, "Down", r.sides[0].kills, r.sides[1].kills);
     row(1, "Quietly", r.sides[0].quiet, r.sides[1].quiet);
     row(2, "Headshots", r.sides[0].heads, r.sides[1].heads);
+    if (r.bodies) { // Of both together.
+        const std::string how = r.found ? std::to_string(r.found) + " found" : r.hidden ? std::to_string(r.hidden) + " hidden" : "None found";
+        paint.words("Bodies", names, top + 0.1415f, 0.26f, look::soft);
+        paint.words(how, (one + two) * 0.5f, top + 0.1415f, 0.28f, r.found ? look::bad : look::good, look::font::Bold, look::Align::Center);
+    }
     if (r.tied) std::snprintf(words, sizeof(words), "%d tied up   |   ", r.tied);
     else words[0] = 0;
     const std::string verdict = r.carried < 0 ? "Even teamwork" : std::string(r.carried ? "P2" : "P1") + " carried";
@@ -5929,6 +5943,8 @@ void retain_passenger_driver_guard(bool playerInVeh, Ref playerVehicle, Ref whee
     }
 }
 
+#include "coop_wheel.inl"
+
 bool read_protagonist_accel(InputDevice dev, bool keyboardAvailable,
                             const XInputState padStates[4], const bool padConnected[4],
                             const WinMmPadInfo winmm[kMaxWinMmPads],
@@ -6193,6 +6209,7 @@ void run(void*) {
     crew.load(coopIni.parent_path() / "coop_loot.txt");
     House house;
     house.load(coopIni, crew);
+    Tracks tracks;
     Contracts contracts;
     contracts.load(coopIni);
     Ref lured{};
@@ -6773,6 +6790,25 @@ void run(void*) {
     guards.load(coopIni);
     guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                       hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    CarDecoy carDecoy;
+    carDecoy.load(coopIni);
+    carDecoy.natives = {has("SET_VEHICLE_ALARM"), has("IS_VEHICLE_ALARM_ACTIVATED"), has("SET_VEHICLE_ENGINE_ON"), has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED"),
+                        has("GET_PED_IN_VEHICLE_SEAT") && has("GET_ENTITY_SPEED"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead};
+    if (carDecoy.steps.crashed(lastTrial)) set_status("Car alarms were new when the game closed, so they are now off");
+    DoorBreach doorBreach;
+    doorBreach.load(coopIni);
+    doorBreach.natives = {hasApplyForce && traversalNatives.probe, has("GET_ENTITY_HEADING"), hasForward, has("DOES_ENTITY_HAVE_DRAWABLE")};
+    if (doorBreach.steps.crashed(lastTrial)) set_status("Breaching a door was new when the game closed, so it is now off");
+    CleanScene cleanScene;
+    cleanScene.load(coopIni);
+    cleanScene.natives = {hasIsDead, has("GET_PED_SOURCE_OF_DEATH"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward, hasPedInCombat, has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"),
+                          has("DOES_ENTITY_HAVE_DRAWABLE"), hasHumanPed};
+    if (cleanScene.steps.crashed(lastTrial)) set_status("Counting bodies was new when the game closed, so it is now off");
+    WheelSwap wheelSwap;
+    wheelSwap.load(coopIni);
+    wheelSwap.natives = {has("GET_PED_IN_VEHICLE_SEAT"), has("SET_PED_INTO_VEHICLE"), has("TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT"), has("GET_ENTITY_SPEED"), has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS"),
+                         has("DOES_ENTITY_HAVE_DRAWABLE")};
+    if (wheelSwap.steps.crashed(lastTrial)) set_status("Changing seats was new when the game closed, so it is now off");
     if (guards.steps.crashed(lastTrial)) set_status("Guards minding P2 was new when the game closed, so it is now off");
     const bool hasForceHd = has("SET_FORCE_HD_VEHICLE");
     std::uint64_t heardShotMs = 0;
@@ -6801,7 +6837,7 @@ void run(void*) {
         std::uint64_t sinceMs = 0;
     } pushedDoor;
     std::set<std::uint32_t> knownDoors, notDoors; // By model.
-    int doorLines = 0;
+    int doorLines = 0, lureLines = 0;
     bool doorTried = false;
     int studyLines = 0, stuckLines = 0;
     // Fights: what the game's own swings, blocks and dodges look like from outside.
@@ -7457,6 +7493,7 @@ void run(void*) {
                 view.role = crew.role;
                 view.house = house.shown();
                 view.contracts = contracts.shown(house);
+                view.tracks = tracks.shown(house);
                 view.sharpness = split.sharpness;
                 view.splitFov = split.fov;
                 view.prompts = split.prompts;
@@ -7736,6 +7773,10 @@ void run(void*) {
                     case coop_menu::Operation::HouseOrder:
                         house.order(static_cast<coop_house::Order>(command->slot));
                         menu.SetOpen(false); // What it does is out in the world.
+                        break;
+                    case coop_menu::Operation::TrackOrder:
+                        tracks.order(command->slot);
+                        menu.SetOpen(false);
                         break;
                     case coop_menu::Operation::ContractOrder:
                         contracts.order(static_cast<coop_contract::Order>(command->slot));
@@ -9956,6 +9997,9 @@ void run(void*) {
                 mood == Voice::Mood::Friendly && !std::exchange(silentSaid, true))
                 show_notice(c, "This character has nothing to say", tNow);
         }
+        // While a track is made, two of P2's keys are for that.
+        const bool madeTrack = tracks.recording() && gameFocused && !navigating;
+        const bool gateHere = madeTrack && std::exchange(keyboardInput.markPressed, false), trackDone = madeTrack && std::exchange(keyboardInput.teamPressed, false);
         // Things only the keyboard player starts, for both.
         bool syncFire = false;
         for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -10014,6 +10058,38 @@ void run(void*) {
             const auto calm = [&](Ref ped) {
                 return hasPedInCombat && !A::IS_PED_IN_COMBAT(ped, player) && !A::IS_PED_IN_COMBAT(ped, c.actor);
             };
+            { // J at a parked car: the car makes the noise.
+                bool used = false;
+                const CarDecoy::Frame noisy{&c, player, clonePositions[i], split.p2, keyboardInput.whistlePressed && !holdups.count(), riding, split.live, !marks.marks().empty() && extra(Extra::Hints),
+                                            name(coop_keyboard::Action::Whistle), tNow};
+                const auto noise = carDecoy.update(extra(Extra::Decoy), noisy, used, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (used) keyboardInput.whistlePressed = false;
+                if (noise && finite(*noise) && hasWalkTask && hasClearTask && lure.state == coop_tactics::Lure::State::None) {
+                    Ref nearest{};
+                    Vec3 stands{};
+                    float best = coop_decoy::Decoy::kHears;
+                    for (const Ref ped : combat_candidates(player, clones, false)) {
+                        if (!is_combat_candidate(ped, c.actor, player, clones, false, hasHumanPed) || (hasIsDead && A::IS_ENTITY_DEAD(ped)) || !A::DOES_ENTITY_HAVE_DRAWABLE(ped) ||
+                            (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(ped, false, false, false)) || !calm(ped)) continue;
+                        const Vec3 there = A::GET_ENTITY_COORDS(ped, true);
+                        const float distance = finite(there) ? std::sqrt(dist_sq(there, *noise)) : 1e9f;
+                        if (distance >= best || distance < 3.0f) continue;
+                        best = distance, nearest = ped, stands = there;
+                    }
+                    if (valid(nearest)) { // Up to the car, not into it.
+                        const float part = std::max(0.0f, 1.0f - 2.6f / best);
+                        const Vec3 goal{stands.x + (noise->x - stands.x) * part, stands.y + (noise->y - stands.y) * part, noise->z};
+                        lured = nearest;
+                        lure.start(goal.x, goal.y, goal.z, tNow, best);
+                        A::TASK_GO_TO_COORD_ANY_MEANS(nearest, goal, 1.0f, Ref{}, false, 0, 0.0f);
+                        char line[120];
+                        std::snprintf(line, sizeof(line), "story_probe: decoy: somebody %.0f m away is sent to look", best);
+                        api->log(line);
+                    } else {
+                        show_notice(c, "Nobody near enough to hear that", tNow);
+                    }
+                }
+            }
             if (keyboardInput.whistlePressed && extra(Extra::Whistle) && !riding && hasWalkTask && hasClearTask && !holdups.count() &&
                 lure.state == coop_tactics::Lure::State::None && lure.ready(tNow) && finite(clonePositions[i])) {
                 Ref nearest{};
@@ -10195,8 +10271,28 @@ void run(void*) {
                                          hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
                 bystanders.update(around, clones, holdups, marks, [&](const char* setting) { trial.begin(setting, tNow); });
             }
+            {
+                Ref car{};
+                if (f.p2 && f.p2Riding && playerInVeh && valid(playerVehicle) && hasGetVehUsing && same(A::GET_VEHICLE_PED_IS_USING(f.p2->actor, false), playerVehicle)) car = playerVehicle;
+                const bool gas = read_protagonist_accel(protActiveDev, keyboardAvailable, padStates, padConnected, winmmPads, key_down(kVkCtrl), key_down(kVkW));
+                const WheelSwap::Frame seats{f.p2, player, car, keyboardInput.interactPressed && !keyboardInput.aim && gameFocused && !navigating, gas, extra(Extra::Hints), trial.active(), crew.takeKey, tNow};
+                if (wheelSwap.update(extra(Extra::SwapSeats), seats, exclusiveDriver, clones, [&](const char* setting) { trial.begin(setting, tNow); })) keyboardInput.interactPressed = false;
+                if (!wheelSwap.toast.empty()) toast = {std::exchange(wheelSwap.toast, {}), tNow + 4000, wheelSwap.toastBad};
+            }
             crew.world(f, extra(Extra::SlowMoments), extra(Extra::Limp), extra(Extra::Chaos), begin);
             if (f.p2) crew.apply_role(f.p2->actor);
+            {
+                const bool counts = countdown.running(tNow);
+                const DoorBreach::Frame doors{{player, f.p2 ? f.p2->actor : Ref{}}, {ppos, f.p2At}, {playerInVeh, f.p2Riding}, f.dx, f.dy, counts, counts && std::string_view(countdown.words(tNow)) == "GO", tNow};
+                const bool kicks = doorBreach.update(extra(Extra::Breach), doors, [&](Ref ped, Vec3 from, float dx, float dy, float reach) {
+                    const Ref ahead = probe_thing(ped, {from.x, from.y, from.z + 0.1f}, dx, dy, reach);
+                    return is_door(ahead) ? ahead : Ref{};
+                }, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (kicks) split.camera.kick(1.6f, (std::rand() & 1) ? 0.9f : -0.9f);
+                if (doorBreach.opened()) crew.slow_down(0.40f, 1100, extra(Extra::SlowMoments), tNow);
+                if (doorBreach.ready()) crew.race.cancel(); // At a door nobody means to run.
+                if (!doorBreach.toast.empty()) toast = {std::exchange(doorBreach.toast, {}), tNow + 2600, doorBreach.toastBad};
+            }
             if (crew.race.ready && !countdown.running(tNow)) crew.race.cancel();
             if (crew.race.ready && std::string_view(countdown.words(tNow)) == "GO") crew.race.go(tNow);
             if (crew.race.running) {
@@ -10212,7 +10308,15 @@ void run(void*) {
                 }
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
-            HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            HouseFrame at{f, extra(Extra::SafeHouse), extra(Extra::Season), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            cleanScene.update(extra(Extra::CleanScene), raid.startedMs != 0, f, marks, clones, crew, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
+            if (!cleanScene.toast.empty()) toast = {std::exchange(cleanScene.toast, {}), tNow + 3500, true};
+            {
+                const bool counts = countdown.running(tNow);
+                const Tracks::Frame laps{{ppos, f.p2At}, f.p2 != nullptr, protDeadNow, gateHere, trackDone, counts, counts && std::string_view(countdown.words(tNow)) == "GO", tNow};
+                tracks.update(extra(Extra::Tracks), laps, house);
+                if (tracks.waits()) crew.race.cancel(); // At the start of a track Y is for the track.
+            }
             const ContractFrame deal{f, extra(Extra::Contracts), menu.IsOpen(), trial.active(), at.wanted, marks, raid, ping};
             contracts.update(deal, clones, crew, house, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
             house.update(at, clones, crew, [&](const char* setting) { trial.begin(setting, tNow); });
@@ -10228,6 +10332,11 @@ void run(void*) {
             } else {
                 const Vec3 to{lure.x, lure.y, lure.z}, now = A::GET_ENTITY_COORDS(lured, true);
                 const auto step = lure.update(finite(now) ? std::sqrt(dist_sq(now, to)) : 0.0f, tNow);
+                if (step == coop_tactics::Lure::Step::Look && lureLines++ < 12) {
+                    char line[120];
+                    std::snprintf(line, sizeof(line), "story_probe: whoever came to look stopped %.1f m from the spot", finite(now) ? std::sqrt(dist_sq(now, to)) : -1.0f);
+                    api->log(line);
+                }
                 if (step == coop_tactics::Lure::Step::Look && hasStand) A::TASK_STAND_STILL(lured, static_cast<int>(coop_tactics::Lure::kLookMs));
                 if (step == coop_tactics::Lure::Step::Release) {
                     A::CLEAR_PED_TASKS(lured, true, true);
@@ -12011,6 +12120,8 @@ void run(void*) {
                             if (const auto held = holdups.count()) chip(holdups.nervous ? "Watch them!" : std::to_string(held) + " held up", holdups.nervous ? coop_style::bad : coop_style::good);
                         }
                         contracts.draw(reticles, place, tNow);
+                        tracks.draw(reticles, place, static_cast<std::size_t>(eye), eye ? clonePositions[0] : ppos, (eye ? split.p2 : split.p1).forward.x, (eye ? split.p2 : split.p1).forward.y, coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Mark]),
+                                    coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Team]));
                         house.draw(reticles, place, tNow, crew.card && tNow < crew.cardUntilMs);
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
@@ -12023,6 +12134,7 @@ void run(void*) {
                         append_ping(reticles, ping, ppos, tNow);
                         house.draw_world(reticles, ppos, false);
                         contracts.draw_world(reticles, ppos, false);
+                        tracks.draw_world(reticles, 0, ppos, false);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
@@ -12038,6 +12150,7 @@ void run(void*) {
                                 add(A::GET_ENTITY_COORDS(Ref{mark.lo, mark.hi}, true), mark.alert ? shvi::ui::Color{255, 74, 62, 250} : shvi::ui::Color{255, 214, 70, 245}, {});
                             if (!contracts.leads()) house.compass(add);
                             contracts.compass(add);
+                            tracks.compass(add);
                             if (ping.shown(tNow)) add({ping.x, ping.y, ping.z}, {96, 220, 255, 245}, {});
                             if (!nearby) add(ppos, kPlayerColors[0], "P1");
                             append_compass(reticles, pane.source, std::atan2(-split.p2.forward.x, split.p2.forward.y), items);
@@ -12045,6 +12158,7 @@ void run(void*) {
                         append_ping(reticles, ping, here, tNow, c.wasAiming);
                         house.draw_world(reticles, here, c.wasAiming);
                         contracts.draw_world(reticles, here, c.wasAiming);
+                        tracks.draw_world(reticles, 1, here, c.wasAiming);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);

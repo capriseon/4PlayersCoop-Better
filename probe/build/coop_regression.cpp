@@ -2785,6 +2785,7 @@ void test_crew() {
 
 #include "coop_house_tests.inl"
 #include "coop_contract_tests.inl"
+#include "coop_more_tests.inl"
 
 void test_solo_camera_and_testing() {
     using shvi::ui::Action;
@@ -4097,6 +4098,13 @@ int main(int argc, char** argv) {
     test_house();
     test_notice();
     test_contracts();
+    test_wheel();
+    test_clean();
+    test_breach();
+    test_decoy();
+    test_long_walk();
+    test_tracks();
+    test_season();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();
