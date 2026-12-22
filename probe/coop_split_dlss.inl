@@ -418,6 +418,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     ID3D12Resource* mirrored = nullptr;
     if (asked.denoise && map.get("GBuffer.SpecularMvec", mirrored)) map.set("GBuffer.SpecularMvec", static_cast<ID3D12Resource*>(nullptr));
     past::upscaled(list, player != 0);
+    scaledLast = player != 0 ? 1 : 0;
+    ++scaledCount;
     const auto result = nextEvaluate(list, use, params, progress);
     map.set("MotionVectors", asked.told);
     if (mirrored) map.set("GBuffer.SpecularMvec", mirrored);

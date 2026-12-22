@@ -2294,6 +2294,81 @@ using Way = coop_scene::Mode;
         expect(eyes.flips() == 1, "Views that look alike cause no swaps.");
     }
 
+    { // Two views that look alike while learning are not told apart clearly.
+        EyeTracker eyes;
+        eyes.settle(thumb(60, 0));
+        eyes.begin(100);
+        for (std::uint64_t n = 100; !eyes.learned() && n < 200; ++n) eyes.sample(n, thumb(61, static_cast<int>(n)));
+        expect(eyes.learned() && !eyes.clear(), "Alike is not clear.");
+    }
+    for (const bool later : {false, true}) { // The upscaler works for the frame on screen, or already for the next one.
+        EyeCheck check;
+        const auto scaled = [later](int truth) { return later ? 1 - truth : truth; };
+        bool swapped = false;
+        for (int i = 0; i < 400; ++i) swapped |= check.update(i & 1, scaled(i & 1), false);
+        expect(!swapped && !check.knows(), "A guess teaches nothing.");
+        for (int i = 0; i < 400; ++i) swapped |= check.update(i & 1, i % 40 ? scaled(i & 1) : -1, true);
+        expect(!swapped && check.knows(), "Learned while they were told apart clearly.");
+        int until = 0;
+        for (; until < 400 && !swapped; ++until) swapped = check.update(until & 1, scaled(1 - (until & 1)), false);
+        expect(swapped && until <= EyeCheck::kWindow * 2, "The wrong way round is noticed in about a second.");
+        swapped = false;
+        for (int i = 0; i < 400; ++i) swapped |= check.update(i & 1, i % 3 ? scaled(i & 1) : 1 - scaled(i & 1), false);
+        expect(!swapped, "Mixed answers change nothing.");
+    }
+    {
+        const auto usual = pane(Layout::Stacked, 0);
+        const auto none = towards_whole(usual, 0.0f), half = towards_whole(usual, 0.5f), all = towards_whole(usual, 1.0f);
+        expect(none.screen.w == usual.screen.w && all.source.h == 1.0f && half.screen.w > all.screen.w && half.screen.w < usual.screen.w, "The whole picture glides in.");
+        expect(std::fabs(half.screen.w / half.source.w - half.screen.h / half.source.h) < 0.001f, "Without stretching.");
+    }
+    {
+        FollowCamera car, truck;
+        truck.length = 6.0f, truck.height = 2.4f, truck.roof = 1.4f;
+        const auto free = [](Point3, Point3) { return 1.0f; };
+        View a{}, b{};
+        for (int i = 0; i < 200; ++i) a = car.place({0, 0, 1}, true, false, 0.016f, 1.0f, 16.0f / 9.0f, free), b = truck.place({0, 0, 1}, true, false, 0.016f, 1.0f, 16.0f / 9.0f, free);
+        expect(std::hypot(b.position.x, b.position.y) > std::hypot(a.position.x, a.position.y) + 1.5f && b.position.z > a.position.z + 0.4f, "Further back and higher behind a truck.");
+    }
+    {
+        using namespace coop_magazine;
+        Magazine m;
+        m.hold(5, 12);
+        expect(m.counts(5) && m.left() == 12 && !m.start(1000, 1500), "A full one is not reloaded.");
+        for (int i = 0; i < 9; ++i) m.fired();
+        expect(m.left() == 3 && m.low() && m.left(2) == 2, "Counts down, never past what he has.");
+        m.hold(6, 30);
+        m.fired();
+        expect(m.left() == 29, "Another gun has its own.");
+        m.hold(5, 12);
+        expect(m.left() == 3 && m.start(1000, 1500) && m.reloading() && !m.start(1100, 1500), "And the first one remembers.");
+        expect(m.update(false, 1500, 1200) == Magazine::Step::None && m.update(false, 1500, 1360) == Magazine::Step::Look && m.update(false, 1500, 1400) == Magazine::Step::None, "Looks once whether the game plays it.");
+        expect(m.update(false, 1500, 2499) == Magazine::Step::None && m.update(false, 1500, 2500) == Magazine::Step::Done && m.left() == 12 && !m.reloading(), "Full after its time.");
+        m.fired();
+        m.start(5000, 1500);
+        m.update(true, 1500, 5100);
+        expect(m.update(true, 1500, 7000) != Magazine::Step::Done && m.update(false, 1500, 7100) == Magazine::Step::Done, "As long as the game shows it.");
+        m.fired();
+        expect(m.update(true, 1500, 9000) == Magazine::Step::Begun && m.reloading(), "The game's own reload counts too.");
+        m.hold(6, 30);
+        expect(!m.reloading() && m.left() == 29, "Changing guns stops it.");
+        m.hold(7, 1);
+        m.fired();
+        expect(!m.counts(7) && !m.empty(), "Single rounds are the game's business.");
+        expect(door_like({0.12f, 1.0f, 2.1f}) && door_like({0.9f, 0.08f, 2.0f}) && !door_like({1.0f, 1.0f, 2.0f}) && !door_like({0.1f, 1.0f, 1.0f}) && !door_like({0.2f, 4.0f, 3.0f}), "What a door looks like.");
+        QuickExit quick;
+        expect(!quick.second(900), "Not without a first one.");
+        quick.first(1000);
+        expect(quick.second(1300) && quick.running(1400) && !quick.second(1350) && !quick.running(7000), "F twice.");
+        quick.first(1000);
+        expect(!quick.second(1600), "Too slow is not twice.");
+        coop_study::ActionWatch watch;
+        watch.start();
+        int rounds = 0;
+        while (!watch.look([](int number) { return number == 35 || number == 160; }) && rounds < 100) ++rounds;
+        expect(rounds < 100 && !watch.running() && watch.words() == " 35x6 160x6", "Which actions run.");
+    }
+
     PaceCheck pace;
     std::uint64_t shown = 0, built = 0;
     PaceCheck::Result result = PaceCheck::Result::Fine;
@@ -2866,7 +2941,7 @@ void test_ammo() {
     observe_clone_shot(c, natives, true, c.lastShotMs + 16);
     expect(stock == 5 && ammoWrites == 1 && same(ammoOwner, c.actor), "Only restore the clone debit.");
     fire(4300, true);
-    expect(shotOwners.size() == 5 && c.reloadUntilMs > 4300, "Unlimited reserve preserves reloads.");
+    expect(shotOwners.size() == 5 && c.magazine.capacity() > 0, "Unlimited reserve still counts a magazine.");
     debitRay = false;
     fire(6400, true);
     --stock;
@@ -2905,7 +2980,6 @@ void test_ammo() {
             observe_clone_shot(c, natives, true, c.lastShotMs + 260);
         }
         const auto before = shotOwners.size();
-        c.shotsSinceReload = 0;
         real(9600);
         expect(c.silentTriggers == 3 && triggerCalls == pulls + 4 && shotOwners.size() == before + 1,
                "A gun that never answers goes back to bare bullets, so no shot is lost for long.");
@@ -2913,8 +2987,7 @@ void test_ammo() {
         c.silentTriggers = 0;
         debitTrigger = true;
         c.lastShotMs = 7016;
-        c.reloadUntilMs = 0;
-        c.shotsSinceReload = 0;
+        c.magazine.forget();
         stock = keepStock;
         triggerCalls = pulls;
         ammoWrites = writes;

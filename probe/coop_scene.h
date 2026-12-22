@@ -62,6 +62,9 @@ public:
     // Right after the game took P1's camera. `usable` says whether a stretch of memory can be read and written.
     template <typename Usable>
     void learn(const std::vector<Range>& ranges, const Place& now, const Usable& usable) {
+        if (known_ && std::none_of(spots_.begin(), spots_.end(), [&](const Spot& s) { return s.at == known_; }) &&
+            usable(known_, sizeof(Place)) && holds({known_, true, now}, now) && (now.x != 0.0f || now.y != 0.0f))
+            spots_.push_back({known_, true, now, 6, 0, true});
         for (auto& spot : spots_) {
             if (holds(spot, now)) {
                 ++spot.hits;
@@ -104,11 +107,19 @@ public:
         for (const auto& spot : spots_)
             if (sure(spot)) say(spot.at - base, spot.packed);
     }
+    // Where it was in every log so far. Without this it is only believed once P1's camera has moved, and P1 can
+    // stand still for minutes.
+    void known(std::uintptr_t at) { known_ = at; }
     int found() const { return static_cast<int>(std::count_if(spots_.begin(), spots_.end(), sure)); }
     bool searched() const { return passes_ >= 1; }
-    void clear() { *this = {}; }
+    void clear() {
+        const auto keep = known_;
+        *this = {};
+        known_ = keep;
+    }
 
 private:
+    std::uintptr_t known_ = 0;
     struct Spot {
         std::uintptr_t at;
         bool packed;

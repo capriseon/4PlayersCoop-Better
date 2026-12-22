@@ -114,6 +114,18 @@ inline Pane whole_in(const Pane& place) {
             {0.0f, 0.0f, 1.0f, 1.0f}};
 }
 
+// Between the two, so the picture glides instead of jumping. 0 is the usual one, 1 the whole frame.
+inline Pane towards_whole(const Pane& usual, float part) {
+    if (!(part > 0.0f)) return usual;
+    const Pane all = whole_in(usual);
+    if (part >= 1.0f) return all;
+    const float t = part * part * (3.0f - 2.0f * part);
+    const auto mix = [t](const Rect& a, const Rect& b) {
+        return Rect{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.w + (b.w - a.w) * t, a.h + (b.h - a.h) * t};
+    };
+    return {mix(usual.screen, all.screen), mix(usual.source, all.source)};
+}
+
 // The minimap in the bottom-left corner of P1's frame, which the crop would cut away. Only the map itself.
 inline std::optional<Pane> map_inset(Layout layout) {
     if (layout == Layout::Whole) return {};
@@ -187,6 +199,9 @@ struct FollowCamera {
     float drop = 0.0f;     // Lower while crouching.
     float normal = 55.0f;  // The lens when nothing special goes on.
     bool behind = false;   // Looks back while driving.
+    // The vehicle: its length and height, and how far its roof is above whoever sits in it. An ordinary car.
+    static constexpr float kCarLength = 4.6f, kCarHeight = 1.45f, kCarRoof = 0.75f;
+    float length = kCarLength, height = kCarHeight, roof = kCarRoof;
     Point3 anchor{};
     bool placed = false;
 
@@ -222,11 +237,14 @@ struct FollowCamera {
     template <typename Blocked>
     View place(Point3 at, bool vehicle, bool aiming, float dt, float widening, float aspect, const Blocked& blocked) {
         const float settle = 1.0f - std::exp(-9.0f * dt);
-        const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? aimDistance : 3.3f;
+        // A truck needs more room than a car, or its roof is all there is to see.
+        const float bigger = std::clamp((length - kCarLength) * 0.7f + (height - kCarHeight) * 1.8f, -1.6f, 7.0f);
+        const float over = std::clamp(roof, 0.45f, 2.6f) - kCarRoof;
+        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 3.3f;
         const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
         const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f - drop) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
+        lift += ((vehicle ? (aiming ? 1.5f : 1.15f) + over : 0.62f - drop) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
         if (!placed || jump > 12.0f) {
@@ -363,6 +381,7 @@ public:
     static constexpr int kSkip = 5;   // Frames that can still be in the queue when the views start taking turns.
     static constexpr int kLearn = 10; // Frames compared before anything is split.
     static constexpr int kVotes = 4;  // Frames in a row that must look like the other player's.
+    static constexpr float kClear = 4.0f; // How much further off P2's frames have to be.
 
     // P1's view alone. Remembered as what P1 looks like.
     void settle(const Thumb& thumb) {
@@ -389,7 +408,7 @@ public:
             // P2 is shown a very different picture meanwhile, so P1's frames are the closer ones.
             const float evenGap = even_ / evenCount_, oddGap = odd_ / oddCount_;
             phase_ = evenGap <= oddGap ? 0 : 1;
-            clear_ = std::fabs(evenGap - oddGap) > 4.0f;
+            clear_ = std::fabs(evenGap - oddGap) > kClear;
             learned_ = true;
             learnedAt_ = present;
             return;
@@ -431,6 +450,42 @@ private:
     float even_ = 0.0f, odd_ = 0.0f;
     int evenCount_ = 0, oddCount_ = 0, votes_ = 0, flips_ = 0;
     bool learned_ = false, clear_ = false;
+};
+
+// A second opinion on whose frame is whose. The upscaler knows whose camera it works for, though not how long the
+// frame then waits before it is shown. That wait is the same all session, so it is learned while the pictures were
+// told apart clearly, and later says when they are the wrong way round.
+class EyeCheck {
+public:
+    static constexpr int kLearn = 90, kWindow = 45;
+
+    void restart() { with_ = against_ = 0; }
+    // The players put them right by hand: whatever is seen from now on is how it should be.
+    void relearn() {
+        restart();
+        known_ = 0;
+    }
+    // `eye` is on screen, `scaled` is whom the upscaler last worked for, below 0 when that is not certain. True when
+    // the pictures have to change places.
+    bool update(int eye, int scaled, bool trusted) {
+        if (scaled < 0 || eye < 0) return false;
+        ++(eye == scaled ? with_ : against_);
+        const int all = with_ + against_;
+        if (!known_) {
+            if (all < kLearn) return false;
+            if (trusted && std::min(with_, against_) * 20 <= all) known_ = with_ > against_ ? 1 : -1;
+            restart();
+            return false;
+        }
+        if (all < kWindow) return false;
+        const int wrong = known_ > 0 ? against_ : with_;
+        restart();
+        return wrong * 10 >= all * 9;
+    }
+    bool knows() const { return known_ != 0; }
+
+private:
+    int with_ = 0, against_ = 0, known_ = 0;
 };
 
 // Frame generation and frame warp show extra frames that belong to neither player.
@@ -525,6 +580,8 @@ void PlaceWorld(coop_scene::Mode mode);
 void OwnLighting(bool on);
 // Where the game's code is loaded. 0 before the first split.
 std::uintptr_t GameImage();
+// Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.
+bool NoteCode(Log log);
 // Notes for the log if the game goes down. Gives back the table to call the host through from then on.
 const shvi_api* KeepNotes(const shvi_api* api);
 void DropNotes();

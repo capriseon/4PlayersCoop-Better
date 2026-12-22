@@ -126,6 +126,19 @@ inline std::string thread_name(DWORD id) {
     return out;
 }
 
+// Where its code starts, for threads without a name.
+inline std::uintptr_t thread_start(DWORD id) {
+    using Query = LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+    static const auto query = reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread")));
+    const HANDLE thread = query ? OpenThread(THREAD_QUERY_INFORMATION, FALSE, id) : nullptr;
+    std::uintptr_t at = 0;
+    if (thread) {
+        query(thread, 9, &at, sizeof(at), nullptr);
+        CloseHandle(thread);
+    }
+    return at;
+}
+
 inline void report() {
     std::vector<const Reader*> found;
     for (const auto& r : state.readers)
@@ -139,8 +152,8 @@ inline void report() {
         if (++lines > 120) break;
         const auto name = thread_name(r->thread);
         const auto place = [](std::uintptr_t at) { return static_cast<unsigned long long>(at > state.image && at < state.imageEnd ? at - state.image : at); };
-        std::snprintf(line, sizeof(line), "sound check: %llX%s thread %lu '%s' P1 %u P2 %u from %.2f to %.2f ms, called by %llX %llX %llX %llX", place(r->at),
-                      r->at > state.image && r->at < state.imageEnd ? "" : " (not the game)", r->thread.load(), name.c_str(), r->p1.load(), r->p2.load(),
+        std::snprintf(line, sizeof(line), "sound check: %llX%s thread %lu '%s' from %llX, P1 %u P2 %u from %.2f to %.2f ms, called by %llX %llX %llX %llX", place(r->at),
+                      r->at > state.image && r->at < state.imageEnd ? "" : " (not the game)", r->thread.load(), name.c_str(), place(thread_start(r->thread)), r->p1.load(), r->p2.load(),
                       r->first.load() / 1000.0, r->last.load() / 1000.0, place(r->callers[0]), place(r->callers[1]), place(r->callers[2]), place(r->callers[3]));
         state.say(line);
     }

@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, Count };
+                   Faces, Magazines, Doors, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -38,6 +38,9 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", Place::Teamwork},
     {"split_own_light", "Separate lighting (test)", "Reflections and bounced light no longer build on the other player's picture. Needs Ray Reconstruction to stay smooth", Place::Split},
     {"split_own_shadows", "Separate shadows (test)", "Shadows, fog and whatever else builds up over time get a last frame per player. Costs some video memory", Place::Split},
+    {"split_full_faces", "Characters keep detail (test)", "You, your friend and people near you no longer turn plain when the two of you are far apart", Place::Split},
+    {"p2_magazines", "Magazines and reloading", "Teammates' guns hold as much as the game says. R reloads, and an empty gun reloads by itself", Place::Teamwork},
+    {"p2_doors", "P2 busts doors open (test)", "Sprint into a door and it flies open. Locked ones stay shut", Place::Teamwork},
     {"job_score", "Job score", "Mark everybody first. When the last one is down you get a grade, and who carried", Place::Crew},
     {"slow_moments", "Slow moments", "Time slows down when you are first noticed and when the last marked one falls", Place::Crew},
     {"p2_bag", "P2's bag (test)", "P2 takes money and loot too. Stand together and it goes to P1, so it can be sold as usual", Place::Crew},

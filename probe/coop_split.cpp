@@ -6,6 +6,7 @@
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
+#include "coop_code_notes.h"
 #include "coop_notes.h"
 #include "coop_past.h"
 
@@ -231,6 +232,7 @@ double clock_ms() {
 
 // The parts of the game's image that hold its variables.
 void read_sections() {
+    if (!scene.sectionsRead) scene.copies.known(image + 0xA02CF70);
     if (std::exchange(scene.sectionsRead, true) || !readable(image, sizeof(IMAGE_DOS_HEADER))) return;
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew <= 0 || dos->e_lfanew > 0x1000 ||
@@ -807,7 +809,7 @@ private:
 struct Vertex {
     float x, y, u, v;
     float color[4];
-    float mode; // 0 solid, 1 P1's frame, 2 P2's frame, 3 letter, 4 small copy of the new frame, 5 P1's frame with round corners.
+    float mode; // 0 solid, 1 P1's frame, 2 P2's frame, 3 letter, 4 small copy of the new frame, 5 P1's frame with round corners, 6 P1's out of focus.
 };
 
 constexpr char kShader[] = R"(
@@ -847,6 +849,16 @@ float4 ps(P p) : SV_Target {
         return float4(mid, 1);
     }
     if (p.mode < 3.5) return float4(p.color.rgb, p.color.a * letters.SampleLevel(smooth, p.uv, 0).r);
+    if (p.mode > 5.5) {
+        // color.r: how bright. A wide ring of taps, turned a little for every pixel so no pattern shows.
+        float turn = frac(52.9829189 * frac(dot(p.at.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
+        float3 sum = 0;
+        [unroll] for (int i = 0; i < 20; ++i) {
+            float far = sqrt((i + 0.5) / 20) * 0.030, angle = i * 2.3999632 + turn;
+            sum += saturate(frames[0].SampleLevel(smooth, clamp(p.uv + float2(cos(angle) * 0.5625, sin(angle)) * far, 0.001, 0.999), 0).rgb);
+        }
+        return float4(sum / 20 * p.color.r, 1);
+    }
     if (p.mode > 4.5) {
         // color: where in the piece, its shape (width / height) and the corner radius, in heights.
         float2 box = float2(p.color.b, 1), at = abs(p.color.rg * 2 - 1) * box * 0.5;
@@ -1171,7 +1183,14 @@ struct Session {
     Evener evener;
     PaceCheck pace;
     int flips = 0;
+    int tries = 0;       // Learning again, because the first time did not say enough.
+    int swaps = 0;
+    bool byHand = false, again = false;
+    float whole = 0.0f;  // How far P1's half has opened to his whole picture.
+    std::uint64_t shownMs = 0;
 } session;
+EyeCheck eyeCheck;                     // Holds for the whole game session.
+std::atomic<int> scaledLast{-1}, scaledCount{0}; // From the upscaler: whom it worked for, and how often since the last picture.
 
 void begin_step(Session::Step step) {
     session.step = step;
@@ -1308,6 +1327,8 @@ void present(const shvi_present_info* info, void*) {
     read_thumbs(g);
     if (swap && session.step == Step::Splitting) {
         session.tracker.swap();
+        eyeCheck.relearn();
+        session.byHand = true;
         log("split screen: pictures swapped by hand");
     }
     if (session.step == Step::Settling && session.present - session.since >= 10 && session.settledThumb && session.haveP1) {
@@ -1316,9 +1337,27 @@ void present(const shvi_present_info* info, void*) {
         session.tracker.begin(session.present);
         session.pace.reset();
         begin_step(Step::Learning);
-    } else if (session.step == Step::Learning && session.tracker.learned() && showDecoy.exchange(false)) {
-        begin_step(Step::Learning); // Restart the clock: P2's real view needs a few frames to arrive.
-        log("split screen: frames told apart (%s)", session.tracker.clear() ? "clearly" : "a guess: use Swap pictures if they are the wrong way round");
+    } else if (session.step == Step::Learning && session.tracker.learned() && showDecoy.load()) {
+        // A fade, a dark room or a camera that moved meanwhile can make both look alike. A wrong guess puts P2 on
+        // top, so look at P1 again and start over. Only P1's picture is up until then.
+        if (!session.tracker.clear() && session.tries < (eyeCheck.knows() ? 2 : 6)) {
+            ++session.tries;
+            showDecoy = false;
+            alternate = false;
+            session.again = true;
+            begin_step(Step::Learning);
+        } else {
+            showDecoy = false;
+            begin_step(Step::Learning); // Restart the clock: P2's real view needs a few frames to arrive.
+            log("split screen: frames told apart (%s, %d more tries)", session.tracker.clear() ? "clearly" : eyeCheck.knows() ? "not clearly, the upscaler will tell" :
+                "a guess: use Swap pictures if they are the wrong way round", session.tries);
+        }
+    } else if (session.step == Step::Learning && session.again) {
+        // P1's last picture stays up until P2's frames have left the queue.
+        if (session.present - session.since > 6) {
+            session.again = session.settledThumb = false;
+            begin_step(Step::Settling);
+        }
     } else if (session.step == Step::Learning && session.tracker.learned() && session.present - session.since >= 7) {
         begin_step(Step::Splitting);
         log("split screen: first split picture is next");
@@ -1336,8 +1375,22 @@ void present(const shvi_present_info* info, void*) {
         }
         if (session.tracker.flips() != session.flips) {
             session.flips = session.tracker.flips();
+            eyeCheck.restart();
             if (session.flips <= 5) log("split screen: a frame went missing, pictures put back in order (%d)", session.flips);
         }
+    }
+    const int scaledTimes = scaledCount.exchange(0);
+    if (session.step == Step::Splitting) {
+        const bool trusted = session.byHand || (session.tracker.clear() && !session.flips && !session.swaps);
+        const bool knew = eyeCheck.knows();
+        if (eyeCheck.update(session.tracker.eye(session.present), scaledTimes == 1 ? scaledLast.load() : -1, trusted)) {
+            session.tracker.swap();
+            if (++session.swaps <= 8) log("split screen: the pictures were the wrong way round, put right (%d)", session.swaps);
+        } else if (!knew && eyeCheck.knows()) {
+            log("split screen: the upscaler can tell whose picture is whose from now on");
+        }
+    } else {
+        eyeCheck.restart();
     }
 
     Com<ID3D12Resource> back;
@@ -1372,6 +1425,12 @@ void present(const shvi_present_info* info, void*) {
     g.wait(slot.busyUntil, 200);
     if (!g.done(slot.busyUntil)) return;
     slot.busyUntil = g.fenceLast + 1;
+    {
+        const auto ms = GetTickCount64();
+        const float dt = session.shownMs ? std::min(static_cast<float>(ms - session.shownMs) / 1000.0f, 0.1f) : 0.0f;
+        session.shownMs = ms;
+        session.whole = std::clamp(session.whole + (whole ? dt : -dt) / 0.22f, 0.0f, 1.0f);
+    }
     Batch batch{static_cast<Vertex*>(slot.mapped)};
     batch.quad({0, 0, 1, 1}, {0, 0, 1, 1}, {store == 1 ? 1.0f : 0.0f, 0, 0, 0}, 4.0f); // The small copy.
     const UINT thumbVertices = batch.count;
@@ -1384,10 +1443,27 @@ void present(const shvi_present_info* info, void*) {
         // Slides in: P1's picture gives way and P2's follows it.
         const float opened = slide(static_cast<float>(GetTickCount64() - session.splitAt) / 1000.0f);
         for (int player = 0; player < 2; ++player) {
-            const auto place = pane(layout, player);
-            const bool all = whole && player == 0;
-            batch.picture(player, all ? whole_in(place) : opening(layout, player, opened), all ? 0.0f : sharpness,
-                          even ? session.evener.curve(player) : 1.0f);
+            const bool all = player == 0 && opened >= 1.0f && session.whole > 0.0f;
+            const float curve = even ? session.evener.curve(player) : 1.0f;
+            const auto usual = opening(layout, player, opened);
+            if (all && layout != Layout::Whole) {
+                // Out of focus and darker around it, instead of black.
+                batch.quad(usual.screen, usual.source, {0.42f, 1, 1, 1}, 6.0f);
+                const auto at = towards_whole(usual, session.whole);
+                const float soft = 0.022f * session.whole, dark = 0.55f * session.whole;
+                const auto& s = at.screen;
+                if (s.x > usual.screen.x + 0.001f) {
+                    batch.shade({s.x - soft, s.y, soft, s.h}, 1, 0, 0, 0, dark);
+                    batch.shade({s.x + s.w, s.y, soft, s.h}, 0, 0, 0, 0, dark);
+                }
+                if (s.y > usual.screen.y + 0.001f) {
+                    batch.shade({s.x, s.y - soft, s.w, soft}, 3, 0, 0, 0, dark);
+                    batch.shade({s.x, s.y + s.h, s.w, soft}, 2, 0, 0, 0, dark);
+                }
+                batch.picture(player, at, session.whole < 1.0f ? sharpness : 0.0f, curve);
+            } else {
+                batch.picture(player, usual, sharpness, curve);
+            }
         }
         if (opened >= 1.0f) {
             for (int player = 0; player < 2; ++player) {
@@ -1400,7 +1476,7 @@ void present(const shvi_present_info* info, void*) {
                     batch.shade({at.x, at.y + at.h - tall, at.w, tall}, 3, 0.55f, 0.02f, 0.02f, strength * 0.7f);
                 }
             }
-            if (minimap && !whole)
+            if (minimap && session.whole <= 0.0f)
                 if (const auto inset = map_inset(layout)) batch.rounded(*inset, aspect, 0.075f);
         }
         // A soft seam between the two instead of a hard line.
@@ -1594,6 +1670,14 @@ const shvi_api* KeepNotes(const shvi_api* api) { return coop_notes::start(api, f
 void DropNotes() { coop_notes::stop(); }
 
 std::uintptr_t GameImage() { return image; }
+
+bool NoteCode(Log logger) {
+    static coop_study::CodeNotes notes;
+    static bool started = false;
+    if (!std::exchange(started, true)) notes.start(image);
+    if (notes) notes.go_on(logger);
+    return static_cast<bool>(notes);
+}
 
 void OwnPast(bool on) { past::wanted = on; }
 

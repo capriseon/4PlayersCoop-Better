@@ -49,7 +49,7 @@ inline Reason why(const Moment& m) {
 // Comes up once a reason has lasted a moment and stays a little after it, so the picture does not flicker.
 class Watch {
 public:
-    static constexpr std::uint64_t kStay = 1200;
+    static constexpr std::uint64_t kStay = 3000;
     static constexpr std::uint64_t wait(Reason r) { return r == Reason::Focus ? 150 : r == Reason::Person ? 500 : 300; }
 
     bool update(Reason now, bool blocked, std::uint64_t ms) {
