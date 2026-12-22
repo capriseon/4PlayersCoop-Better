@@ -1984,6 +1984,7 @@ void test_look_aim() {
     state = {};
     expect(!valid(aim(Assist::Normal, -6, false)), "Without the trigger, 21 degrees off is out of reach.");
     expect(!valid(aim(Assist::Light, 0, true)), "Light never snaps.");
+    expect(!valid(aim(Assist::Off, 0, true)) && !valid(aim(Assist::Off, 0, false)), "Off never takes anyone.");
     state = {};
     expect(same(aim(Assist::Normal, 0, true), ahead), "Pulling the trigger grabs someone nearby.");
     bool kept = true;
@@ -2005,7 +2006,7 @@ void test_look_aim() {
     expect(!vibration.update(1350, 1360, 1750, false, 1350) && vibration.update(1500, 1360, 1750, false, 1500),
            "A kill is felt to its end.");
     expect(coop_aim::parse("strong") == Assist::Strong && coop_aim::parse("") == Assist::Normal &&
-           coop_aim::next(Assist::Strong) == Assist::Light, "Aim assist defaults to normal and cycles.");
+           coop_aim::next(Assist::Strong) == Assist::Off && coop_aim::next(Assist::Off) == Assist::Light, "Aim assist defaults to normal and cycles.");
     coop_aim::Glide glide;
     glide.update(0.2f, 0.2f, 0.016f);
     glide.update(0.6f, 0.2f, 0.016f);
@@ -3219,6 +3220,18 @@ void test_task_registry_pressure() {
     expect(calls(pedNative, p3) == 4 && calls(coordNative, p3) == 2 && calls(clearNative, p3) == 1,
            "Seat swaps and drive takeover retire old ownership. A new car accepts coordinate fallback and material movement.");
 
+    {
+        std::vector<CloneSlot> team(1);
+        team[0].actor = {77, 0};
+        const auto before = occupants[0];
+        occupants[0] = 0;
+        expect(!teammate_at_wheel(car, team), "An empty car is nobody's.");
+        occupants[0] = 78;
+        expect(!teammate_at_wheel(car, team), "An NPC's car is carjacked by the game, not boarded as a passenger.");
+        occupants[0] = 77;
+        expect(teammate_at_wheel(car, team), "A teammate's car is boarded as a passenger.");
+        occupants[0] = before;
+    }
     const Ref rearRider{95, 0};
     occupants[2] = rearRider.lo;
     expect(occupied_passenger_seat(car, rearRider, true, -2) == 1 &&

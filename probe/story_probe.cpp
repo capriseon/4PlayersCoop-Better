@@ -4787,6 +4787,12 @@ bool refresh_driver_task(int previousAction, int action, std::uint64_t last, std
     return action != previousAction || now - last >= kDriveTaskRefreshMs;
 }
 
+bool teammate_at_wheel(Ref vehicle, const std::vector<CloneSlot>& clones) {
+    const Ref driver = A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat);
+    return dispatched() && valid(driver) &&
+        std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) { return same(c.actor, driver); });
+}
+
 struct PassengerBoarding {
     VehicleApproach reserved{};
     Ref driver{};
@@ -7484,8 +7490,10 @@ void run(void*) {
             (!hasGameplayView || coopCam.renderConfirmed || A::IS_GAMEPLAY_CAM_RENDERING())) {
             const Ref nearest = valid(nearbyCloneCar) ? nearbyCloneCar :
                 passengerEntry.nearby_vehicle(ppos, tNow, requested);
+            // Only a teammate's car is boarded as a passenger. With an NPC at the wheel the game's own
+            // carjacking runs: stepping in would cancel it halfway.
             const bool occupiedNearby = valid(nearest) && A::DOES_ENTITY_EXIST(nearest) &&
-                (seat_occupied(nearest, kDriverSeat) ||
+                (teammate_at_wheel(nearest, clones) ||
                  seat_reserved(nearest, kDriverSeat, {}, clones, player, tNow));
             passengerEntry.redirect(occupiedNearby || boarding.pending());
             if (requested && !wasPending && occupiedNearby) {

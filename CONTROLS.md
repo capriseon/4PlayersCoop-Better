@@ -76,7 +76,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Look aim.** The gun follows the camera: turn with the right stick, and shots go where you look. The crosshair gently takes anyone near it and lets go when you look away. It is off by default. Hold R3 while aiming to switch, or under **Weapons & pickups → P1 look aim**. The choice is saved.
 
-**Aim assist.** Pulling the aim trigger grabs someone near where you look, and a kill reaches for the next target. The crosshair slides onto the target and stays with them while the camera rests. **Weapons & pickups → P1 aim assist** sets the strength: Light (no grab), Normal or Strong. It applies to look aim.
+**Aim assist.** Pulling the aim trigger grabs someone near where you look, and a kill reaches for the next target. The crosshair slides onto the target and stays with them while the camera rests. **Weapons & pickups → P1 aim assist** sets the strength: Off, Light (no grab), Normal or Strong. It applies to look aim.
 
 **Marks.** P1 and a keyboard player can mark up to nine people. Everyone sees the marks, through walls too: yellow while they have not noticed the team, red once they have. The line at the top of the screen counts both. A mark goes away when the person is down.
 
