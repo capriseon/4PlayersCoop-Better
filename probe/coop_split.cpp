@@ -1393,6 +1393,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 
 #include "coop_split_past.inl"
 #include "coop_split_quality.inl"
+#include "coop_split_phases.inl"
 
 void present(const shvi_present_info* info, void*) {
     ++session.present;
@@ -1877,7 +1878,12 @@ std::uintptr_t GameImage() { return image; }
 bool NoteCode(Log logger) {
     static coop_study::CodeNotes notes;
     static bool started = false;
+    static bool counted = false;
     if (!std::exchange(started, true)) notes.start(image);
+    if (!counted) {
+        counted = !phases::go_on([](const char* line) { log("split screen: %s", line); }, [&](std::uintptr_t code) { notes.first({code, 1}); });
+        return true;
+    }
     if (notes) notes.go_on(logger);
     return static_cast<bool>(notes);
 }
@@ -1975,6 +1981,7 @@ void Shutdown() {
         past::detach();
         wait_for_hooks();
     }
+    phases::detach();
     if (quality::hookedAt) {
         quality::detach();
         wait_for_hooks();

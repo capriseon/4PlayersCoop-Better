@@ -2367,7 +2367,7 @@ using Way = coop_scene::Mode;
         expect(m.left() == 3 && m.start(1000, 1500) && m.reloading() && !m.start(1100, 1500), "And the first one remembers.");
         expect(m.update(false, 1500, 1200) == Magazine::Step::None && m.update(false, 1500, 1360) == Magazine::Step::Look && m.update(false, 1500, 1400) == Magazine::Step::None, "Looks whether the game plays it.");
         expect(m.way() == Magazine::Aimed && m.update(false, 1500, 1820) == Magazine::Step::Look && m.way() == Magazine::Asked && !m.shown(), "Then asks for it in another way.");
-        expect(m.update(false, 1500, 2499) == Magazine::Step::None && m.update(false, 1500, 2500) == Magazine::Step::Done && m.left() == 12 && !m.reloading(), "Full after its time.");
+        expect(m.update(false, 1500, 3219) == Magazine::Step::None && m.update(false, 1500, 3220) == Magazine::Step::Done && m.left() == 12 && !m.reloading(), "Full after its time.");
         m.fired();
         m.start(5000, 1500);
         m.update(true, 1500, 5100);
@@ -3991,6 +3991,21 @@ void test_fight_feel() {
         expect(f.less ? better < 1.0f : better > 1.0f, "Detail only goes up.");
         expect(coop_quality::read(block.data(), f) == 1.0f && f.at + 4 <= coop_quality::kBlock, "Settings are read back as written.");
         expect(coop_quality::better(f, -3.0f) == -3.0f && coop_quality::better(f, 900.0f) == 900.0f, "Anything unexpected stays.");
+    }
+    {
+        using namespace coop_hits;
+        // Standing with his arms down, looked at from ten metres in front.
+        Body body;
+        const auto put = [&](int i, float x, float z) { body[static_cast<std::size_t>(i)] = Point{x, 0, z}; };
+        put(0, 0, 1.65f), put(1, 0, 1.35f), put(2, 0, 0.95f);
+        put(3, -.2f, 1.4f), put(4, -.28f, 1.12f), put(5, -.3f, .88f), put(6, .2f, 1.4f), put(7, .28f, 1.12f), put(8, .3f, .88f);
+        put(9, -.1f, .9f), put(10, -.12f, .48f), put(11, -.13f, .08f), put(12, .1f, .9f), put(13, .12f, .48f), put(14, .13f, .08f);
+        const auto at = [&](float x, float z) { return struck(body, {0, -10, 1.4f}, {x, 0, z}); };
+        expect(at(0, 1.68f) == Part::Head && at(0, 1.36f) == Part::Chest && at(0, 1.0f) == Part::Belly, "Head, chest and belly.");
+        expect(at(-.12f, .48f) == Part::LeftLeg && at(.13f, .2f) == Part::RightLeg, "Knees and shins.");
+        expect(at(-.3f, 1.0f) == Part::LeftArm && at(.29f, 1.1f) == Part::RightArm, "Arms.");
+        expect(at(.7f, 1.2f) == Part::None && struck(body, {0, 10, 1.4f}, {0, 20, 1.4f}) == Part::None, "Past him and the other way: nothing.");
+        expect(effect(Part::LeftLeg, true, false).down > effect(Part::LeftLeg, false, false).down && effect(Part::RightArm, false, false).drops && effect(Part::Head, false, false).damage > 200, "What it does.");
     }
     coop_tactics::BeforeAfter pace;
     float off = 0, on = 0;

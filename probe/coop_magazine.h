@@ -24,7 +24,7 @@ constexpr std::uint64_t reload_ms(Kind k) {
 
 class Magazine {
 public:
-    static constexpr std::uint64_t kAskAgainMs = 350, kNextWayMs = 450, kShortestMs = 600, kLongerMs = 2500;
+    static constexpr std::uint64_t kAskAgainMs = 350, kNextWayMs = 450, kShortestMs = 600, kLongerMs = 2500, kTaskMs = 1400;
     enum class Step { None, Begun, Look, Done }; // Look: the game does not play it, so the next way is due.
     // How the game is asked to show it. On his own: it is told to reload and does. Aimed: it only does so with the gun
     // up. Asked: as a task of its own, which he has to stand still for.
@@ -94,6 +94,7 @@ public:
         if (!seen_ && way_ < Asked && now - wayMs_ >= (way_ == OnHisOwn ? kAskAgainMs : kNextWayMs)) {
             ++way_;
             wayMs_ = now;
+            if (way_ == Asked) lengthMs_ = std::max(lengthMs_, now - sinceMs_ + kTaskMs); // A task of its own takes its time.
             return Step::Look;
         }
         return Step::None;

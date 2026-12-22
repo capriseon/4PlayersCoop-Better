@@ -21,12 +21,13 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-inline constexpr std::array<Piece, 14> wanted{{
-    {0x4BBD810, 2}, {0x4BD4530, 1},                                 // How detailed characters are.
-    {0x4BD9C20, 2}, {0x4BD1300, 2}, {0x44C7610, 2}, {0x44C7DD0, 1}, // Fists: the game's own moves by name.
-    {0x4A8BDA0, 2}, {0x44C7F90, 2}, {0x4BD1550, 1},                 // Reloading.
-    {0x4A99F10, 1}, {0x5C30A10, 0}, {0x4A503F0, 1},                 // Animations.
-    {0x4A93240, 0}, {0x44C5B20, 0},
+// This time: whoever asks where the camera is (from the sound check of 22 December). Somewhere among them the game decides
+// what is near enough to be loaded, to be moved every frame and to have detail, always by one camera.
+inline constexpr std::array<Piece, 34> wanted{{
+    {0x4F2B0E8, 0}, {0x520BD98, 0}, {0x45E7EC, 0}, {0x22A2A29, 0}, {0x5DCCA9, 0}, {0x53E14FD, 0}, {0x97A5C3, 0}, {0x557356D, 0}, {0x4E72C2E, 0},
+    {0x10F2759, 0}, {0x3F7AA4E, 0}, {0x4E7EFB2, 0}, {0x9DE64C, 0}, {0x4E6A421, 0}, {0x31621D, 0}, {0x3400DCB, 0}, {0x39941B5, 0}, {0x9AD329, 0},
+    {0x38D9C3B, 0}, {0x4E6E593, 0}, {0x6E028, 0}, {0x55AD915, 0}, {0x35A38C8, 0}, {0x550C898, 0}, {0x2E889B, 0}, {0x35A753A, 0}, {0x55BB2E5, 0},
+    {0x4FA000D, 0}, {0x5383281, 0}, {0x501F16F, 0}, {0x4F12496, 0}, {0x4FA406D, 0}, {0x1D87EF0, 1}, {0x4F9FDB3, 0},
 }};
 
 inline std::string base64(const std::uint8_t* data, std::size_t size) {
@@ -45,7 +46,7 @@ inline std::string base64(const std::uint8_t* data, std::size_t size) {
 
 class CodeNotes {
 public:
-    static constexpr std::size_t kMostBytes = 96 * 1024, kLongest = 3072, kLine = 540;
+    static constexpr std::size_t kMostBytes = 176 * 1024, kLongest = 3072, kLine = 540;
 
     explicit operator bool() const { return !waiting_.empty() || !lines_.empty(); }
     void start(std::uintptr_t image) {
@@ -60,6 +61,7 @@ public:
         entries_ = table.VirtualAddress ? table.Size / sizeof(Entry) : 0;
         for (const auto& p : wanted) waiting_.push_back(p);
     }
+    void first(Piece p) { waiting_.push_front(p); }
     // A little every time it is called.
     template <typename Say>
     void go_on(const Say& say) {

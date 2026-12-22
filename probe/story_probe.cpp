@@ -10,6 +10,7 @@
 #include "coop_crew.h"
 #include "coop_house.h"
 #include "coop_notice.h"
+#include "coop_hits.h"
 #include "coop_quality.h"
 #include "coop_wheel.h"
 #include "coop_clean.h"
@@ -358,6 +359,7 @@ struct PendingShot {
     bool hitBefore = false;
     bool refill = false; // Infinite Ammo: the real gun fired, give the round back.
     bool realOnly = false; // No second bullet, see settle_clone_shot.
+    int part = 0;          // coop_hits::Part under the crosshair when it was fired.
 };
 
 struct DriverSpeed {
@@ -4131,6 +4133,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_presence.inl"
 #include "coop_house.inl"
 #include "coop_walk.inl"
+#include "coop_hits.inl"
 #include "coop_track.inl"
 #include "coop_contract.inl"
 #include "coop_clean.inl"
@@ -4774,6 +4777,11 @@ void settle_clone_shot(CloneSlot& c, bool hasDamage, bool hasSightTo, std::uint6
         ++helped;
         A::APPLY_DAMAGE_TO_PED(shot.target, 35, 0, c.actor, false, shot.weapon);
     }
+    if (shot.part && g_hits.size() < 16 && (hit || (health > 0 && (!hasSightTo || A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(c.actor, shot.target, true, true))))) {
+        Vec3 way{shot.ray.aim.x - shot.ray.from.x, shot.ray.aim.y - shot.ray.from.y, 0.0f};
+        const float length = std::max(std::hypot(way.x, way.y), 0.01f);
+        g_hits.push_back({shot.target, c.actor, shot.weapon, static_cast<coop_hits::Part>(shot.part), {way.x / length, way.y / length, 0.0f}});
+    }
     if ((real + helped) % 10 == 1) {
         char line[96];
         std::snprintf(line, sizeof(line), "story_probe: P2's shots at people: %d hit by themselves, %d needed help", real, helped);
@@ -4932,7 +4940,11 @@ bool begin_reload(CloneSlot& c, const MagazineNatives& n, bool infinite, bool ca
     if (!c.magazine.start(now, coop_magazine::reload_ms(magazine_kind(c.magazine.weapon(), n.group)), total,
                           riding || g_reloadWay < 0 ? Magazine::OnHisOwn : g_reloadWay)) return false;
     if (n.fill) set_magazine(c.actor, c.magazine.weapon(), infinite ? 0 : left);
-    if (n.reload) A::MAKE_PED_RELOAD(c.actor);
+    if (n.reload) {
+        const bool willing = A::MAKE_PED_RELOAD(c.actor);
+        static int lines = 0;
+        if (lines++ < 8) shvi::api()->log(willing ? "story_probe: told to reload, and he says yes" : "story_probe: told to reload, and he says no");
+    }
     if (c.magazine.way() == Magazine::Asked && n.task) A::TASK_RELOAD_WEAPON(c.actor, true);
     return true;
 }
@@ -5021,6 +5033,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         shot.ray = {clone_ray_origin(c.actor, hasWpnEnt), aimPos, pellets, spread,
                     hasShootIgnore, hasShootBullet, vehicle, omitOwner};
         shot.target = target;
+        if (valid(target)) shot.part = static_cast<int>(struck_part(target, shot.ray.from, aimPos));
         shot.infinite = shot.refill = refill;
         shot.realOnly = realOnly;
         if (valid(target) && ammo.damageSource) {
@@ -6651,6 +6664,11 @@ void run(void*) {
         has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
     if (canWalkDirect) // For a while a choice, and off in a fresh install: P2 then found his own way instead of going where he was steered.
         walkTrial.mode = coop_keyboard::WalkTrial::Mode::Relative;
+    HitParts hitParts;
+    hitParts.load(coopIni);
+    hitParts.natives = {hasBoneIndex && hasBonePos, has("APPLY_DAMAGE_TO_PED"), hasIsDead, has("TASK_KNOCKED_OUT"), has("SET_PED_CAN_RAGDOLL"), has("_FAKE_SET_PED_LOCO_INJURED"),
+                        has("MAKE_PED_DROP_WEAPON"), has("SET_PED_ACCURACY"), has("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS"), has("IS_ENTITY_A_MISSION_ENTITY"), has("IS_PED_HUMAN"),
+                        has("IS_PED_IN_ANY_VEHICLE"), has("GET_PED_LAST_DAMAGE_BONE"), hasWpnGroup};
     WalkAnchor walkAnchor;
     walkAnchor.natives = {has("IS_ENTITY_ATTACHED"), has("GET_ENTITY_HEADING"), has("DOES_ENTITY_HAVE_DRAWABLE")};
     EveryFrame everyFrame;
@@ -6781,6 +6799,7 @@ void run(void*) {
         n.walkAway = has("TASK_WALK_AWAY"), n.turn = has("TASK_TURN_PED_TO_FACE_ENTITY"), n.fight = hasCombatPed;
         n.voice = voice.supported, n.seats = has("GET_PED_IN_VEHICLE_SEAT"), n.brake = has("TASK_VEHICLE_TEMP_ACTION"), n.drawable = has("DOES_ENTITY_HAVE_DRAWABLE");
     }
+    if (hitParts.steps.crashed(lastTrial)) set_status("Hits on legs or arms were new when the game closed, so that part is now off");
     if (walkSteps.crashed(lastTrial)) set_status("A new way of moving P2 was tried when the game closed, so it is now off");
     GunFeel gunFeel;
     gunFeel.load(coopIni);
@@ -6823,7 +6842,7 @@ void run(void*) {
         hasTaskCheck = has("GET_IS_TASK_ACTIVE"), hasReadyCheck = has("IS_PED_READY_TO_RENDER"), hasEngineOn = has("SET_VEHICLE_ENGINE_ON"),
         hasKeepEngine = has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED");
     bool codeNotes = false;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "9");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "11");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6879,7 +6898,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "9");
+        save_coop_setting(coopIni, "code_notes", "11");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -10124,6 +10143,8 @@ void run(void*) {
             everyFrame.update(clones[0].actor, finite(ppos) ? std::sqrt(dist_sq(ppos, at)) : NAN, seen, tNow,
                               [&] { return walkSteps.ready("p2_every_frame", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); });
         }
+        hitParts.update(extra(Extra::HitParts), player, clones, trial.active(), tNow, [&](const char* setting) { trial.begin(setting, tNow); },
+                        [&](const char* words) { if (!clones.empty()) show_notice(clones[0], words, tNow); });
         // Notes for the log, so that the next build knows instead of guessing.
         if (split.live && !clones.empty() && valid(clones[0].actor) && A::DOES_ENTITY_EXIST(clones[0].actor)) {
             const auto& c = clones[0];
@@ -10131,7 +10152,7 @@ void run(void*) {
                 codeNotesDue = false;
                 trial.begin("code_notes", tNow);
                 codeNotes = true;
-                save_coop_setting(coopIni, "code_notes", "9");
+                save_coop_setting(coopIni, "code_notes", "11");
             }
             if (codeNotes && tNow % 4 == 0) codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
             if (tNow >= statusMs) {
@@ -11575,7 +11596,13 @@ void run(void*) {
                 using coop_magazine::Magazine;
                 if (c.magazine.way() == Magazine::Aimed && !in.fire) in.aim = true; // With the gun up the game loads it.
                 // Standing for the task. Walking on is more important than watching it.
-                if (c.magazine.way() == Magazine::Asked && !steering && !in.aim && !in.fire && !in.jumpPressed) {
+                // The orders to aim would push it aside, also when he keeps the button down. He aims again right after.
+                if (c.magazine.way() == Magazine::Asked && (in.aim || in.fire)) {
+                    in.aim = in.fire = false;
+                    c.wasAiming = false;
+                    c.footAimTask.forget(c.actor);
+                }
+                if (c.magazine.way() == Magazine::Asked && !steering && !in.jumpPressed) {
                     c.wasMoving = false;
                     c.lastTaskHdgRad = -10.0f;
                     continue;
