@@ -4981,10 +4981,12 @@ int g_reloadWay = -1;
 // it is told first.
 bool begin_reload(CloneSlot& c, const MagazineNatives& n, bool infinite, bool canRead, bool riding, std::uint64_t now) {
     using coop_magazine::Magazine;
-    const int total = magazine_total(c, infinite, canRead), left = c.magazine.left(total);
+    const int total = magazine_total(c, infinite, canRead);
     if (!c.magazine.start(now, coop_magazine::reload_ms(magazine_kind(c.magazine.weapon(), n.group)), total,
                           riding || g_reloadWay < 0 ? Magazine::OnHisOwn : g_reloadWay)) return false;
-    if (n.fill) set_magazine(c.actor, c.magazine.weapon(), infinite ? 0 : left);
+    // With 2 of 15 left it still said no (22 December), and nobody reloads by himself before it is empty. So to the game it
+    // is, until he is done. What he has left altogether is counted apart from this.
+    if (n.fill) set_magazine(c.actor, c.magazine.weapon(), 0);
     if (n.reload) {
         const bool willing = A::MAKE_PED_RELOAD(c.actor);
         static int lines = 0;
@@ -6225,6 +6227,7 @@ void run(void*) {
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
         bool moreTried = false, smoothTried = false, smoothKnown = false;
+        bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
         std::uint64_t carsMs = 0;
@@ -6286,6 +6289,7 @@ void run(void*) {
     bool realGunfire = !coop_setting_is(coopIni, "real_gunfire", "off");
     split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
     split.smoothKnown = coop_setting_is(coopIni, "smooth_halves_known", "10");
+    split.allKnown = split.smoothKnown;
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     split.world = coop_scene::parse(load_coop_setting(coopIni, coop_scene::setting));
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
@@ -6739,6 +6743,11 @@ void run(void*) {
         for (const char* name : {"contract_goods", "notice_brake", "notice_voice"})
             if (coop_setting_is(coopIni, name, "off")) save_coop_setting(coopIni, name, "on");
     }
+    if (lastTrial == "all_at_once") {
+        split.allKnown = split.smoothKnown = false;
+        save_coop_setting(coopIni, "smooth_halves_known", "no");
+        api->log("story_probe: the game closed while everything was starting together; one after the other this time");
+    }
     if (lastTrial == coop_scene::setting) {
         split.world = coop_scene::Mode::Off;
         save_coop_setting(coopIni, coop_scene::setting, "off");
@@ -6892,7 +6901,8 @@ void run(void*) {
         hasTaskCheck = has("GET_IS_TASK_ACTIVE"), hasReadyCheck = has("IS_PED_READY_TO_RENDER"), hasEngineOn = has("SET_VEHICLE_ENGINE_ON"),
         hasKeepEngine = has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED");
     bool codeNotes = false;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "11");
+    std::uint64_t peopleMs = 0;
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "12");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6948,7 +6958,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "11");
+        save_coop_setting(coopIni, "code_notes", "12");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -9352,14 +9362,21 @@ void run(void*) {
             if (split.live) split.liveMs += wasLive ? std::min<std::uint64_t>(tNow - split.liveTickMs, 200) : 0;
             split.liveTickMs = tNow;
             if (split.live) {
-                if (split.sharp && !std::exchange(split.sharpTried, true)) trial.begin(coop_dlss::setting, tNow);
+                // One after the other with a mark on the disk each, or a moment apart when all of it is known to work here.
+                const std::uint64_t slotMs = split.allKnown ? 300 : TrialMark::kSurvivedMs + 500;
+                const auto try_out = [&](const char* setting) {
+                    if (!split.allKnown) return trial.begin(setting, tNow);
+                    if (!std::exchange(split.allSaid, true)) api->log("story_probe: everything starts together, it is known to work here");
+                    trial.begin("all_at_once", tNow);
+                };
+                if (split.sharp && !std::exchange(split.sharpTried, true)) try_out(coop_dlss::setting);
                 coop_split::Sharpen(split.sharp);
                 // After the first test mark is off the disk, so a crash names the right one.
                 if (split.world != coop_scene::Mode::Off && !split.worldTried) {
-                    if (!split.worldAtMs) split.worldAtMs = tNow + (split.sharp ? TrialMark::kSurvivedMs + 500 : 0);
+                    if (!split.worldAtMs) split.worldAtMs = tNow + (split.sharp ? slotMs : 0);
                     if (tNow >= split.worldAtMs) {
                         split.worldTried = true;
-                        trial.begin(coop_scene::setting, tNow);
+                        try_out(coop_scene::setting);
                     }
                 }
                 coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
@@ -9388,9 +9405,9 @@ void run(void*) {
                 }
                 // The same for these two, one after the other.
                 const auto turn_on = [&](bool& tried, Extra which, std::uint64_t slot) {
-                    if (tried || !extra(which) || split.liveMs < slot * (TrialMark::kSurvivedMs + 500)) return;
+                    if (tried || !extra(which) || split.liveMs < slot * slotMs) return;
                     tried = true;
-                    trial.begin(coop_tactics::switches[coop_tactics::at(which)].setting, tNow);
+                    try_out(coop_tactics::switches[coop_tactics::at(which)].setting);
                 };
                 turn_on(split.facesTried, Extra::Faces, 2);
                 turn_on(split.lightTried, Extra::OwnLight, 3);
@@ -9439,9 +9456,9 @@ void run(void*) {
                 if (split.facesTried) detail.both(faces, player, c.actor, tNow);
                 coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
-                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 6 * (TrialMark::kSurvivedMs + 500)) {
+                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 6 * slotMs) {
                     split.promptsTried = true;
-                    trial.begin(coop_prompts::setting, tNow);
+                    try_out(coop_prompts::setting);
                 }
                 const bool seesAll = split.seeTried && extra(Extra::SeeEveryone);
                 coop_split::SeeEveryone(seesAll);
@@ -10198,11 +10215,12 @@ void run(void*) {
         // Notes for the log, so that the next build knows instead of guessing.
         if (split.live && !clones.empty() && valid(clones[0].actor) && A::DOES_ENTITY_EXIST(clones[0].actor)) {
             const auto& c = clones[0];
+            if (tNow >= peopleMs) peopleMs = tNow + 500, coop_split::NotePeople(valid(player) ? shvi::entity_ptr(player) : nullptr, shvi::entity_ptr(c.actor));
             if (codeNotesDue && split.liveMs > 9000 && !trial.active()) {
                 codeNotesDue = false;
                 trial.begin("code_notes", tNow);
                 codeNotes = true;
-                save_coop_setting(coopIni, "code_notes", "11");
+                save_coop_setting(coopIni, "code_notes", "12");
             }
             if (codeNotes && tNow % 4 == 0) codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
             if (tNow >= statusMs) {

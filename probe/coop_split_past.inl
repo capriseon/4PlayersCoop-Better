@@ -50,6 +50,8 @@ struct Pair {
     std::uint64_t usedAt = 0;
 };
 std::atomic<bool> wanted{false}, watching{false};
+std::atomic<bool> listening{false}; // Only whose frame is sent last (ran_for), whether or not anything is handed over.
+bool handing = false;               // What `wanted` was at the last frame.
 std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
 std::atomic<int> cameraTrust{0};    // Goes up while that works, and down when it does not.
 // It may only have been a bad moment, as right after a menu. After a while it is tried again, a few times.
@@ -60,7 +62,7 @@ std::mutex mutex;
 std::unordered_map<const void*, std::vector<Note>> open; // By list, until it is sent.
 Finder finder;
 std::vector<Pair> pairs;
-bool off = false, saidStep = false;
+bool off = false, saidStep = false, deaf = false;
 std::uint32_t outWidth = 1920, outHeight = 1080;
 // Shadow maps and the like are square and belong to the world. Some are only drawn again every few frames, around the
 // camera of that frame. How often, and in whose frames, goes to the log.
@@ -109,7 +111,6 @@ int ran_for() {
 
 void give_up(const char* why) {
     off = true;
-    watching = false;
     ownCamera = false;
     log("split screen: separate shadows are off (%s)", why);
 }
@@ -126,7 +127,7 @@ bool reachable(UINT32 layout) { return layout <= 8 || (layout >= 18 && layout <=
 void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* groups) {
     Inside guard;
     nextBarrier(list, count, groups);
-    if (!watching.load(std::memory_order_relaxed) || !groups) return;
+    if (!watching.load(std::memory_order_relaxed) || !wanted.load(std::memory_order_relaxed) || !groups) return;
     std::array<Note, 24> notes;
     std::size_t used = 0;
     const auto flush = [&] {
@@ -197,7 +198,25 @@ void STDMETHODCALLTYPE on_execute(ID3D12CommandQueue* queue, UINT count, ID3D12C
     nextExecute(queue, count, lists);
 }
 
-bool attach(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
+// The order lists are sent in, which is all that ran_for needs.
+bool attach_queue(ID3D12CommandQueue* queue) {
+    if (executeAt || deaf) return executeAt != nullptr;
+    void* const execute = (*reinterpret_cast<void***>(queue))[kExecuteSlot];
+    log("split screen: first use of the order frames are sent in");
+    void* next = nullptr;
+    auto result = MH_CreateHook(execute, reinterpret_cast<void*>(&on_execute), &next);
+    nextExecute = reinterpret_cast<ExecuteFn>(next);
+    if (result == MH_OK) result = MH_EnableHook(execute);
+    if (result != MH_OK) {
+        MH_DisableHook(execute);
+        deaf = true;
+        log("split screen: the order frames are sent in is not known (%s)", MH_StatusToString(result));
+        return false;
+    }
+    executeAt = execute;
+    return true;
+}
+bool attach(ID3D12GraphicsCommandList* list) {
     if (barrierAt) return true;
     void* list7 = nullptr;
     if (FAILED(list->QueryInterface(kList7, &list7)) || !list7) {
@@ -205,24 +224,18 @@ bool attach(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
         return false;
     }
     void* const barrier = (*static_cast<void***>(list7))[kBarrierSlot];
-    void* const execute = (*reinterpret_cast<void***>(queue))[kExecuteSlot];
     static_cast<IUnknown*>(list7)->Release();
     log("split screen: first use of the hooks for each player's own last frame");
-    void *barrierNext = nullptr, *executeNext = nullptr;
-    auto result = MH_CreateHook(barrier, reinterpret_cast<void*>(&on_barrier), &barrierNext);
-    if (result == MH_OK) result = MH_CreateHook(execute, reinterpret_cast<void*>(&on_execute), &executeNext);
-    nextBarrier = reinterpret_cast<BarrierFn>(barrierNext);
-    nextExecute = reinterpret_cast<ExecuteFn>(executeNext);
+    void* next = nullptr;
+    auto result = MH_CreateHook(barrier, reinterpret_cast<void*>(&on_barrier), &next);
+    nextBarrier = reinterpret_cast<BarrierFn>(next);
     if (result == MH_OK) result = MH_EnableHook(barrier);
-    if (result == MH_OK) result = MH_EnableHook(execute);
     if (result != MH_OK) {
         MH_DisableHook(barrier);
-        MH_DisableHook(execute);
         give_up(MH_StatusToString(result));
         return false;
     }
     barrierAt = barrier;
-    executeAt = execute;
     return true;
 }
 
@@ -288,23 +301,45 @@ void turn(void* list7, ID3D12Resource* picture, UINT32 from, UINT32 to) {
 // A frame of `eye`'s is about to be shown: everything it drew has been sent, and nothing of the next one has.
 void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t width, std::uint32_t height) {
     ++presents;
-    if (!wanted.load() || off || eye < 0 || (watching.load() && (width != outWidth || height != outHeight))) {
+    bool hand = wanted.load() && !off;
+    if ((!hand && !listening.load()) || eye < 0 || (watching.load() && (width != outWidth || height != outHeight))) {
         stop(g);
         return;
     }
-    if (!attach(g.queue.get(), list)) return;
+    if (!attach_queue(g.queue.get())) return;
+    if (hand && !attach(list)) hand = false;
     std::lock_guard lock(mutex);
+    if (hand && !fence.get() && FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), fence.out()))) {
+        give_up("no fence");
+        hand = false;
+    }
     if (!watching.load()) {
         outWidth = width, outHeight = height;
         mainQueue = g.queue.get();
-        if (!fence.get() && FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), fence.out()))) {
-            give_up("no fence");
-            return;
-        }
         finder.clear();
         open.clear();
+        handing = hand;
         watching = true;
         return;
+    }
+    if (!hand) {
+        if (std::exchange(handing, false)) {
+            ownCamera = false;
+            open.clear();
+            finder.clear();
+            for (auto& q : queues) q.behind = false;
+            copiesOut = false;
+            forget(g);
+            calm = most = 0;
+        }
+        scaledFor = -1;
+        sent = scaledAt = 0;
+        return;
+    }
+    if (!std::exchange(handing, true)) {
+        finder.clear();
+        open.clear();
+        calm = most = 0;
     }
     finder.end(eye);
     if (scaledFor >= 0) {
