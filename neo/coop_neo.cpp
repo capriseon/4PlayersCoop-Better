@@ -405,7 +405,7 @@ DWORD WINAPI work(void*) {
 
 } // namespace
 
-extern "C" __declspec(dllexport) std::uint32_t coop_neo_version() { return 3; }
+extern "C" __declspec(dllexport) std::uint32_t coop_neo_version() { return 4; }
 
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, void*) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
@@ -413,7 +413,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, void*) {
     // Started without the co-op launcher, for instance from an ordinary mods folder: stay out of the way.
     if (variable(L"VICTORY_SCRIPTHOOK") != L"1" || variable(L"VICTORY_SCRIPTHOOK_DIR").empty()) return TRUE;
     logFile = _wfopen((variable(L"VICTORY_SCRIPTHOOK_DIR") + L"\\shvi\\neo.log").c_str(), L"w");
-    say("add-on 3 for VODKA 0.9.0");
+    say("add-on 4 for VODKA 0.9.0");
     SetEnvironmentVariableW(L"LARP_MNK", L"0"); // The keyboard and the mouse are P2's: VODKA must not make a controller of them.
     if (const HANDLE thread = CreateThread(nullptr, 0, &work, nullptr, 0, nullptr)) CloseHandle(thread);
     return TRUE;

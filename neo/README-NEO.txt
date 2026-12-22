@@ -1,4 +1,4 @@
-Split screen NEO 3, for VODKA 0.9.0
+Split screen NEO 4, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -19,10 +19,10 @@ Settings
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
 
-New in NEO 3
-  Smoother halves: the frame each of you misses while the other one is drawn is now filled in. The first time ever it
-  switches itself on after about a minute and a half of split screen, after that right away. F8, Split screen turns it on
-  or off at once. Quicker camera, right below it, is off at first.
+New in NEO 4
+  Smoother halves no longer tears the picture in the dark or pulls people apart. F8, Split screen turns it on or off.
+  The two halves no longer trade places when a frame is dropped.
+  Where P2 hits somebody counts: legs, arms, head. F8, Teamwork turns it off.
   coop\logs also gets a small list of how busy your NVIDIA card was, every five seconds.
 
 If something goes wrong
