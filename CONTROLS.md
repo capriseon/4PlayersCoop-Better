@@ -59,6 +59,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Hold aim / fire | Right / left mouse button | LT / RT | L2 / R2 |
 | Previous / next target while aiming | Q / E | LB / RB | L1 / R1 |
 | Directional switch | Q / E | Flick right stick | Flick right stick |
+| Jog while aiming | — | Hold A | Hold Cross |
+| Switch between head and body while aiming | — | Click L3 | Click L3 |
 
 ## P2–P4 Keyboard & Mouse
 
@@ -70,6 +72,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Jump, climb or vault | Space. The character turns to the held direction first and climbs if something is in the way |
 | Take or leave cover | Q outside aim, next to a wall, vehicle or object |
 | Aim / fire at the cursor | Right / left mouse button |
+| Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8) |
+| Crouch | Tap Ctrl, or Z |
 | Aim / fire with the automatic lock | C / G |
 | Previous / next target | Hold right mouse button or C, then tap Q / E |
 | Select a weapon | 1 unarmed, 2 pistol, 3 SMG, 4 shotgun, 5 rifle, 6 sniper, 7 heavy, 8 melee, 9 throwable |
@@ -79,6 +83,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Interact with a nearby pickup | E outside aim, with pickups enabled |
 | Break free during a close attack | Space or E |
 | Enter, carjack NPC, or exit vehicle | F |
+| Get back up when downed | Hold E |
 | Catch up with P1, or get in P1's car | Hold T on foot |
 | Show the key list on screen | Hold H |
 | Pause game (host fallback) | Esc or P |
@@ -89,9 +94,11 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 
 **Weapon keys.** Press the same number again to step through weapons of that kind. Number keys work on foot and as a passenger.
 
-**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
+**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_catch_up`, `key_help`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
 
-**Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall.
+**Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
+
+**Vehicles.** Press F again to get in at once. If the game never starts getting in, the character is seated after a few seconds.
 
 ## P2–P4 Controller
 

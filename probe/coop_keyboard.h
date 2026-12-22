@@ -18,7 +18,7 @@ inline constexpr char mouse_aim_setting[] = "mouse_aim";
 // key when they never apply at the same time, like cover and previous target.
 enum class Action {
     Forward, Back, Left, Right, Sprint, Walk, Jump, Cover, Aim, Fire, LockAim, LockFire,
-    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, CatchUp, Help, Count
+    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, Crouch, CatchUp, Help, Count
 };
 
 struct Binding {
@@ -32,12 +32,13 @@ inline constexpr std::array<Binding, static_cast<std::size_t>(Action::Count)> de
     {"key_left", "Move left", 'A'}, {"key_right", "Move right", 'D'},
     {"key_sprint", "Sprint (also while aiming)", 0x10}, {"key_walk", "Walk slowly", 0xA4},
     {"key_jump", "Jump / climb", 0x20}, {"key_cover", "Take or leave cover", 'Q'},
-    {"key_aim", "Aim at the cursor", 0x02}, {"key_fire", "Fire", 0x01},
+    {"key_aim", "Aim at the cursor", 0x02}, {"key_fire", "Fire / punch", 0x01},
     {"key_lock_aim", "Aim with auto-lock", 'C'}, {"key_lock_fire", "Fire with auto-lock", 'G'},
     {"key_previous_target", "Previous target (aiming)", 'Q'}, {"key_next_target", "Next target (aiming)", 'E'},
-    {"key_interact", "Pick up", 'E'}, {"key_vehicle", "Enter / exit vehicle", 'F'},
+    {"key_interact", "Pick up / hold to get up", 'E'}, {"key_vehicle", "Enter / exit vehicle", 'F'},
     {"key_next_weapon", "Next weapon (or wheel)", 0x09}, {"key_last_weapon", "Last weapon", 'X'},
-    {"key_reload", "Reload", 'R'}, {"key_catch_up", "Hold: catch up with P1", 'T'},
+    {"key_reload", "Reload", 'R'}, {"key_crouch", "Crouch (or tap Ctrl)", 'Z'},
+    {"key_catch_up", "Hold: catch up with P1", 'T'},
     {"key_help", "Hold: show this list", 'H'},
 }};
 
@@ -205,6 +206,8 @@ struct PushDetector {
 
 struct Cover {
     bool active = false, peeking = false;
+    bool verified = false, manual = false; // The engine took cover, or the character just crouches there.
+    float startDistance = 0.0f;
     Point into{};      // Unit direction from the character to the wall.
     std::uint64_t enteredMs = 0, awaySinceMs = 0;
 
@@ -292,6 +295,139 @@ struct HoldKey {
         if (now - sinceMs < holdMs) return Step::Holding;
         done = true;
         return Step::Completed;
+    }
+};
+
+// Which walking task this game build obeys. A direct task goes exactly where the keys point.
+// The path task always works, but takes its own route around things. Direct tasks are tried
+// first, and one that does not move the character is dropped for the rest of the session.
+struct WalkTrial {
+    enum class Mode { Relative, Packed, Path };
+
+    Mode mode = Mode::Relative;
+    bool proven = false, fallback = false, judged = false;
+    Point from{}, direction{};
+    std::uint64_t sinceMs = 0;
+
+    Mode current() const { return fallback ? Mode::Path : mode; }
+    void stop() { sinceMs = 0; fallback = judged = false; }
+
+    // True when the walking task has to be issued again because the mode changed.
+    bool update(Point position, Point heading, std::uint64_t now) {
+        if (mode == Mode::Path) return false;
+        if (!sinceMs || heading.x * direction.x + heading.y * direction.y < 0.97f) {
+            const bool changed = fallback;
+            fallback = judged = false;
+            restart(position, heading, now);
+            return changed;
+        }
+        if ((proven && !fallback) || judged) return false;
+        const float dx = position.x - from.x, dy = position.y - from.y;
+        const float forward = dx * direction.x + dy * direction.y;
+        const bool straight = forward > 0.6f && std::fabs(dx * direction.y - dy * direction.x) < forward * 0.35f;
+        if (!fallback) {
+            if (straight) {
+                proven = true;
+            } else if (now - sinceMs >= 500) {
+                fallback = true;
+                restart(position, heading, now);
+                return true;
+            }
+            return false;
+        }
+        // The way was clear after all, so the direct task was at fault. If the path
+        // task gets nowhere either, it was a wall and proves nothing.
+        if (straight) {
+            mode = mode == Mode::Relative ? Mode::Packed : Mode::Path;
+            judged = true;
+        }
+        return false;
+    }
+
+private:
+    void restart(Point position, Point heading, std::uint64_t now) {
+        from = position;
+        direction = heading;
+        sinceMs = now;
+    }
+};
+
+// Stops the path task from walking somewhere the keys do not point.
+struct DetourGuard {
+    Point last{}, direction{};
+    std::uint64_t turnedMs = 0, sampledMs = 0, holdUntilMs = 0;
+    int wrong = 0;
+
+    void reset() { *this = {}; }
+
+    bool update(Point position, Point heading, std::uint64_t now) {
+        if (!turnedMs || heading.x * direction.x + heading.y * direction.y < 0.9f) {
+            *this = {};
+            last = position;
+            direction = heading;
+            turnedMs = sampledMs = now;
+            return false;
+        }
+        if (now < holdUntilMs) return true;
+        if (now - sampledMs < 120) return false;
+        const float dx = position.x - last.x, dy = position.y - last.y;
+        const float moved = std::hypot(dx, dy);
+        const bool settled = now - turnedMs >= 500; // Turning around takes a moment.
+        if (settled && moved > 0.12f && (dx * heading.x + dy * heading.y) / moved < 0.55f) ++wrong;
+        else if (moved > 0.12f) wrong = 0;
+        last = position;
+        sampledMs = now;
+        if (wrong < 2) return false;
+        wrong = 0;
+        turnedMs = now; // Allow another try after the pause.
+        holdUntilMs = now + 1200;
+        return true;
+    }
+};
+
+// Tries ways to crouch until the character's head actually comes down.
+struct Crouch {
+    enum class Method { MotionState, MotionTask, Duck, None };
+    static constexpr float kDrop = 0.18f;
+
+    // Remembered for the session.
+    Method method = Method::MotionState;
+    bool proven = false;
+    // Current request.
+    bool on = false;
+    float standing = 0.0f;
+    std::uint64_t triedMs = 0, nextMs = 0;
+
+    void set(bool crouch, float headHeight, std::uint64_t now) {
+        if (crouch == on || (crouch && method == Method::None)) return;
+        on = crouch;
+        triedMs = now;
+        nextMs = 0;
+        if (crouch) standing = headHeight > 0.5f ? headHeight : 0.72f;
+    }
+    bool lowered(float headHeight) const { return headHeight != 0.0f && standing - headHeight >= kDrop; }
+
+    // Returns the method to apply this tick, or None.
+    Method update(float headHeight, bool moving, std::uint64_t now) {
+        if (!on || method == Method::None) return Method::None;
+        if (lowered(headHeight)) {
+            proven = true;
+            return Method::None;
+        }
+        // Without a head position there is nothing to judge by, so stay with the first way.
+        if (!proven && headHeight != 0.0f && now - triedMs >= 900) {
+            method = static_cast<Method>(static_cast<int>(method) + 1);
+            triedMs = now;
+            nextMs = 0;
+            if (method == Method::None) {
+                on = false;
+                return method;
+            }
+        }
+        if (now < nextMs) return Method::None;
+        if (moving && method != Method::MotionState) return Method::None; // These two replace walking.
+        nextMs = now + 250;
+        return method;
     }
 };
 

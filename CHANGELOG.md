@@ -4,7 +4,7 @@ All notable changes to 4PlayersCoop are documented here, following [Keep a Chang
 
 ## [Unreleased]
 
-Keyboard and mouse controls for P2–P4. Controllers are unchanged.
+Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controllers for P2–P4 are unchanged.
 
 ### Added
 
@@ -14,6 +14,9 @@ Keyboard and mouse controls for P2–P4. Controllers are unchanged.
 - The mouse wheel changes weapons and X returns to the last one. Weapons picked up from the ground show their real names.
 - Point at the head to aim at the head. The crosshair turns red on a target, marks hits and kills, and shows ammo. Targets in clear view are preferred.
 - Hold Shift to jog while aiming, T to catch up with P1, and H to see the key list.
+- Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
+- A downed keyboard player holds E to get up. Players out of view get a tag at the edge of the screen.
+- P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - Every key can be changed with `key_...` lines in `coop.ini`.
 - The mouse buttons aim at a crosshair that follows the cursor. C and G keep the automatic lock. Set `mouse_aim = off` in `coop.ini` to restore the old mouse behavior.
 
@@ -22,6 +25,9 @@ Keyboard and mouse controls for P2–P4. Controllers are unchanged.
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.
+- Keyboard movement goes straight where the keys point when the game allows it, and otherwise stops instead of walking around an obstacle.
+- Changing weapon checks what the character really holds, asks again if needed, and says so when a weapon is not available.
+- Changing weapon no longer interrupts getting into a vehicle.
 - Typing in another window no longer moves a keyboard player, and Alt+Tab no longer switches weapons.
 
 ## [2.1.0]

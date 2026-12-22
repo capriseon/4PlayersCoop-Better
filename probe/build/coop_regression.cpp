@@ -1,4 +1,5 @@
 #include "../story_probe.cpp"
+#include <functional>
 
 extern "C" __declspec(dllimport) int __stdcall VirtualProtect(void*, std::size_t, unsigned long, unsigned long*);
 bool test_input_page();
@@ -115,6 +116,9 @@ struct KeyboardMock {
     std::vector<Ref> hidden; // Behind something.
     std::optional<Vec3> head;
     std::vector<float> aimPace;
+    std::uint32_t holding = 0, refuses = 0, groupBest = 0; // A weapon the character cannot draw.
+    int setCalls = 0, damage = 0, enemyHealth = 100;
+    std::function<void()> onGrant;
 
     static void project(Vec3 p, float& x, float& y) {
         constexpr float kPitch = 0.6f, kDistance = 14.0f, kFocal = 1.0f, kAspect = 16.0f / 9.0f;
@@ -171,6 +175,31 @@ bool KeyboardMock::call() {
         std::memcpy(result, &*head, sizeof(Vec3));
     } else if (is("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD")) {
         aimPace.push_back(shvi_u2f(static_cast<std::uint32_t>(args.at(6))));
+    } else if (is("GET_CURRENT_PED_WEAPON") && holding) {
+        *reinterpret_cast<std::uint32_t*>(args.at(2)) = holding;
+        result[0] = 1;
+    } else if (is("SET_CURRENT_PED_WEAPON") && holding) {
+        ++setCalls;
+        if (static_cast<std::uint32_t>(args.at(2)) != refuses) holding = static_cast<std::uint32_t>(args.at(2));
+    } else if (is("_GET_BEST_PED_WEAPON_IN_GROUP")) {
+        result[0] = groupBest;
+    } else if (is("GET_WEAPONTYPE_GROUP")) {
+        result[0] = 0;
+    } else if (is("_GIVE_WEAPON_COLLECTION_TO_PED") && holding) {
+        tasks.push_back("grant");
+        if (onGrant) onGrant();
+    } else if (is("IS_PED_GOING_INTO_COVER")) {
+        result[0] = 0;
+    } else if (is("TASK_GO_TO_COORD_ANY_MEANS")) {
+        tasks.push_back("walk");
+    } else if (is("TASK_COMBAT_PED")) {
+        tasks.push_back("fight");
+    } else if (is("GET_ENTITY_HEALTH")) {
+        result[0] = static_cast<std::uint64_t>(enemyHealth);
+    } else if (is("APPLY_DAMAGE_TO_PED")) {
+        damage += static_cast<int>(args.at(2));
+        enemyHealth -= static_cast<int>(args.at(2));
+    } else if (is("APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS")) {
     } else if (is("GET_ENTITY_COORDS")) {
         const Ref ped{args.at(0), args.at(1)};
         const auto it = std::find_if(peds.begin(), peds.end(), [&](const auto& p) { return same(p.first, ped); });
@@ -1466,6 +1495,13 @@ void test_key_bindings() {
            press({'R'}).reloadPressed, "A new key replaces the default, and a bad name keeps it.");
     press({});
     expect(press({'Q', kVkRButton}).manualSwitchDir == -1, "Actions that share a default key move separately.");
+    press({});
+    press({kVkCtrl});
+    expect(press({}).crouchPressed, "Tapping Ctrl crouches.");
+    press({kVkCtrl});
+    press({kVkCtrl, '6'});
+    expect(!press({}).crouchPressed, "A Ctrl shortcut does not.");
+    expect(press({'Z'}).crouchPressed && !press({'Z'}).crouchPressed, "Z crouches once per press.");
     const auto moving = press({kVkCtrl, 'W', kVkF});
     expect(moving.moveFwd == 1.0f && !moving.vehicleDown, "Ctrl keeps movement and holds back everything else.");
     expect(press({kVkTab}).nextWeaponDown && !press({kVkTab, kVkAlt}).nextWeaponDown, "Alt+Tab is not a weapon change.");
@@ -1572,6 +1608,7 @@ void test_keyboard_traversal() {
     mock.tasks.clear();
     CloneInput q{};
     q.coverPressed = true;
+    g_engineCoverFails = false;
     expect(tick(q, {0, 0, 1}, 0, 1, false, 40000) && c.cover.active && mock.tasks == Tasks{"cover"} &&
            std::fabs(mock.coverAt.y - 0.65f) < 0.001f && c.cover.into.y > 0.99f, "Q goes to the wall in front.");
     expect(tick(idle, {0, 0.6f, 1}, 0, 1, false, 40100) && tick(idle, {0, 0.6f, 1}, 0, 1, true, 41000) && c.cover.active,
@@ -1611,6 +1648,138 @@ void test_keyboard_movement() {
            boost.update(true, false, 6900) == 1.3f && boost.update(true, true, 7000) == 1.3f &&
            boost.update(false, false, 7100) == 1.0f && !boost.update(false, false, 7200),
            "A jog that never becomes a sprint is sped up, then restored once.");
+}
+
+void test_keyboard_fallbacks() {
+    using Slot = coop_keyboard::WeaponSlot;
+    using Mode = coop_keyboard::WalkTrial::Mode;
+    using coop_keyboard::Point;
+    // Walking: speeds along the keys for each mode, and which one is left in use.
+    const auto walk = [](float relative, float packed, float path) {
+        coop_keyboard::WalkTrial trial;
+        for (int hold = 0; hold < 3; ++hold) {
+            Point at{};
+            trial.stop();
+            for (std::uint64_t now = 1000; now < 4000; now += 16) {
+                trial.update(at, {0, 1}, now);
+                const auto mode = trial.current();
+                at.y += 0.016f * (mode == Mode::Relative ? relative : mode == Mode::Packed ? packed : path);
+            }
+        }
+        return trial;
+    };
+    expect(walk(4, 4, 4).mode == Mode::Relative && walk(4, 4, 4).proven, "A direct task that works is kept.");
+    expect(walk(0, 4, 4).mode == Mode::Packed && walk(0, 4, 4).proven && walk(0, 0, 4).mode == Mode::Path,
+           "Direct tasks that do not move are dropped in turn.");
+    expect(walk(0, 0, 0).mode == Mode::Relative, "A wall says nothing about the task.");
+
+    coop_keyboard::DetourGuard guard;
+    Point at{};
+    bool held = false;
+    for (std::uint64_t now = 1000; now < 2500; now += 16) {
+        held |= guard.update(at, {0, 1}, now);
+        at.y += 0.06f;
+    }
+    expect(!held, "Walking where the keys point is not a detour.");
+    guard.reset();
+    std::uint64_t heldAt = 0;
+    for (std::uint64_t now = 1000; now < 2500 && !heldAt; now += 16) {
+        if (guard.update(at, {0, 1}, now)) heldAt = now;
+        at.x += 0.06f;
+    }
+    expect(heldAt >= 1500 && heldAt < 2100, "Sliding sideways is stopped, after time to turn around.");
+
+    // Crouching: go through the ways until the head comes down.
+    using Method = coop_keyboard::Crouch::Method;
+    const auto crouch = [](Method works) {
+        coop_keyboard::Crouch state;
+        state.set(true, 0.7f, 1000);
+        float head = 0.7f;
+        for (std::uint64_t now = 1000; now < 6000; now += 16) {
+            if (state.update(head, false, now) == works && works != Method::None) head = 0.4f;
+        }
+        return state;
+    };
+    expect(crouch(Method::MotionState).method == Method::MotionState && crouch(Method::MotionState).proven &&
+           crouch(Method::Duck).method == Method::Duck && crouch(Method::Duck).proven, "The way that lowers the head is kept.");
+    expect(!crouch(Method::None).on && !crouch(Method::None).proven, "Give up cleanly when nothing works.");
+
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    const std::uint32_t pistol = 0x5875B5DCu, shotgun = 0xA4C51AAEu, otherShotgun = 0xF238661Cu;
+    const EquipNatives natives{true, true, true, true, true};
+    CloneSlot c{};
+    c.actor = {96, 1};
+    c.armed = true;
+    c.arsenal = {{0xC9EF4BC7u, pistol}, {0x301C9F50u, shotgun}};
+    std::uint64_t now = 1000;
+    const auto settle = [&] {
+        for (int i = 0; i < 400 && c.equip.active; ++i) update_equip(c, natives, now += 16);
+    };
+    const auto select = [&](Slot slot) {
+        select_clone_weapon_slot(c, slot, true, false, true, true, false, false, true, now += 16, true);
+        settle();
+    };
+    mock.holding = pistol;
+    select(Slot::Shotgun);
+    expect(mock.holding == shotgun && c.lastEquippedWeapon == shotgun && !c.equip.active, "A weapon that draws is confirmed.");
+    expect(!c.pendingEquipUntilMs, "The request is not repeated every tick.");
+    mock.holding = pistol;
+    mock.refuses = shotgun;
+    mock.setCalls = 0;
+    mock.onGrant = [&] { mock.groupBest = otherShotgun; };
+    select(Slot::Shotgun);
+    expect(mock.holding == otherShotgun && c.lastEquippedWeapon == otherShotgun && mock.setCalls < 8,
+           "A missing weapon is granted again, and whatever shotgun it brings is used.");
+    mock.holding = pistol;
+    mock.groupBest = 0;
+    mock.onGrant = nullptr;
+    c.arsenal = {{0xC9EF4BC7u, pistol}, {0x301C9F50u, shotgun}};
+    select(Slot::Shotgun);
+    expect(mock.holding == pistol && c.lastEquippedWeapon == pistol && c.notice.find("not available") != std::string::npos,
+           "A weapon that never draws is reported, and the real one stays in use.");
+    mock.refuses = joaat("WEAPON_UNARMED");
+    select(Slot::Unarmed);
+    expect(c.fists, "Fists stay chosen even if the gun is still in hand.");
+
+    // Fists.
+    const Ref player{96, 9}, foe{96, 3};
+    const std::vector<CloneSlot> clones{c};
+    const BrawlNatives brawl{true, true, true, true, true, true};
+    skinCandidates = {foe};
+    mock.peds = {{c.actor, {0, 0, 0}}, {foe, {0, 1.2f, 0}}};
+    mock.tasks.clear();
+    const auto fight = [&](bool swing, bool steering, std::uint64_t at) {
+        return update_brawl(c, swing, steering, {0, 0, 0}, 0, 1, player, clones, false, false, false, brawl, 0, at);
+    };
+    expect(fight(true, false, 50000) && fight(false, false, 50100) && mock.damage == 0 && fight(false, false, 50300) &&
+           mock.damage == 18 && fight(false, false, 50400) && mock.damage == 18, "One click lands one punch.");
+    expect(fight(true, false, 50500) && std::count(mock.tasks.begin(), mock.tasks.end(), "fight") == 1,
+           "Another click keeps the same fight going.");
+    mock.enemyHealth -= 10;
+    fight(false, false, 50900);
+    expect(mock.damage == 18, "A punch the engine landed is not counted twice.");
+    expect(!fight(false, true, 51100) && !valid(c.brawl.target), "Walking away ends the fight.");
+    mock.peds[1].second = {0, 9, 0};
+    expect(!fight(true, false, 60000) && c.notice == "Nobody in reach", "Punching air says so.");
+    skinCandidates.clear();
+
+    // Cover the engine ignores.
+    const TraversalNatives moves{true, true, true, true, true, true, true, true, true, true};
+    c = {};
+    c.actor = {97, 1};
+    mock.tasks.clear();
+    CloneInput q{}, idle{};
+    q.coverPressed = true;
+    const auto cover = [&](const CloneInput& in, std::uint64_t at) {
+        return update_traversal_and_cover(c, in, {0, 0.4f, 1}, 0, 1, false, moves, true, at, 0.7f);
+    };
+    expect(cover(q, 70000) && !c.cover.manual && cover(idle, 70700) && !c.cover.manual && cover(idle, 70900) &&
+           c.cover.manual && c.crouch.on, "Ignored cover turns into crouching at the wall.");
+    expect(cover(q, 72000) && !c.cover.active && !c.crouch.on && cover(q, 73000) && c.cover.manual,
+           "Q leaves it, and next time it starts at once.");
+    g_engineCoverFails = false;
+    keyboardMock = nullptr;
 }
 
 void test_mouse_aim() {
@@ -2963,6 +3132,7 @@ int main(int argc, char** argv) {
     expect(test_wheel_capture(), "The wheel must reach the keyboard player only while captured.");
     test_keyboard_traversal();
     test_keyboard_movement();
+    test_keyboard_fallbacks();
     test_mouse_aim();
     test_weapon_slots();
     const auto pad = host_gamepad({0x0000800100ff1020, 0x7fff0000});
