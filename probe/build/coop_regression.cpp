@@ -1,4 +1,5 @@
 #include "../coop_tactics.h"
+#include <map>
 #include "../coop_prompts.h"
 #include "../story_probe.cpp"
 #include <functional>
@@ -1922,6 +1923,17 @@ void test_split_screen() {
     const auto dot = [](Point3 a, Point3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
     expect(std::fabs(dot(turned.right, turned.up)) < 1e-5f && std::fabs(dot(turned.forward, turned.up)) < 1e-5f &&
            std::fabs(dot(turned.up, turned.up) - 1) < 1e-5f && turned.up.z > 0, "The camera is square and upright.");
+    expect(std::fabs(upright(90.0f, 16.0f / 9.0f) - 58.7f) < 0.1f && parse_fov("") == 1 && parse_fov("game") == 0 && parse_fov("110") == 3, "90 degrees across is 59 upwards.");
+    {
+        P1Lens lens;
+        float wider = 1.0f;
+        for (int i = 0; i < 200; ++i) wider = lens.update(45.0f, false, 90.0f, 16.0f / 9.0f, 0.016f);
+        expect(std::fabs(widen(45.0f, wider) - 58.7f) < 0.3f, "P1 sees 90 degrees, whatever the game's own lens is.");
+        for (int i = 0; i < 100; ++i) wider = lens.update(22.0f, true, 90.0f, 16.0f / 9.0f, 0.016f);
+        expect(wider < 1.02f, "Zoomed in, the game's lens stays.");
+        for (int i = 0; i < 100; ++i) wider = lens.update(45.0f, false, 0.0f, 16.0f / 9.0f, 0.016f);
+        expect(std::fabs(wider - 1.0f) < 0.01f, "And it can be left alone.");
+    }
     expect(widen(50, 1.0f) == 50 && widen(50, 1.22f) > 58 && widen(85, 3) <= 88, "The wider lens stays sane.");
 
     const auto open = [](Point3, Point3) { return 1.0f; };
@@ -2092,6 +2104,29 @@ using Way = coop_scene::Mode;
             bind(3, inputs::kRightTrigger, joaat("INPUT_SCRIPT_RT"), true, true);
             expect(inputs::scan(home, read, scratch).triggers, "Both are.");
             expect(!inputs::scan(home + 0x100000, read, scratch).any(), "Nothing readable, nothing found.");
+        }
+        {
+            using coop_screens::Screen;
+            constexpr std::uint64_t home = 0x10000000, hud = 0x20000000, list = 0x20001000, part = 0x20002000, type = 0x20003000;
+            std::map<std::uint64_t, std::uint64_t> memory;
+            const auto read = [&](std::uint64_t at, void* to, std::size_t bytes) {
+                const auto found = memory.find(at);
+                if (found == memory.end()) return false;
+                std::memcpy(to, &found->second, bytes);
+                return true;
+            };
+            expect(coop_screens::look(home, read) == Screen::World, "Nothing readable: no menu.");
+            memory = {{home + coop_screens::kHud, hud}, {hud + 0x20, list}, {hud + 0x28, 3}, {list, coop_screens::kPauseMenu}, {list + 8, part}, {list + 16, 0x2c790e9cu},
+                      {list + 32, coop_screens::kShopMenu}, {list + 40, part + 0x100}, {part, type}, {part + 0x100, type}, {type + 0x28, home + coop_screens::kShown},
+                      {part + 0x3a, 1}, {part + 0x38, 0}, {part + 0x34, 2}, {part + 0x13a, 1}, {part + 0x138, 0}, {part + 0x134, 2}};
+            expect(coop_screens::look(home, read) == Screen::World, "Parts that do not show yet are no menu.");
+            memory[part + 0x13a] = 2;
+            expect(coop_screens::look(home, read) == Screen::Shop, "A shop.");
+            memory[part + 0x3a] = 2;
+            expect(coop_screens::look(home, read) == Screen::Menu, "The pause menu comes before it.");
+            memory[part + 0x3a] = 1;
+            memory[home + 0x0abbe2e1] = 1;
+            expect(coop_screens::look(home, read) == Screen::Menu, "And so does a paused game.");
         }
         {
             using coop_actions::Workout;

@@ -34,7 +34,7 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, WatchReaders, ToggleHoldups, ToggleTackles,
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
     ToggleExtra, CycleSharpness, CycleFrameCap
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
@@ -119,7 +119,7 @@ struct View {
     int splitMouse = 100;
     coop_scene::Mode splitWorld = coop_scene::Mode::Deep;
     coop_tactics::Switches extras{};
-    int sharpness = 1, frameCap = 60;
+    int sharpness = 1, frameCap = 60, splitFov = 1;
     coop_prompts::Mode prompts = coop_prompts::Mode::Automatic;
     bool holdups = true, tackles = true;
     bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, splitHud = true, realGunfire = true, voice = true;
@@ -146,7 +146,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && extras == other.extras && sharpness == other.sharpness && prompts == other.prompts && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && extras == other.extras && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -338,6 +338,9 @@ public:
         Button(split, "Minimap", {Operation::ToggleSplitMap})
             .Tag(view.splitMap ? "On" : "Off", view.splitMap ? kTagOn : kTagMuted)
             .Hint("Keep the minimap on P1's side");
+        Button(split, "Field of view", {Operation::CycleSplitFov})
+            .Tag(coop_split::fov_labels[static_cast<std::size_t>(view.splitFov)], view.splitFov ? kTagOn : kTagMuted)
+            .Hint("How much both of you see from left to right. Wider makes up for the smaller picture. Aiming stays close");
         Button(split, "P2 mouse speed", {Operation::CycleSplitMouse})
             .Tag(std::to_string(view.splitMouse) + "%", kTagOn)
             .Hint("How fast P2's camera turns");

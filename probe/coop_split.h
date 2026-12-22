@@ -1,5 +1,7 @@
 #pragma once
 
+#include "coop_screens.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -181,6 +183,7 @@ struct FollowCamera {
     float aimFov = kAimFov, aimDistance = 1.9f; // By weapon: a sniper rifle looks closer.
     float side = 1.0f;     // Which shoulder. -1 is the left one.
     float drop = 0.0f;     // Lower while crouching.
+    float normal = 55.0f;  // The lens when nothing special goes on.
     bool behind = false;   // Looks back while driving.
     Point3 anchor{};
     bool placed = false;
@@ -220,7 +223,7 @@ struct FollowCamera {
         const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? aimDistance : 3.3f;
         const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
-        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : 55.0f + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
+        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
         lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f - drop) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
@@ -255,6 +258,41 @@ struct FollowCamera {
         view.position = spot(distance);
         return view;
     }
+};
+
+// How much of the world fits across the whole picture, in degrees. 0 leaves it as the game has it.
+inline constexpr char fov_setting[] = "split_fov";
+inline constexpr std::array<const char*, 4> fov_keys{"game", "90", "100", "110"};
+inline constexpr std::array<const char*, 4> fov_labels{"Game's own", "90", "100", "110"};
+inline constexpr std::array<float, 4> fov_degrees{0.0f, 90.0f, 100.0f, 110.0f};
+inline int parse_fov(std::string_view value) {
+    for (std::size_t i = 0; i < fov_keys.size(); ++i)
+        if (value == fov_keys[i]) return static_cast<int>(i);
+    return 1;
+}
+// The same up and down, which is how the engine counts.
+inline float upright(float across, float aspect) {
+    return 2.0f * kDegrees * std::atan(std::tan(across * 0.5f / kDegrees) / std::max(aspect, 0.1f));
+}
+
+// How much wider than the game P1's lens should be. The game zooms in to aim: the closer it is, the less is added,
+// so aiming stays close.
+class P1Lens {
+public:
+    float update(float lens, bool zooming, float across, float aspect, float dt) {
+        if (!(lens > 10.0f && lens < 120.0f)) return factor_;
+        const auto tangent = [](float degrees) { return std::tan(degrees * 0.5f / kDegrees); };
+        if (!zooming) normal_ = normal_ > 0.0f ? normal_ + (lens - normal_) * (1.0f - std::exp(-0.8f * dt)) : lens;
+        const float normal = normal_ > 0.0f ? normal_ : lens;
+        const float wider = across > 0.0f ? std::clamp(tangent(upright(across, aspect)) / tangent(normal), 1.0f, 1.8f) : 1.0f;
+        const float open = std::clamp((tangent(lens) / tangent(normal) - 0.55f) / 0.45f, 0.0f, 1.0f);
+        const float want = 1.0f + (wider - 1.0f) * open;
+        factor_ += (want - factor_) * (1.0f - std::exp(-10.0f * dt));
+        return factor_;
+    }
+
+private:
+    float normal_ = 0.0f, factor_ = 1.0f;
 };
 
 // Splits when the two are clearly apart and joins again when they are clearly together.
@@ -466,6 +504,7 @@ struct FrameInput {
     float sharpness = 0.0f;
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
     std::vector<Item> overlay;
+    float p1Lens = 1.0f;  // How much wider than the game P1's view is, on top of what the layout asks for.
 };
 
 using Log = void (*)(const char*);
@@ -482,6 +521,8 @@ void Sharpen(bool on);
 void PlaceWorld(coop_scene::Mode mode);
 // Reflections and bounced light start afresh in every frame instead of building on the other player's.
 void OwnLighting(bool on);
+// Which of the game's own screens is up.
+coop_screens::Screen GameScreen();
 // People only P2 looks at are made ready for his frames too.
 void SeeEveryone(bool on);
 bool NextIsP2();

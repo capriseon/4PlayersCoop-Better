@@ -20,6 +20,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: each player's picture has its own DLSS history, both halves show their own player's health, ammo and the wanted level, and P2 aims freely unless **P2 auto aim** is on. The mod keeps VODKA's Frame Warp off.
 - Split screen slides open, has a clean display that fades away until health or ammo matter, round map corners and a soft seam. P2 sees when he is hurt, feels recoil, and running or driving fast widens his view.
 - Split screen: reflections and bounced light no longer build on the other player's picture (test).
+- Split screen: one picture while the pause menu or the map is open.
+- Split screen: a field of view for both players, 90 degrees across.
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).
 - Split screen shows P1's whole picture in his half while the game has buttons for him: talking, using things, activities. F3 does it by hand.
 - Split screen stays on in a shared car, and P2 aims with the crosshair from any seat. Ray Reconstruction gets a history per player too.

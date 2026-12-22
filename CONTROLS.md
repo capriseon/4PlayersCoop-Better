@@ -76,6 +76,8 @@ The game still draws one view per frame, so the two take turns. Each half update
 - **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
+- The pause menu and the map take the whole screen, and the split comes back when you close them. In shops P1's half shows his whole picture.
+- **Field of view**: how much both players see from left to right, 90 degrees unless you change it. The game zooms in to aim as before.
 - **P1's prompts**: when you hold L2/LT without a gun, stand by someone you can talk to, sit down, use something or do an activity such as the gym, P1's half shows the whole picture by itself, smaller, with all of the game's buttons and meters. It goes back a moment later, and at once when guns come out. **F3** switches it on and off by hand. **Always** and **Only by hand** are in the menu.
 
 It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss`, `split_p2_world` and `stop_frame_warp` in `coop.ini`.

@@ -330,8 +330,10 @@ void on_publish_scene(const EngineCameraInput* input) {
     const auto frame = built.load() + 1; // The one this update is for.
     View view;
     bool busy;
+    float lens;
     {
         std::lock_guard state(stateMutex);
+        lens = widening(shared.layout) * shared.p1Lens;
         view = shared.p2;
         busy = shared.p1Busy;
     }
@@ -346,10 +348,13 @@ void on_publish_scene(const EngineCameraInput* input) {
             scene.usual += (stretch - scene.usual) * (scene.usual > 0.0 ? 0.1 : 1.0);
         }
     }
-    scene.p1 = *input;
+    // Whoever comes into P1's wider view has to be ready as well.
+    EngineCameraInput mine = *input;
+    if (lens > 1.0f) mine.fovDegrees = widen(input->fovDegrees, lens);
+    scene.p1 = mine;
     // First find out where P1's place has to go back to.
     if (!(frame & 1) || !usable(view) || !(scene.copies.found() || scene.copies.searched())) {
-        nextPublishScene(input);
+        nextPublishScene(&mine);
         scene.copies.learn(scene.data, input->pose.position, plain_memory);
         return;
     }
@@ -382,7 +387,7 @@ void on_build_frame() {
         {
             std::lock_guard lock(stateMutex);
             now.view = showDecoy.load() ? shared.decoy : shared.p2;
-            now.widening = widening(shared.layout);
+            now.widening = widening(shared.layout) * shared.p1Lens;
         }
         now.p2 = p2 && usable(now.view);
         static std::atomic<bool> tried{false};
@@ -1175,6 +1180,12 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 void present(const shvi_present_info* info, void*) {
     ++session.present;
     Status now = status.load();
+    // The pause menu and the map want the whole screen, at once. The script may not run while they are up.
+    if ((now == Status::Starting || now == Status::Live) && GameScreen() == coop_screens::Screen::Menu) {
+        log("split screen: a menu of the game's is up, one picture");
+        Stop();
+        now = status.load();
+    }
     // The script stops during loading and some menus. Give the screen back until it returns.
     if ((now == Status::Starting || now == Status::Live) && GetTickCount64() - publishedAt.load() > 700) {
         Stop();
@@ -1535,6 +1546,14 @@ bool StopFrameWarp(Log logger, bool on) {
 void SwapPictures() {
     std::lock_guard lock(stateMutex);
     swapAsked = true;
+}
+
+coop_screens::Screen GameScreen() {
+    const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
+    return coop_screens::look(image ? image : base, [](std::uint64_t at, void* to, std::size_t bytes) {
+        SIZE_T copied = 0;
+        return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), to, bytes, &copied) && copied == bytes;
+    });
 }
 
 void OwnLighting(bool on) {

@@ -5833,7 +5833,9 @@ void run(void*) {
         bool cleanHud = true;
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
         coop_scene::Mode world = coop_scene::Mode::Deep;
-        int sharpness = 1;
+        int sharpness = 1, fov = 1;
+        coop_split::P1Lens p1Lens;
+        float p1Wider = 1.0f;
         coop_prompts::Mode prompts = coop_prompts::Mode::Automatic;
         coop_prompts::Watch promptWatch;
         coop_prompts::inputs::Found inputs;
@@ -5842,6 +5844,7 @@ void run(void*) {
         bool promptsTried = false, promptsByKey = false, handSaid = false;
         std::uint64_t inputsMs = 0;
         int promptLines = 0;
+        std::uint64_t menuMs = 0; // When a menu of the game's was last up.
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
@@ -5864,6 +5867,7 @@ void run(void*) {
     split.cleanHud = !coop_setting_is(coopIni, coop_split::hud_setting, "off");
     split.sameCar = !coop_setting_is(coopIni, coop_split::car_setting, "off");
     split.prompts = coop_prompts::parse(load_coop_setting(coopIni, coop_prompts::setting));
+    split.fov = coop_split::parse_fov(load_coop_setting(coopIni, coop_split::fov_setting));
     split.sharpness = coop_split::parse_sharpness(load_coop_setting(coopIni, coop_split::sharp_setting));
     int frameCap = coop_setting_is(coopIni, coop_tactics::cap_setting, "120") ? 120 : coop_setting_is(coopIni, coop_tactics::cap_setting, "90") ? 90 : 60;
     using coop_tactics::Extra;
@@ -6973,6 +6977,7 @@ void run(void*) {
                 view.splitWorld = split.world;
                 view.extras = extras;
                 view.sharpness = split.sharpness;
+                view.splitFov = split.fov;
                 view.prompts = split.prompts;
                 view.frameCap = frameCap;
                 view.holdups = holdups.enabled;
@@ -7249,6 +7254,11 @@ void run(void*) {
                         split.promptWatch = {};
                         if (!save_coop_setting(coopIni, coop_prompts::setting, coop_prompts::keys[static_cast<std::size_t>(split.prompts)]))
                             set_status("Setting changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleSplitFov:
+                        split.fov = (split.fov + 1) % static_cast<int>(coop_split::fov_keys.size());
+                        if (!save_coop_setting(coopIni, coop_split::fov_setting, coop_split::fov_keys[static_cast<std::size_t>(split.fov)]))
+                            set_status("Field of view changed, save failed");
                         break;
                     case coop_menu::Operation::CycleSharpness:
                         split.sharpness = (split.sharpness + 1) % static_cast<int>(coop_split::sharp_keys.size());
@@ -8620,6 +8630,9 @@ void run(void*) {
         }
         // Split screen needs P1's own camera, so the shared one steps aside while it runs.
         bool wantSplit = false;
+        const auto gameScreen = split.mode != coop_split::Mode::Off && !clones.empty() ? coop_split::GameScreen() : coop_screens::Screen::World;
+        if (gameScreen == coop_screens::Screen::Menu) split.menuMs = tNow;
+        const bool gameMenu = split.menuMs && tNow - split.menuMs < 250;
         if (split.mode != coop_split::Mode::Off && split.problem.empty() && menuAvailable && !clones.empty()) {
             const bool keyboardP2 = clones.size() == 1 && clones[0].slotId < 3 && activeDevice(clones[0]) == InputDevice::Keyboard;
             const bool placed = finite(ppos) && finite(clonePositions[0]);
@@ -8629,7 +8642,7 @@ void run(void*) {
                 split.noticeUntilMs = tNow + 7000;
                 api->log("story_probe: split screen needs exactly one other player, on keyboard and mouse");
             }
-            wantSplit = wanted && !split.together && keyboardP2 && placed && splitView && !protDeadNow && !navigating &&
+            wantSplit = wanted && !split.together && !gameMenu && keyboardP2 && placed && splitView && !protDeadNow && !navigating &&
                 !appearanceRequest && !g_demoTarget && (split.sameCar || !allInSameVeh) && tNow >= recovery.cameraAt &&
                 hasCamCoord && hasCamRot && hasCamFov && hasForward && coop_input::GameHasFocus() &&
                 (!hasScreenFade || A::IS_SCREEN_FADED_IN()) &&
@@ -8662,6 +8675,8 @@ void run(void*) {
             const bool riding = cloneInVehList[0];
             const bool aiming = c.wasAiming;
             const float wide = coop_split::widening(split.layout);
+            const float across = coop_split::fov_degrees[static_cast<std::size_t>(split.fov)];
+            split.camera.normal = across > 0.0f ? std::max(coop_split::upright(across, look.aspect), 55.0f) : 55.0f;
             if (c.lastShotMs != std::exchange(split.kickedMs, c.lastShotMs) && tNow - c.lastShotMs < 120) {
                 const auto group = hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
                 const float push = group == joaat("GROUP_SHOTGUN") ? 2.6f : group == joaat("GROUP_SNIPER") ? 3.0f :
@@ -8696,7 +8711,9 @@ void run(void*) {
             const Vec3 eye = A::GET_GAMEPLAY_CAM_COORD(), turn = A::GET_GAMEPLAY_CAM_ROT(2);
             const float lens = A::GET_GAMEPLAY_CAM_FOV();
             if (finite(eye) && finite(turn) && std::isfinite(lens)) {
-                split.p1 = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z, turn.x, coop_split::widen(lens, wide), look.aspect);
+                const bool zooming = hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
+                split.p1Wider = split.p1Lens.update(lens, zooming, across, look.aspect, dt);
+                split.p1 = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z, turn.x, coop_split::widen(lens, wide * split.p1Wider), look.aspect);
                 split.decoy = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z + kPi, 1.0f, 55.0f, look.aspect);
             }
             const bool wasLive = std::exchange(split.live, coop_split::Current() == coop_split::Status::Live);
@@ -10886,6 +10903,7 @@ void run(void*) {
                 const bool wheel = split.live && p1Buttons.left && protActiveDev != InputDevice::Keyboard && protActiveDev != InputDevice::None;
                 if (!wheel) split.wheelSinceMs = 0;
                 else if (!split.wheelSinceMs) split.wheelSinceMs = tNow;
+                const bool shopping = gameScreen == coop_screens::Screen::Shop; // Its list is at the edge of the picture as well.
                 const bool wheelShown = wheel && tNow - split.wheelSinceMs >= 180;
                 if (g_reqP1Prompts.exchange(false) && split.live) split.promptsByKey = !split.promptsByKey;
                 bool prompted = false;
@@ -10937,7 +10955,7 @@ void run(void*) {
                     split.handSaid = byHand;
                 }
                 const bool wholeP1 = split.live && split.layout != coop_split::Layout::Whole &&
-                    (wheelShown || prompted || split.promptsByKey || split.prompts == coop_prompts::Mode::Always);
+                    (wheelShown || shopping || prompted || split.promptsByKey || split.prompts == coop_prompts::Mode::Always);
                 if (split.live) {
                     // Each half has its own player's health, ammo and the wanted level.
                     if (hasWantedLevel) log_first_use("the wanted level");
@@ -11079,6 +11097,7 @@ void run(void*) {
                 if (p1Aims) split.p1BusyUntilMs = tNow + 350;
                 frame.p1Busy = tNow < split.p1BusyUntilMs;
                 frame.even = extra(Extra::EvenLight);
+                frame.p1Lens = split.p1Wider;
                 frame.sharpness = coop_split::sharp_amounts[static_cast<std::size_t>(split.sharpness)];
                 frame.overlay.reserve(reticles.size());
                 for (const auto& item : reticles) {
