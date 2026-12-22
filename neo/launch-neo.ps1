@@ -141,6 +141,16 @@ Write-Host 'P1 plays on the controller, P2 on mouse and keyboard. F8 opens the m
 Write-Host 'Keep this window open. It puts your own settings back when the game closes.'
 $started = Get-Date
 $code = -1
+# How busy the graphics card is, every five seconds. It tells whether the card or the processor sets the pace.
+$cardLog = "$log.card.csv"
+$card = $null
+$smi = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\nvidia-smi.exe' }
+if ($smi -and (Test-Path -LiteralPath $smi -PathType Leaf)) {
+    try {
+        $card = Start-Process -FilePath $smi -PassThru -WindowStyle Hidden -RedirectStandardOutput $cardLog `
+            -ArgumentList '--query-gpu=timestamp,utilization.gpu,clocks.gr,memory.used,power.draw,temperature.gpu', '--format=csv', '-l', '5'
+    } catch { $card = $null }
+}
 try {
     $p = Start-Process -FilePath $vodka -WorkingDirectory $root -ArgumentList $arguments -PassThru -NoNewWindow `
         -RedirectStandardOutput "$log.out.log" -RedirectStandardError "$log.err.log"
@@ -148,6 +158,7 @@ try {
     $p.WaitForExit()
     $code = $p.ExitCode
 } finally {
+    if ($card -and -not $card.HasExited) { try { $card.Kill(); $card.WaitForExit(3000) | Out-Null } catch { } }
     if ($swapped) { Restore-Yours }
 }
 
@@ -155,11 +166,11 @@ try {
 $minutes = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
 $pack = "$log-pack"
 New-Item -ItemType Directory -Force $pack | Out-Null
-$files = @("$log.out.log", "$log.err.log", $shviLog, $neoLog, (Join-Path $shvi 'coop.ini'), $ours)
+$files = @("$log.out.log", "$log.err.log", $shviLog, $neoLog, (Join-Path $shvi 'coop.ini'), $ours, $cardLog)
 $files += Get-ChildItem -File -ErrorAction SilentlyContinue -Path (Join-Path $dataDir '7952987A') -Filter '*.log' | Where-Object LastWriteTime -ge $started | ForEach-Object FullName
 foreach ($f in $files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $pack } }
 $gpu = try { (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join '; ' } catch { 'unknown' }
-@("NEO 2, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
+@("NEO 3, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
     "vodka.exe $((Get-FileHash -LiteralPath $vodka -Algorithm SHA256).Hash)") | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $pack 'about.txt')
 $zip = Join-Path $logs "NEO-logs-$stamp.zip"
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip -Force
