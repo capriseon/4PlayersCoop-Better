@@ -621,6 +621,7 @@ bool NoteCode(Log log);
 // Notes for the log if the game goes down. Gives back the table to call the host through from then on.
 const shvi_api* KeepNotes(const shvi_api* api);
 void DropNotes();
+void NotePeople(const void* p1, const void* p2); // So that a crash says whom it was about.
 // Which of the game's own screens is up.
 coop_screens::Screen GameScreen();
 // Shadows, fog and whatever else the game builds up over time get a last frame per player.

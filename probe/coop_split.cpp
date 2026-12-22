@@ -1341,7 +1341,7 @@ struct Session {
     PaceCheck pace;
     int flips = 0;
     int tries = 0;       // Learning again, because the first time did not say enough.
-    int swaps = 0;
+    int swaps = 0, doubts = 0;
     bool byHand = false, again = false;
     float whole = 0.0f;  // How far P1's half has opened to his whole picture.
     std::uint64_t shownMs = 0;
@@ -1546,9 +1546,18 @@ void present(const shvi_present_info* info, void*) {
     bool nothingNew = false;
     if (session.step == Step::Splitting && !session.byHand) {
         told = past::ran_for();
-        if (told < 0 && scaledTimes > 0) told = eyeCheck.who(scaledLast.load()); // The last of them, when one was left out.
+        // Without that there is only what the upscaler was last asked for, and by now it may have been asked for the next
+        // frame already. Believed on its own word it swapped the halves for a frame at a time, so it has to insist.
+        const int asked = told < 0 && scaledTimes > 0 ? eyeCheck.who(scaledLast.load()) : -1;
+        if (asked >= 0 && asked != session.tracker.eye(session.present)) {
+            if (++session.doubts >= 6) told = asked;
+        } else if (asked >= 0) {
+            session.doubts = 0;
+            told = asked;
+        }
+        if (told >= 0) session.doubts = 0;
         nothingNew = told < 0 && scaledTimes == 0 && eyeCheck.knows(); // The last picture once more.
-        session.tracker.hold(told >= 0 || nothingNew);
+        session.tracker.hold(told >= 0 || nothingNew || asked >= 0);
         if (told >= 0 && told != session.tracker.eye(session.present)) {
             session.tracker.swap();
             if (++session.swaps <= 8) log("split screen: a frame was left out, pictures put in order at once (%d)", session.swaps);
@@ -1813,6 +1822,7 @@ void Sharpen(bool on) {
         sharp::attach();
     }
     sharp::wanted = on;
+    past::listening = on; // Every frame then says for itself whose it is, from the first one on.
 }
 
 namespace {
@@ -1873,6 +1883,10 @@ void SwapPictures() {
 
 const shvi_api* KeepNotes(const shvi_api* api) { return coop_notes::start(api, find_game()); }
 void DropNotes() { coop_notes::stop(); }
+void NotePeople(const void* p1, const void* p2) {
+    coop_notes::state.people[0] = reinterpret_cast<std::uint64_t>(p1);
+    coop_notes::state.people[1] = reinterpret_cast<std::uint64_t>(p2);
+}
 
 std::uintptr_t GameImage() { return image; }
 
@@ -1951,7 +1965,7 @@ bool NoteCode(Log logger) {
     static bool counted = false;
     if (!std::exchange(started, true)) notes.start(image);
     if (!counted) {
-        counted = !phases::go_on([](const char* line) { log("split screen: %s", line); }, [&](std::uintptr_t code) { notes.first({code, 1}); });
+        counted = !phases::go_on([](const char* line) { log("split screen: %s", line); });
         return true;
     }
     if (notes) notes.go_on(logger);

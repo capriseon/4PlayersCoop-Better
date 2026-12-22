@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <set>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -21,13 +22,21 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-// This time: whoever asks where the camera is (from the sound check of 22 December). Somewhere among them the game decides
-// what is near enough to be loaded, to be moved every frame and to have detail, always by one camera.
-inline constexpr std::array<Piece, 34> wanted{{
-    {0x4F2B0E8, 0}, {0x520BD98, 0}, {0x45E7EC, 0}, {0x22A2A29, 0}, {0x5DCCA9, 0}, {0x53E14FD, 0}, {0x97A5C3, 0}, {0x557356D, 0}, {0x4E72C2E, 0},
-    {0x10F2759, 0}, {0x3F7AA4E, 0}, {0x4E7EFB2, 0}, {0x9DE64C, 0}, {0x4E6A421, 0}, {0x31621D, 0}, {0x3400DCB, 0}, {0x39941B5, 0}, {0x9AD329, 0},
-    {0x38D9C3B, 0}, {0x4E6E593, 0}, {0x6E028, 0}, {0x55AD915, 0}, {0x35A38C8, 0}, {0x550C898, 0}, {0x2E889B, 0}, {0x35A753A, 0}, {0x55BB2E5, 0},
-    {0x4FA000D, 0}, {0x5383281, 0}, {0x501F16F, 0}, {0x4F12496, 0}, {0x4FA406D, 0}, {0x1D87EF0, 1}, {0x4F9FDB3, 0},
+// This time: what gets thrown away while a thread still asks it (the crash of 22 December, 18:18, and three more in the
+// same place the night before), and the function that says where the viewer is.
+inline constexpr std::array<Piece, 10> wanted{{
+    {0x26B07AF, 0}, {0xA774A1, 0}, {0xA7673E, 0}, {0xA76CB4, 0}, {0x3069F1, 0}, {0x51CACD5, 0}, {0x297082A, 0}, {0x486106, 0}, {0x12F51C8, 0}, {0x4F2B0E0, 0},
+}};
+// And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
+// that go to it.
+struct Sought {
+    std::uint32_t what;
+    bool calls;     // `what` is a function.
+    int most;       // How many of the functions that use it go to the log as code. The rest only by address.
+};
+inline constexpr std::array<Sought, 5> sought{{
+    {0x4A04, false, 14}, {0x4A06, false, 4}, {0x4A09, false, 4}, {0x4A0B, false, 4}, // When which layer of the sun's shadows is drawn.
+    {0x4F2B0E0, true, 0},                                                             // Who asks where the viewer is.
 }};
 
 inline std::string base64(const std::uint8_t* data, std::size_t size) {
@@ -48,7 +57,7 @@ class CodeNotes {
 public:
     static constexpr std::size_t kMostBytes = 176 * 1024, kLongest = 3072, kLine = 540;
 
-    explicit operator bool() const { return !waiting_.empty() || !lines_.empty(); }
+    explicit operator bool() const { return !waiting_.empty() || !lines_.empty() || searchAt_ < searchEnd_; }
     void start(std::uintptr_t image) {
         image_ = image;
         IMAGE_DOS_HEADER dos{};
@@ -60,6 +69,10 @@ public:
         table_ = image + table.VirtualAddress;
         entries_ = table.VirtualAddress ? table.Size / sizeof(Entry) : 0;
         for (const auto& p : wanted) waiting_.push_back(p);
+        // Where the code is: everything the game's own table of functions speaks of.
+        Entry one{}, last{};
+        if (entries_ && peek(table_, &one, sizeof(one)) && peek(table_ + (entries_ - 1) * sizeof(Entry), &last, sizeof(last)) && one.begin < last.end && last.end < nt.OptionalHeader.SizeOfImage)
+            searchAt_ = one.begin, searchEnd_ = last.end;
     }
     void first(Piece p) { waiting_.push_front(p); }
     // A little every time it is called.
@@ -69,7 +82,9 @@ public:
             say(lines_.front().c_str());
             lines_.pop_front();
         }
-        if (!lines_.empty() || waiting_.empty()) return;
+        if (!lines_.empty()) return;
+        if (searchAt_ < searchEnd_) return search();
+        if (waiting_.empty()) return;
         const auto piece = waiting_.front();
         waiting_.pop_front();
         note(piece);
@@ -97,6 +112,45 @@ private:
             }
         }
         return false;
+    }
+    // A stretch at a time.
+    void search() {
+        constexpr std::uintptr_t kStretch = 1u << 20;
+        const auto from = searchAt_, size = std::min(kStretch, searchEnd_ - from);
+        searchAt_ += size;
+        room_.resize(static_cast<std::size_t>(size + 8));
+        const std::size_t got = peek(image_ + from, room_.data(), room_.size()) ? room_.size() : peek(image_ + from, room_.data(), size) ? size : 0;
+        for (std::size_t i = 0; i + 4 <= got && i < size; ++i) {
+            std::uint32_t v;
+            std::memcpy(&v, &room_[i], 4);
+            for (std::size_t s = 0; s < sought.size(); ++s) {
+                if (sought[s].calls ? (i && (room_[i - 1] == 0xE8 || room_[i - 1] == 0xE9) && static_cast<std::uint32_t>(from + i + 4) + v == sought[s].what) : v == sought[s].what)
+                    if (found_[s].size() < 600) found_[s].push_back(static_cast<std::uint32_t>(from + i));
+            }
+        }
+        if (searchAt_ < searchEnd_) return;
+        room_ = {};
+        for (std::size_t s = 0; s < sought.size(); ++s) {
+            std::vector<std::uint32_t> places;
+            std::set<std::uint32_t> functions;
+            for (const auto at : found_[s]) {
+                Entry e{};
+                if (!around(at, e)) continue; // Not in a function: chance.
+                places.push_back(at);
+                if (functions.insert(e.begin).second && static_cast<int>(functions.size()) <= sought[s].most) waiting_.push_back({at, 0});
+            }
+            char head[96];
+            std::snprintf(head, sizeof(head), "code uses of %X: %zu in %zu functions:", sought[s].what, places.size(), functions.size());
+            std::string line = head;
+            for (const auto at : places) {
+                char one[12];
+                std::snprintf(one, sizeof(one), " %X", at);
+                line += one;
+                if (line.size() > 600) lines_.push_back(line), line = "code uses, more:";
+            }
+            lines_.push_back(line);
+        }
+        if (waiting_.empty()) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
     }
     void note(const Piece& piece) {
         if (bytes_ >= kMostBytes || image_ + piece.rva >= end_) return;
@@ -135,6 +189,9 @@ private:
 
     std::uintptr_t image_ = 0, end_ = 0, table_ = 0;
     std::size_t entries_ = 0, bytes_ = 0;
+    std::uintptr_t searchAt_ = 0, searchEnd_ = 0;
+    std::vector<std::uint8_t> room_;
+    std::array<std::vector<std::uint32_t>, sought.size()> found_;
     std::deque<Piece> waiting_;
     std::deque<std::string> lines_;
     std::set<std::uint32_t> seen_;

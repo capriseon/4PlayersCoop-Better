@@ -153,7 +153,7 @@ std::array<Left, 2> left;
 struct Drawn { int player; std::uint64_t frame; std::array<std::uint64_t, 2> of; std::array<Eye, 2> eyes; std::array<std::array<float, 2>, 2> used; };
 std::vector<Drawn> drawn;        // Upscaled, not shown yet.
 std::array<std::uint64_t, 2> pictureOf{}; // The frame that each player's stored picture is from.
-struct SmoothCounts { int asked = 0, given = 0, unknown = 0, gone = 0, cut = 0, soon = 0, other = 0; } smoothCounts;
+struct SmoothCounts { int asked = 0, given = 0, unknown = 0, gone = 0, cut = 0, soon = 0, other = 0, guessed = 0; double off = 0.0; } smoothCounts;
 int smoothLines = 0;
 std::atomic<bool> warpLogged{false};
 bool attached = false;
@@ -557,7 +557,15 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
         kept[p] = left[p].kept.get();
         // What was kept has to belong to the picture that is there.
         if (!now.of[p] || now.of[p] >= show || !kept[p] || pictureOf[p] != now.of[p]) continue;
-        const auto *from = cameras.at(now.of[p], player), *to = cameras.at(show, player);
+        const auto *from = cameras.at(now.of[p], player), *said = cameras.at(show, player);
+        // P2's camera is the mod's own, so what was noted is right in every frame. P1's is not: see Cameras::passing.
+        bool guessed = false;
+        const auto to = player == 0 ? cameras.passing(show, 0, &guessed) : said ? std::optional<Eye>(*said) : std::nullopt;
+        if (player == 0 && to && said) {
+            const double lines = (said->back[0] - to->back[0]) * to->up[0] + (said->back[1] - to->back[1]) * to->up[1] + (said->back[2] - to->back[2]) * to->up[2];
+            smoothCounts.off += std::fabs(lines) * to->sy * 540.0;
+            smoothCounts.guessed += guessed;
+        }
         if (!from || !to) {
             ++smoothCounts.gone;
             continue;
@@ -574,6 +582,8 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
         if (smoothLines++ < 20)
             log("split screen: frames in between: %d made for %d frames, %d frames not recognised, %d cameras gone, %d too far, %d measured from the other's camera, %d in order", smoothCounts.given, smoothCounts.asked,
                 smoothCounts.unknown, smoothCounts.gone, smoothCounts.cut, smoothCounts.other, cameras.in_order());
+        if (smoothLines < 20 && smoothCounts.given)
+            log("split screen: frames in between: during P2's frames the game has P1's camera %.1f lines off on average; %d times his next one was not there yet", smoothCounts.off / smoothCounts.given, smoothCounts.guessed);
         smoothCounts = {};
     }
 }

@@ -41,6 +41,7 @@ struct State {
     shvi_api table{};
     void* handler = nullptr;
     std::uintptr_t image = 0, end = 0;
+    std::array<std::atomic<std::uint64_t>, 2> people{}; // P1 and P2, as the game keeps them.
     std::atomic<const char*> doing{""}; // Set by the script around bigger steps.
 };
 inline State state;
@@ -91,6 +92,11 @@ inline void write_notes(const EXCEPTION_RECORD& what, const CONTEXT& context) {
     for (const auto& r : registers) {
         std::uint64_t words[6]{};
         if ((r.value & 7) || !peek(r.value, words, sizeof(words))) continue;
+        for (std::size_t who = 0; who < state.people.size(); ++who)
+            if (const auto person = state.people[who].load(); person && (person == r.value || std::find(std::begin(words), std::end(words), person) != std::end(words))) {
+                std::snprintf(line, sizeof(line), "crash notes: %s %s P%zu", r.name, person == r.value ? "is" : "belongs to", who + 1);
+                say(line);
+            }
         std::snprintf(line, sizeof(line), "crash notes: %s %llX holds %llX %llX %llX %llX %llX %llX", r.name, static_cast<unsigned long long>(r.value),
                       place(words[0]), place(words[1]), place(words[2]), place(words[3]), place(words[4]), place(words[5]));
         say(line);
@@ -160,6 +166,39 @@ inline void count_trip() {
     }
 }
 
+// A thread of the game's own asks something small that belongs to a person, just as another thread throws it away and
+// makes a new one in its place. It is there again a moment later. This has taken the game down since the first split
+// screen, always here: the next instruction takes a function out of it and jumps there.
+constexpr std::uintptr_t kPassingRva = 0x26B07AF;
+constexpr std::size_t kPassingSlot = 0x318;
+inline std::uint64_t nothing() { return 0; }
+inline bool bridge_passing(CONTEXT& context) {
+    constexpr std::uint8_t kCode[]{0x48, 0x8B, 0x80, 0x18, 0x03, 0x00, 0x00};
+    if (context.Rip != state.image + kPassingRva) return false;
+    std::uint8_t code[sizeof(kCode)]{};
+    if (!peek(context.Rip, code, sizeof(code)) || std::memcmp(code, kCode, sizeof(code))) return false;
+    const auto in_game = [](std::uint64_t at) { return at >= state.image && at < state.end; };
+    static std::atomic<int> times{0};
+    bool back = false;
+    for (int tries = 0; tries < 200 && !back; ++tries) {
+        std::uint64_t kind = 0, call = 0;
+        back = !(context.Rsi & 7) && peek(context.Rsi, &kind, sizeof(kind)) && in_game(kind) && peek(kind + kPassingSlot, &call, sizeof(call)) && in_game(call);
+        if (back) context.Rax = kind;
+        else YieldProcessor();
+    }
+    if (!back) { // Gone for good: ask nobody, who says no.
+        static std::uint64_t nobody[kPassingSlot / 8 + 1];
+        nobody[kPassingSlot / 8] = reinterpret_cast<std::uint64_t>(&nothing);
+        context.Rax = reinterpret_cast<std::uint64_t>(&nobody[0]);
+    }
+    if (const int n = ++times; n <= 20) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "crash notes: caught, the game goes on. Something was thrown away while a thread asked it, %s (%d)", back ? "and was there again" : "and stayed away", n);
+        state.real->log(line);
+    }
+    return true;
+}
+
 inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     const auto& what = *info->ExceptionRecord;
     const auto at = static_cast<std::uintptr_t>(info->ContextRecord->Rip);
@@ -169,6 +208,8 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     MEMORY_BASIC_INFORMATION memory{};
     const auto wanted = what.ExceptionInformation[1];
     if (VirtualQuery(reinterpret_cast<const void*>(wanted), &memory, sizeof(memory)) && memory.State == MEM_COMMIT) return EXCEPTION_CONTINUE_SEARCH;
+    const bool passing = bridge_passing(*info->ContextRecord);
+    if (passing) return EXCEPTION_CONTINUE_EXECUTION;
     if (state.written.fetch_add(1) < 6) write_notes(what, *info->ContextRecord);
     if (state.inside.load() && state.thread.load() == GetCurrentThreadId() && state.caught.fetch_add(1) < State::kMostCaught && give_up_request(*info->ContextRecord)) {
         count_trip();

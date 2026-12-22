@@ -119,6 +119,36 @@ public:
         const auto& f = recent_[frame % recent_.size()];
         return f.frame && f.frame == frame ? &f.eyes[player] : nullptr;
     }
+    // Where a player looked from at the time of the other one's frame, going by his own frames before and after it. What
+    // the game says about P1 during P2's frames is not to be used: his camera is a little off then (11 lines, in the clip
+    // of 22 December), and his half jumped by that much. Nothing when his own last frame is not known.
+    std::optional<Eye> passing(std::uint64_t frame, int player, bool* guessed = nullptr) const {
+        const Eye* before = frame ? at(frame - 1, player) : nullptr;
+        if (static_cast<int>(frame & 1) == player) before = at(frame, player);
+        if (!before || static_cast<int>(frame & 1) == player) return before ? std::optional<Eye>(*before) : std::nullopt;
+        const auto near_enough = [](const Eye& a, const Eye& b) { return a.distance_to(b) < 3.0 && a.facing(b) > 0.8 && a.sy > 0.0 && b.sy > 0.0; };
+        if (const Eye* after = at(frame + 1, player)) return near_enough(*before, *after) ? blend(*before, *after, 0.5) : *before;
+        if (guessed) *guessed = true;
+        const Eye* earlier = frame > 3 ? at(frame - 3, player) : nullptr;
+        return earlier && near_enough(*earlier, *before) ? blend(*earlier, *before, 1.5) : *before;
+    }
+    // `part` 0 is `a`, 1 is `b`, and more goes on the same way.
+    static Eye blend(const Eye& a, const Eye& b, double part) {
+        Eye e = b;
+        const auto mix = [&](double p, double q) { return p + (q - p) * part; };
+        for (int i = 0; i < 3; ++i) e.at[i] = mix(a.at[i], b.at[i]), e.right[i] = mix(a.right[i], b.right[i]), e.up[i] = mix(a.up[i], b.up[i]);
+        e.sx = mix(a.sx, b.sx), e.sy = mix(a.sy, b.sy);
+        const auto unit = [](double* v) {
+            const double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            for (int i = 0; i < 3; ++i) v[i] /= n > 1e-9 ? n : 1.0;
+        };
+        unit(e.right);
+        const double lean = e.up[0] * e.right[0] + e.up[1] * e.right[1] + e.up[2] * e.right[2];
+        for (int i = 0; i < 3; ++i) e.up[i] -= lean * e.right[i];
+        unit(e.up);
+        for (int i = 0; i < 3; ++i) e.back[i] = e.right[(i + 1) % 3] * e.up[(i + 2) % 3] - e.right[(i + 2) % 3] * e.up[(i + 1) % 3];
+        return e;
+    }
     // The frame that was drawn with this camera. A camera that stands still fits several: the one that is due wins.
     std::optional<std::uint64_t> find(int player, const Eye& drawn) {
         const auto fits = [&](const Frame& f) {
