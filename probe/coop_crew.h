@@ -53,6 +53,7 @@ struct Job {
         int tied = 0, seconds = 0;
         bool noticed = false;
     };
+    static char grade_for(int score) { return score >= 92 ? 'S' : score >= 78 ? 'A' : score >= 60 ? 'B' : score >= 40 ? 'C' : 'D'; }
     Result finish(bool noticed, std::uint64_t tookMs) const {
         Result r;
         r.sides = sides, r.tied = tied, r.noticed = noticed;
@@ -67,7 +68,7 @@ struct Job {
         score -= std::clamp((static_cast<float>(r.seconds) / static_cast<float>(people) - 30.0f) * 0.4f, 0.0f, 15.0f);
         score += 5.0f * static_cast<float>(heads) / static_cast<float>(people);
         r.score = std::clamp(static_cast<int>(std::lround(score)), 0, 100);
-        r.grade = r.score >= 92 ? 'S' : r.score >= 78 ? 'A' : r.score >= 60 ? 'B' : r.score >= 40 ? 'C' : 'D';
+        r.grade = grade_for(r.score);
         const int a = sides[0].points(), b = sides[1].points();
         if (std::abs(a - b) >= 2) r.carried = b > a ? 1 : 0;
         return r;
@@ -149,6 +150,7 @@ public:
         return nullptr;
     }
     int delivered = 0;
+    bool holdBack = false; // Until they are home.
 
 private:
     std::vector<Item> items_;

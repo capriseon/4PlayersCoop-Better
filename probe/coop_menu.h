@@ -38,7 +38,7 @@ enum class Operation {
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
     ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
-    ToggleExtra, HouseOrder, CycleRole, CycleSharpness, CycleFrameCap
+    ToggleExtra, HouseOrder, ContractOrder, CycleRole, CycleSharpness, CycleFrameCap
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -124,6 +124,7 @@ struct View {
     coop_tactics::Switches extras{};
     coop_crew::Role role = coop_crew::Role::None;
     coop_house::Shown house;
+    coop_contract::Shown contracts;
     int sharpness = 1, frameCap = 60, splitFov = 1;
     coop_prompts::Mode prompts = coop_prompts::Mode::Automatic;
     bool holdups = true, tackles = true;
@@ -151,7 +152,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && extras == other.extras && role == other.role && house == other.house && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && extras == other.extras && role == other.role && house == other.house && contracts == other.contracts && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -386,6 +387,11 @@ public:
         crew.Submenu("Safe house", house).Tag(view.house.home ? "Home" : view.house.settled ? "Yours" : "", kStatus).Hint("Make a place your own, rest, see the board");
         coop_house::fill_page(house, view.house, [&](auto& page, const char* label, coop_house::Order order) -> auto& {
             return Button(page, label, {Operation::HouseOrder, static_cast<std::size_t>(order)});
+        });
+        auto& contracts = menu_->AddPage("Contracts");
+        crew.Submenu("Contracts", contracts).Tag(view.contracts.goal.empty() ? "" : "On", kTagOn).Hint("Somewhere to go, and a way to do it. What the place guards is yours anyway");
+        coop_contract::fill_page(contracts, view.contracts, [&](auto& page, const char* label, coop_contract::Order order) -> auto& {
+            return Button(page, label, {Operation::ContractOrder, static_cast<std::size_t>(order)});
         });
         extras(crew, coop_tactics::Place::Crew);
         Button(split, "Sharpness", {Operation::CycleSharpness})

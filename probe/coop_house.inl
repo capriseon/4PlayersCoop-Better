@@ -123,6 +123,31 @@ public:
         if (orderLines_++ < 40) shvi::api()->log(line);
     }
     bool home() const { return visit_.home; }
+    bool settled() const { return on_ && book.home; }
+    std::optional<Vec3> at() const { return settled() ? std::optional<Vec3>(Vec3{book.home->x, book.home->y, book.home->z}) : std::nullopt; }
+    void changed() { dirty_ = true; }
+    // Several things happen on coming home, and each message gets its time.
+    void say(std::string words, bool bad = false) {
+        if (said_.size() < 6) said_.push_back({std::move(words), bad});
+    }
+    // What a player asked for in the menu gets its answer at once.
+    void answer(std::string words, bool bad = false) {
+        said_.clear();
+        saidMs_ = 0;
+        say(std::move(words), bad);
+    }
+    static void sign(shvi::ui::DrawList& out, Vec3 at, const std::string& name, float d, shvi::ui::Color ink, bool aiming) {
+        float sx = 0.0f, sy = 0.0f;
+        if (!screen_coord(Vec3{at.x, at.y, at.z + 1.6f}, shvi_p2u(&sx), shvi_p2u(&sy)) || !(sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f)) return;
+        if (aiming && std::hypot((sx - 0.5f) * 1.78f, sy - 0.5f) < 0.08f) return; // Never over the crosshair.
+        const coop_style::Painter paint{out};
+        for (int row = -2; row <= 2; ++row) {
+            const float wide = 0.0034f * static_cast<float>(5 - 2 * std::abs(row)) / coop_style::kAspect;
+            paint.rect(sx - wide * 0.5f, sy + 0.0034f * static_cast<float>(row), wide, 0.0034f, ink);
+        }
+        paint.shadowed(name + "  " + coop_house::distance(d), sx, sy + 0.021f, 0.25f, coop_style::white);
+    }
+
 
     template <typename Begin>
     void update(const HouseFrame& f, std::vector<CloneSlot>& clones, Crew& crew, const Begin& begin) {
@@ -177,16 +202,6 @@ public:
 private:
     using Order = coop_house::Order;
 
-    // Several things happen on coming home, and each message gets its time.
-    void say(std::string words, bool bad = false) {
-        if (said_.size() < 6) said_.push_back({std::move(words), bad});
-    }
-    // What a player asked for in the menu gets its answer at once.
-    void answer(std::string words, bool bad = false) {
-        said_.clear();
-        saidMs_ = 0;
-        say(std::move(words), bad);
-    }
     void next_words(std::uint64_t now) {
         if (said_.empty() || !toast.empty() || (saidMs_ && now - saidMs_ < 2300)) return;
         toast = said_.front().first;
@@ -194,7 +209,6 @@ private:
         said_.erase(said_.begin());
         saidMs_ = now;
     }
-    void changed() { dirty_ = true; }
     void save(std::uint64_t now) {
         dirty_ = false;
         savedMs_ = now;
@@ -490,18 +504,6 @@ private:
         }
     }
 
-    static void sign(shvi::ui::DrawList& out, Vec3 at, const std::string& name, float d, shvi::ui::Color ink, bool aiming) {
-        float sx = 0.0f, sy = 0.0f;
-        if (!screen_coord(Vec3{at.x, at.y, at.z + 1.6f}, shvi_p2u(&sx), shvi_p2u(&sy)) || !(sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f)) return;
-        if (aiming && std::hypot((sx - 0.5f) * 1.78f, sy - 0.5f) < 0.08f) return; // Never over the crosshair.
-        const coop_style::Painter paint{out};
-        for (int row = -2; row <= 2; ++row) {
-            const float wide = 0.0034f * static_cast<float>(5 - 2 * std::abs(row)) / coop_style::kAspect;
-            paint.rect(sx - wide * 0.5f, sy + 0.0034f * static_cast<float>(row), wide, 0.0034f, ink);
-        }
-        paint.shadowed(name + "  " + coop_house::distance(d), sx, sy + 0.021f, 0.25f, coop_style::white);
-    }
-
     void board(shvi::ui::DrawList& out, const coop_split::Rect& place, float strength) const {
         namespace look = coop_style;
         const look::Painter paint{out, std::min(1.0f, strength)};
@@ -525,6 +527,16 @@ private:
         std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.races[0], book.races[1]);
         rows.push_back({"Races", words});
         rows.push_back({"P2's guns", std::to_string(book.guns.size())});
+        const auto& l = book.ledger;
+        if (l.goods) rows.push_back({"P2 carried home", std::to_string(l.goods) + (l.goods == 1 ? " thing" : " things")});
+        if (l.cars[0] || l.cars[1]) {
+            std::snprintf(words, sizeof(words), "P1 drove %d, P2 %d", l.cars[0], l.cars[1]);
+            rows.push_back({"Cars brought home", words});
+        }
+        if (l.done) {
+            std::snprintf(words, sizeof(words), "%d done, $%d on top", l.done, l.earned);
+            rows.push_back({"Contracts", words, look::good});
+        }
         constexpr float width = 0.300f, line = 0.0225f;
         const float height = 0.062f + line * static_cast<float>(rows.size());
         const float left = place.x + (place.w - width) * 0.5f, top = place.y + std::max(0.04f, place.h * 0.27f);

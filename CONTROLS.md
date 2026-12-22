@@ -102,6 +102,13 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
   - **Rest until the evening** and **Rest until the morning** put the clock at 22:00 or 7:00.
 
   Everything is kept in `coop_house.txt` next to `coop.ini`. Each part is tried by itself the first time. If the game closes then, only that part is off (`house_blip`, `house_ammo`, `house_police`, `house_clock`, `house_car` or `house_look` in `coop.ini`). Switching the safe house off and on again tries it once more.
+- **Contracts (test)**: **Crew → Contracts → Get a contract**. A contract is a place and a way to do it. Whatever the place guards is yours either way. Doing it as asked gives a small bonus on top, ten points more on the job's score, and a harder contract next time.
+  - **Where:** P1's waypoint on the map, else the place P2 marked in the last minute and a half, else a place from the book. Any group of three or more guards you pass gets in the book by itself.
+  - **What:** take out a number of guards (mark them first), P2 carries a number of things home, or bring a parked car from there home. Things and cars only come up where they have been seen.
+  - **How:** both of you take some out, unnoticed, nobody else hurt, or the car in good shape. Unnoticed means that no guard goes for either of you. A gun with a suppressor is fine.
+  - What P2 puts in his bag for a contract stays there until you are home together. Without a safe house, getting away from there is enough.
+  - If it goes wrong you keep the haul. Get more than 300 m away and the contract is on again.
+  - The bonus lies at P1's feet at home. The choice of places, the level and what you brought home are kept in `coop_house.txt`. Parts that were new when the game closed are off afterwards (`contract_people`, `contract_goods`, `contract_blip`, `contract_waypoint`).
 - **P2 limps when hurt (test)**, **Races**, and **Chaos (test)**, which is off by default.
 
 ## P1 Native Controls
