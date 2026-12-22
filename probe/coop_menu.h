@@ -1,6 +1,7 @@
 #pragma once
 
 #include <shvi/vi_ui.hpp>
+#include "coop_tactics.h"
 #include "coop_health.h"
 #include "coop_aim.h"
 #include "coop_locate.h"
@@ -32,7 +33,8 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleDirectWalk, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, ToggleHoldups, ToggleTackles
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, ToggleHoldups, ToggleTackles,
+    ToggleExtra, CycleSharpness, CycleFrameCap
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -114,7 +116,9 @@ struct View {
     coop_split::Layout splitLayout = coop_split::Layout::Sides;
     bool splitMap = true;
     int splitMouse = 100;
-    coop_scene::Mode splitWorld = coop_scene::Mode::Long;
+    coop_scene::Mode splitWorld = coop_scene::Mode::Deep;
+    coop_tactics::Switches extras{};
+    int sharpness = 1, frameCap = 60;
     bool holdups = true, tackles = true;
     bool splitAim = false, splitSharp = true, stopWarp = true, splitCar = true, splitHud = true, realGunfire = true, voice = true;
     int carPower = 0;
@@ -140,7 +144,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && extras == other.extras && sharpness == other.sharpness && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -346,7 +350,24 @@ public:
             .Hint("Two pictures while you ride together. Off: one shared camera behind the car");
         Button(split, "P2 hair fix (test)", {Operation::CycleSplitWorld})
             .Tag(coop_scene::labels[static_cast<unsigned>(view.splitWorld)], view.splitWorld == coop_scene::Mode::Off ? kTagMuted : kTagOn)
-            .Hint("For hair that floats in P2's picture. Try each way for a few seconds and keep the one where it sits right");
+            .Hint("Way 4 is known to work, but bends the sound. Ways 1, 2, 3 and 5 stop earlier: keep the first one with good hair and clean sound");
+        const auto extras = [&](auto& page, bool splitPage) {
+            for (std::size_t i = 0; i < coop_tactics::kExtras; ++i) {
+                const auto& item = coop_tactics::switches[i];
+                if (item.splitPage == splitPage)
+                    Button(page, item.label, {Operation::ToggleExtra, i}).Tag(view.extras[i] ? "On" : "Off", view.extras[i] ? kTagOn : kTagMuted).Hint(item.hint);
+            }
+        };
+        extras(split, true);
+        auto& teamwork = menu_->AddPage("Teamwork");
+        split.Submenu("Teamwork", teamwork).Hint("Compass, key hints, team messages and more");
+        extras(teamwork, false);
+        Button(split, "Sharpness", {Operation::CycleSharpness})
+            .Tag(coop_split::sharp_labels[static_cast<std::size_t>(view.sharpness)], view.sharpness ? kTagOn : kTagMuted)
+            .Hint("Brings back fine detail that upscaling softens. Costs next to nothing");
+        Button(split, "Frame rate cap (test)", {Operation::CycleFrameCap})
+            .Tag(std::to_string(view.frameCap), view.frameCap > 60 ? kTagOn : kTagMuted)
+            .Hint("Each half gets half of it. Above 60 is up to the game. Used from the next start with Play-Coop");
         Button(split, "Separate DLSS (test)", {Operation::ToggleSplitSharp})
             .Tag(view.splitSharp ? "On" : "Off", view.splitSharp ? kTagOn : kTagMuted)
             .Hint("Gives each player's picture its own DLSS and Ray Reconstruction history. Compare with it off if something smears");

@@ -1,3 +1,4 @@
+#include "../coop_tactics.h"
 #include "../story_probe.cpp"
 #include <functional>
 
@@ -2002,13 +2003,83 @@ void test_split_screen() {
             food.add(9);
             expect(food.left == Snacks::kMost && healed(100, 200) == 200 && healed(20, 200) == 120 && hungry(100, 200) && !hungry(190, 200) && !hungry(0, 200),
                    "Food heals half, never past full and never the dead.");
+            FarAway away;
+            expect(!away.update(80) && away.update(95) && away.update(75) && !away.update(60), "Far away starts and ends without flicker.");
+            expect(away.ask(1000) && !away.ask(1050) && away.ask(1100), "Ground is asked for ten times a second.");
+            expect(!away.stuck(true, 0.0f, 2000) && away.stuck(true, 0.1f, 2900) == 900 && !away.stuck(true, 5.0f, 3000) && !away.stuck(false, 0.0f, 3100),
+                   "Stuck means wanting to go and not moving.");
             Tackle dive;
             expect(dive.ready(5000) && !dive.running(5000), "A tackle is ready at first.");
             dive.startedMs = 5000;
             expect(dive.running(5500) && !dive.running(5860) && !dive.ready(6000) && dive.ready(6700), "It takes a moment, and a breath.");
-            for (const auto mode : {coop_scene::Mode::Build, coop_scene::Mode::Long, coop_scene::Mode::Early, coop_scene::Mode::Deep, coop_scene::Mode::Light, coop_scene::Mode::Off})
+using Way = coop_scene::Mode;
+            for (const auto mode : {Way::Short, Way::Middle, Way::Long, Way::Deep, Way::Script, Way::Off})
                 expect(coop_scene::parse(coop_scene::keys[static_cast<unsigned>(mode)]) == mode, "Every way is saved by its own name.");
-            expect(coop_scene::parse("full") == coop_scene::Mode::Long && coop_scene::next(coop_scene::Mode::Off) == coop_scene::Mode::Build, "Old names start over.");
+            expect(coop_scene::parse("full") == Way::Deep && coop_scene::parse("4") == Way::Deep && coop_scene::next(Way::Off) == Way::Short, "Unknown names mean the way that works.");
+            Carried ground;
+            for (int n = 0; n < 200; ++n) ground.update(30.0f * 0.016f * static_cast<float>(n), 5.0f, 1.0f, 0.016f);
+            expect(std::fabs(ground.vx - 30.0f) < 0.1f && ground.riding(true) && ground.riding(false) && ground.share() == 1.0f, "A train is noticed.");
+            ground.update(9000.0f, 5.0f, 1.0f, 0.016f);
+            expect(ground.speed() == 0.0f, "Being put somewhere else is no speed.");
+            ground = {};
+            for (int n = 0; n < 200; ++n) ground.update(5.0f * 0.016f * static_cast<float>(n), 0.0f, 1.0f, 0.016f);
+            expect(!ground.riding(false) && ground.share() == 0.0f, "Running changes nothing.");
+            using Go = Rejoin::Step;
+            Rejoin back;
+            back.start();
+            expect(back.update(true, 300, 1000) == Go::Leave && back.update(true, 300, 1100) == Go::Wait && back.update(false, 300, 1200) == Go::Move && back.update(false, 300, 1300) == Go::Wait &&
+                   back.update(false, 3, 1400) == Go::Done && !back.active(), "Out of the car, over to P1, done.");
+            back.start();
+            expect(back.update(false, 300, 1000) == Go::Move && back.update(false, 300, 2000) == Go::Move && back.update(false, 300, 3000) == Go::Move && back.update(false, 300, 4000) == Go::Failed &&
+                   !back.active(), "It gives up after three tries.");
+            Sit seat;
+            seat.start(1000);
+            expect(seat.update(false, 3000) == Sit::Step::Nothing && seat.update(true, 3100) == Sit::Step::Settled && seat.active(), "A free seat is taken.");
+            seat.start(1000);
+            expect(seat.update(false, 6100) == Sit::Step::TryGround && seat.update(false, 9000) == Sit::Step::Failed && !seat.active(), "Then the ground, then nothing.");
+        }
+        {
+            using namespace coop_tactics;
+            expect(std::fabs(*on_compass(0.5f, 0.0f, 2.0f, false) + 0.5f) < 1e-4f && !on_compass(2.0f, 0.0f, 2.0f, false) && *on_compass(2.0f, 0.0f, 2.0f, true) == -1.0f,
+                   "Left is left on the compass, and far off things stop at its ends.");
+            expect(std::fabs(*on_compass(3.1f, -3.1f, 2.0f, false)) < 0.1f && heading_to(0.0f, 1.0f) == 0.0f && heading_to(-1.0f, 0.0f) > 1.5f, "It wraps around south.");
+            Countdown count;
+            count.toggle(1000);
+            expect(std::string(count.words(1000)) == "3" && std::string(count.words(2700)) == "1" && std::string(count.words(3500)) == "GO" && !count.running(4400), "3, 2, 1, go.");
+            count.toggle(5000);
+            count.toggle(5200);
+            expect(!count.running(5200), "Pressed again, it stops.");
+            SyncShot sync;
+            sync.toggle(1000);
+            expect(!sync.update(true, false, 1100) && sync.update(true, true, 1200) && sync.update(true, false, 1300) && !sync.update(true, false, 1400) && !sync.armed(), "P2 fires once, with P1.");
+            sync.toggle(2000);
+            sync.update(false, false, 2100);
+            expect(!sync.update(false, true, 2300) && !sync.update(false, true, 2800) && !sync.armed(), "Lowering the gun calls it off.");
+            Raid raid;
+            expect(raid.update(3, 0, 0, 1000) == Raid::News::None && raid.update(2, 0, 1, 9000) == Raid::News::None && raid.update(0, 0, 2, 66000) == Raid::News::Done &&
+                   raid.summary(66000) == "All 3 down in 1:05. Nobody noticed a thing", "The last one down ends it.");
+            raid = {};
+            raid.update(2, 0, 0, 1000);
+            expect(raid.update(2, 1, 0, 2000) == Raid::News::Noticed && raid.update(2, 2, 0, 3000) == Raid::News::None, "Being noticed is said once.");
+            raid = {};
+            raid.update(1, 0, 0, 1000);
+            expect(raid.update(0, 0, 0, 2000) == Raid::News::None && !raid.startedMs, "Taking a mark away is no victory.");
+            Heal heal;
+            expect(!heal.update(40, 200, 1000) && !heal.update(40, 200, 7000) && *heal.update(40, 200, 8001) == 44 && !heal.update(44, 200, 8100), "Health waits for quiet.");
+            expect(!heal.update(30, 200, 9000) && !heal.update(30, 200, 12000) && !heal.update(120, 200, 30000), "A hit starts the wait again, and half is enough.");
+            Lure lure;
+            lure.start(0, 0, 0, 1000);
+            expect(lure.update(9.0f, 2000) == Lure::Step::Nothing && lure.update(1.0f, 3000) == Lure::Step::Look && lure.update(1.0f, 8000) == Lure::Step::Release && !lure.ready(3000) && lure.ready(8000),
+                   "He walks over, looks around and leaves.");
+            expect(detail_reach(120, 20, 60) == 220 && detail_reach(30, 28, 60) == 60 && detail_reach(9000, 10, 100) == 1500, "Detail reaches past P1.");
+            expect(next_cap(60) == 90 && next_cap(90) == 120 && next_cap(120) == 60, "The frame cap goes round.");
+            coop_split::Evener even;
+            coop_split::Thumb dim, bright;
+            dim.fill(14), bright.fill(150);
+            for (int n = 0; n < 200; ++n) even.sample(0, dim), even.sample(1, bright);
+            expect(even.curve(0) < 0.85f && even.curve(0) >= 0.70f && even.curve(1) >= 1.0f && even.curve(1) < 1.2f, "A dark half is lifted, the other barely changes.");
+            for (int n = 0; n < 200; ++n) even.sample(0, dim), even.sample(1, dim);
+            expect(even.curve(0) == 1.0f && even.curve(1) == 1.0f, "Night for both stays night.");
         }
         {
             // The first place always shows P2, as the game's own side may. The second takes turns.

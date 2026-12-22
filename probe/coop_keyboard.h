@@ -19,7 +19,7 @@ inline constexpr char direct_walk_setting[] = "keyboard_direct_walk";
 // key when they never apply at the same time, like cover and previous target.
 enum class Action {
     Forward, Back, Left, Right, Sprint, Walk, Jump, Cover, Aim, Fire, LockAim, LockFire,
-    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, Crouch, Mark, Talk, Insult, CatchUp, Help, LookAround, Eat, Count
+    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, Crouch, Mark, Talk, Insult, CatchUp, Help, LookAround, Eat, Team, Whistle, Shoulder, Lights, Sit, Count
 };
 
 struct Binding {
@@ -39,11 +39,14 @@ inline constexpr std::array<Binding, static_cast<std::size_t>(Action::Count)> de
     {"key_interact", "Pick up / hold to get up", 'E'}, {"key_vehicle", "Enter / exit vehicle", 'F'},
     {"key_next_weapon", "Next weapon (or wheel)", 0x09}, {"key_last_weapon", "Last weapon", 'X'},
     {"key_reload", "Reload", 'R'}, {"key_crouch", "Crouch (or tap Ctrl)", 'Z'},
-    {"key_mark", "Mark an enemy for the team", 0x04},
+    {"key_mark", "Mark an enemy or a place", 0x04},
     {"key_talk", "Talk (aiming: hands up!)", 'V'}, {"key_insult", "Insult (aiming: hands up!)", 'B'},
     {"key_catch_up", "Hold: catch up with P1", 'T'},
     {"key_help", "Hold: show this list", 'H'},
-    {"key_look_around", "Sprinting: look around", 0xA4}, {"key_eat", "Eat something", 'N'},
+    {"key_look_around", "Look around (sprinting) / back (car)", 0xA4}, {"key_eat", "Eat something", 'N'},
+    {"key_team", "3-2-1-go. Aiming: fire with P1", 'Y'}, {"key_whistle", "Whistle someone over", 'J'},
+    {"key_shoulder", "Camera on the other shoulder", 'K'}, {"key_lights", "Car lights off / on", 'L'},
+    {"key_sit", "Sit down", 'U'},
 }};
 
 struct NamedKey {

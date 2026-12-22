@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 // Things a keyboard player does besides walking and shooting. The engine calls are in story_probe.cpp.
 namespace coop_actions {
@@ -67,6 +68,36 @@ struct Tackle {
     bool running(std::uint64_t now) const { return startedMs && now - startedMs < kDoneMs; }
 };
 
+// The game keeps the world solid and moving around P1. Far from him a teammate stops dead unless the
+// mod asks for the ground around that teammate as well.
+struct FarAway {
+    static constexpr float kFar = 90.0f, kNear = 70.0f, kPull = 120.0f; // Metres. Pull: when T works from inside a car.
+    bool far = false;
+    std::uint64_t stuckSinceMs = 0, askedMs = 0, wokenMs = 0;
+    int logged = 0; // The last 100 m that went into the log.
+
+    bool update(float distance) {
+        if (!std::isfinite(distance)) return far;
+        far = distance > (far ? kNear : kFar);
+        if (!far) *this = {};
+        return far;
+    }
+    bool ask(std::uint64_t now) {
+        if (askedMs && now - askedMs < 100) return false;
+        askedMs = now;
+        return true;
+    }
+    // Wants to go but does not move. Returns for how long, in milliseconds.
+    std::uint64_t stuck(bool wants, float speed, std::uint64_t now) {
+        if (!wants || !(speed < 0.4f)) {
+            stuckSinceMs = 0;
+            return 0;
+        }
+        if (!stuckSinceMs) stuckSinceMs = now;
+        return now - stuckSinceMs;
+    }
+};
+
 // Food in the pocket. Two to begin with.
 struct Snacks {
     static constexpr int kMost = 5;
@@ -81,5 +112,95 @@ struct Snacks {
 // Half of the full health back.
 inline int healed(int health, int most) { return std::min(most, health + std::max(1, most / 2)); }
 inline bool hungry(int health, int most) { return health > 0 && most > 0 && health * 100 < most * 85; }
+
+// Standing on something that moves, like a train. Places in the world slide away underneath, so whatever is
+// aimed at or walked to has to be told ahead of time.
+struct Carried {
+    float x = 0.0f, y = 0.0f, z = 0.0f;    // Last position.
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f; // Metres per second.
+    bool known = false;
+
+    void update(float px, float py, float pz, float dt) {
+        const float dx = px - x, dy = py - y, dz = pz - z;
+        x = px, y = py, z = pz;
+        if (!std::exchange(known, true) || !(dt > 0.001f) || dt > 0.25f || !(std::hypot(dx, dy) < 2.0f + 95.0f * dt)) {
+            vx = vy = vz = 0.0f; // Just met, or put somewhere else.
+            return;
+        }
+        const float ease = 1.0f - std::exp(-12.0f * dt);
+        vx += (dx / dt - vx) * ease, vy += (dy / dt - vy) * ease, vz += (dz / dt - vz) * ease;
+    }
+    float speed() const { return std::hypot(vx, vy); }
+    // Nobody walks this fast with a gun up, or runs this fast without.
+    bool riding(bool aiming) const { return speed() > (aiming ? 3.6f : 9.5f); }
+    // How much of the next step to add to a camera. Nothing at walking speeds.
+    float share() const { return std::clamp((speed() - 6.0f) / 4.0f, 0.0f, 1.0f); }
+};
+
+// Back to P1. Moving a character from the script can wait forever for his own tasks to end, and the game with
+// it. So he gets a walking order that is overdue from the start: the game itself puts him at the end of it.
+struct Rejoin {
+    static constexpr std::uint64_t kLeaveMs = 1500, kArriveMs = 900;
+    static constexpr float kThere = 6.0f;
+    enum class State { Idle, Leaving, Moving } state = State::Idle;
+    enum class Step { Wait, Leave, Move, Done, Failed };
+    std::uint64_t sinceMs = 0;
+    int tries = 0;
+
+    bool active() const { return state != State::Idle; }
+    void start() { *this = {State::Leaving, 0, 0}; }
+    Step update(bool riding, float distance, std::uint64_t now) {
+        if (state == State::Leaving) {
+            if (!sinceMs) sinceMs = now;
+            if (riding) {
+                if (now - sinceMs > kLeaveMs) return finish(Step::Failed);
+                return tries++ ? Step::Wait : Step::Leave;
+            }
+            state = State::Moving;
+            sinceMs = now;
+            tries = 1;
+            return Step::Move;
+        }
+        if (distance < kThere) return finish(Step::Done);
+        if (now - sinceMs < kArriveMs) return Step::Wait;
+        if (tries >= 3) return finish(Step::Failed);
+        ++tries;
+        sinceMs = now;
+        return Step::Move;
+    }
+
+private:
+    Step finish(Step step) {
+        *this = {};
+        return step;
+    }
+};
+
+// Sitting down where the game has a place for it, or on the ground.
+struct Sit {
+    enum class State { Up, Trying, Ground, Down } state = State::Up;
+    static constexpr std::uint64_t kSeatMs = 5000, kGroundMs = 2500;
+    std::uint64_t sinceMs = 0;
+
+    enum class Step { Nothing, TryGround, Failed, Settled };
+    void start(std::uint64_t now) { state = State::Trying, sinceMs = now; }
+    void stop() { state = State::Up; }
+    bool active() const { return state != State::Up; }
+    Step update(bool seated, std::uint64_t now) {
+        if (state != State::Trying && state != State::Ground) return Step::Nothing;
+        if (seated && now - sinceMs > 400) {
+            state = State::Down;
+            return Step::Settled;
+        }
+        if (now - sinceMs < (state == State::Trying ? kSeatMs : kGroundMs)) return Step::Nothing;
+        if (state == State::Trying) {
+            state = State::Ground;
+            sinceMs = now;
+            return Step::TryGround;
+        }
+        state = State::Up;
+        return Step::Failed;
+    }
+};
 
 } // namespace coop_actions

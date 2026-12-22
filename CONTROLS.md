@@ -62,7 +62,13 @@ The game still draws one view per frame, so the two take turns. Each half update
 
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
 - **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It covers Ray Reconstruction as well, which may clean up grainy shadows and reflections now that each player has their own.
-- **P2 hair fix (test)**: detailed hair floats beside people in P2's half, because the game places it by P1's camera. **Way 1** to **Way 5** each try another moment to hand it P2's. Try each for a few seconds and keep the one where the hair sits right. It starts about ten seconds after the first split of a session.
+- **P2 hair fix (test)**: detailed hair floats beside people in P2's half, because the game places it by P1's camera. **Way 4** hands it P2's place until the next update. That is known to work, but the sound wanders between the players. **Way 1**, **Way 2** and **Way 3** give the place back after 1.5, 4 and 8 ms, **Way 5** a little later. Keep the first one with good hair and clean sound. It starts about ten seconds after the first split of a session.
+- **P2 sees everyone (test)**: also draws the people P1 is not looking at. P1's own direction is kept while he aims or shoots. Turn it off if P1's camera or steering acts up.
+- **Full detail around P2 (test)**: people, cars and textures near P2 keep their detail while P1 is somewhere else.
+- **Even out brightness**: brings the two halves closer together when one player is indoors and the other in the sun.
+- **Sharpness**: Off, Soft (default), Medium or Strong.
+- **Frame rate cap (test)**: 60, 90 or 120, used from the next start with `Play-Coop.cmd`. VODKA's own menu stops at 60. The game may not go above 60, and it is not tested there.
+- **Teamwork**: P2's compass, key hints and target info, team messages, whistling and slow healing, each with its own switch.
 - Known problem, because the game keeps one set of data for both cameras: shadows can look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower ray-traced shadow settings help.
 - **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
@@ -123,9 +129,17 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Get a copy of the gun in P1's hands | E right next to P1, if you do not have that gun |
 | Say something / insult someone | V / B |
 | Hands up! | V or B while aiming at someone. Everyone near them gives in, except armed people and whoever already fights |
-| Rob someone with their hands up | E next to them |
+| Rob someone with their hands up | E next to them, also while aiming |
 | Tackle | E while sprinting after someone, or the left mouse button with empty hands |
 | Look around while sprinting | Hold Left Alt (split screen). The character keeps running the same way |
+| Count down 3-2-1-go for both | Y |
+| Fire together with P1 | Y while aiming. The gun goes off with P1's next shot. Again calls it off |
+| Mark a place for the team | Middle mouse button with nobody under the crosshair (split screen) |
+| Whistle someone over | J. The nearest person who has not noticed the team comes to look |
+| Sit down | U, on a free seat nearby or on the ground. Move to get up |
+| Camera on the other shoulder | K (split screen) |
+| Car lights off / on, look back in a car | L / hold Left Alt (split screen) |
+| Turn a car back over | Space, once it lies still on its roof |
 | Eat a snack | N. Gives back half of full health |
 | Share food | E right next to P1, when one of you is hurt |
 | Crouch | Tap Ctrl, or Z |
@@ -139,7 +153,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Break free during a close attack | Space |
 | Enter, carjack NPC, or exit vehicle | F |
 | Get back up when downed | Hold E |
-| Catch up with P1, or get in P1's car | Hold T on foot |
+| Catch up with P1, or get in P1's car | Hold T. From inside another car only when P1 is more than 120 m away |
 | Show the key list on screen | Hold H |
 | Pause game (host fallback) | Esc or P |
 
@@ -147,7 +161,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Real gunfire.** With Infinite Ammo, teammates fire their real gun and get the round back. Turn it off with **P2-P4 real gunfire** to use plain bullets as before.
 
-**Hold-ups and tackles (test).** Turn them off under **Weapons & pickups**. People keep their hands up for about 25 seconds while the keyboard player stays near. The cash is made as a pickup at P1's feet, if the game has one. Food does not touch P1's own inventory, and the game's shops still serve P1 only.
+**Hold-ups and tackles (test).** Turn them off under **Weapons & pickups**. People keep their hands up for about 25 seconds while the keyboard player stays near. The cash is made as a pickup at P1's feet, if the game has one. On a train or in a car P1 gets it once he stands still. People who sit stay in their seats. Food does not touch P1's own inventory, and the game's shops still serve P1 only.
 
 **Getting in.** The keyboard player walks to the car and gets in like P1, breaking in when it is locked. Press F again to skip it. F at speed jumps out.
 
@@ -161,7 +175,7 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 
 **Weapon keys.** Press the same number again to step through weapons of that kind. Number keys work on foot and as a passenger.
 
-**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_talk`, `key_insult`, `key_catch_up`, `key_help`, `key_look_around`, `key_eat`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
+**Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_talk`, `key_insult`, `key_catch_up`, `key_help`, `key_look_around`, `key_eat`, `key_team`, `key_whistle`, `key_shoulder`, `key_lights`, `key_sit`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
 
 **Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 

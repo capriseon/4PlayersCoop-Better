@@ -300,6 +300,7 @@ struct CloneInput {
     bool crouchPressed = false;
     bool markPressed = false;
     bool talkPressed = false, insultPressed = false;
+    bool teamPressed = false, whistlePressed = false, shoulderPressed = false, lightsPressed = false, sitPressed = false;
     bool catchUpHeld = false;
     bool accel = false;
     bool reverse = false;
@@ -338,6 +339,7 @@ struct PendingShot {
     int health = -1;
     bool hitBefore = false;
     bool refill = false; // Infinite Ammo: the real gun fired, give the round back.
+    bool realOnly = false; // No second bullet, see settle_clone_shot.
 };
 
 struct DriverSpeed {
@@ -358,7 +360,7 @@ struct AimWalkTask {
     float pace = 1.0f;
 
     void update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, std::uint32_t currentWeapon,
-                bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace = 1.0f);
+                bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace = 1.0f, bool carried = false);
     bool forget(Ref ped);
     void release(Ref ped, bool canClear);
 };
@@ -434,7 +436,7 @@ struct CloneSlot {
     bool settlePosActive = false;
     std::uint64_t settlePosUntilMs = 0;
     std::uint32_t clipWeapon = 0;
-    PendingShot pendingShot{};
+    PendingShot pendingShot{}, checkShot{};
     int silentTriggers = 0; // Trigger pulls in a row that the engine never charged for.
     int shotsSinceReload = 0;
     int reloadCapacity = 0;
@@ -457,6 +459,10 @@ struct CloneSlot {
     std::uint64_t retryAssignedSeatAtMs = 0;
     bool prevPassengerAccel = false;
     bool cancelledAllyJack = false;
+    struct SeatLater {
+        Ref vehicle{};
+        std::uint64_t sinceMs = 0;
+    } seatLater{};
     bool walkedIn = false; // Getting in by himself, as a character whose own mind may want out again.
     bool clearedIdleAi = false;
     std::uint64_t shuffleUntilMs = 0;
@@ -471,6 +477,13 @@ struct CloneSlot {
     coop_actions::Tackle tackle{};
     Ref tackled{};
     coop_actions::Snacks snacks{};
+    coop_tactics::Heal heal{};
+    coop_actions::Sit sit{};
+    coop_actions::Rejoin rejoin{};
+    bool lightsOff = false;
+    std::uint64_t flippedMs = 0;
+    coop_actions::FarAway away{};
+    Ref farCar{};
     coop_keyboard::ManualTarget manualTarget{};
     std::uint64_t nextMouseScanMs = 0;
     std::array<std::uint32_t, 10> slotWeapon{}; // Last weapon used from each number key.
@@ -492,6 +505,8 @@ struct CloneSlot {
     bool wantsPickedUpGun = false; // Draw the next new weapon the team gets.
     coop_keyboard::Crouch crouch{};
     std::uint64_t vehicleEntryMs = 0;
+    std::uint64_t entryWatchedMs = 0, entryStillMs = 0;
+    Vec3 entrySpot{};
     std::optional<Vec3> aimPoint;     // Set while mouse aim picks a body part.
     coop_keyboard::HitMarker hitMarker{};
     coop_keyboard::HoldKey catchUp{};
@@ -1883,6 +1898,11 @@ struct CloneKeyboardEdges {
         in.helpHeld = is(Key::Help);
         in.lookAround = is(Key::LookAround);
         in.eatPressed = pressed(Key::Eat);
+        in.teamPressed = pressed(Key::Team);
+        in.whistlePressed = pressed(Key::Whistle);
+        in.shoulderPressed = pressed(Key::Shoulder);
+        in.lightsPressed = pressed(Key::Lights);
+        in.sitPressed = pressed(Key::Sit);
         for (int digit = 1; digit <= 9; ++digit) {
             if (digitsPressed & (1u << digit)) {
                 in.weaponSlot = static_cast<coop_keyboard::WeaponSlot>(digit);
@@ -3454,7 +3474,7 @@ void append_mouse_crosshair(shvi::ui::DrawList& out, const CloneSlot& c, const c
 
 void append_key_help(shvi::ui::DrawList& out, const coop_keyboard::Bindings& bindings, shvi::ui::Color accent) {
     using namespace shvi::ui;
-    constexpr float left = 0.030f, top = 0.150f, width = 0.230f, row = 0.0235f;
+    constexpr float left = 0.030f, top = 0.090f, width = 0.230f, row = 0.0235f;
     const auto rows = static_cast<float>(bindings.keys.size() + 2);
     out.push_back({DrawCmd::Rect, left, top, width, row * rows + 0.016f, {13, 14, 18, 225}, {}});
     out.push_back({DrawCmd::Rect, left, top, width, 0.003f, accent, {}});
@@ -3880,7 +3900,7 @@ class Holdups {
 public:
     static constexpr std::uint64_t kStayMs = 25000;
     struct Natives {
-        bool handsUp = false, block = false, armed = false, combat = false, money = false, pickup = false, clear = false;
+        bool handsUp = false, block = false, armed = false, combat = false, money = false, pickup = false, clear = false, scenario = false;
     };
     Natives natives{};
     bool enabled = true;
@@ -3893,15 +3913,18 @@ public:
         int gaveIn = 0;
         if (!holds(aimedAt) && !scared(aimedAt, actor, player)) return -1;
         for (const Ref person : combat_candidates(player, clones, false)) {
-            if (held_.size() >= 12) break;
+            if (held_.size() >= 8) break;
             if (holds(person) || !is_combat_candidate(person, actor, player, clones, false, true) || !A::DOES_ENTITY_EXIST(person) ||
                 (hasIsDead && A::IS_ENTITY_DEAD(person)) || valid(A::GET_VEHICLE_PED_IS_USING(person, false))) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(person, true);
             if (!finite(at) || std::fabs(at.z - center.z) > 2.5f || dist_sq(at, center) > 7.0f * 7.0f || dist_sq(at, from) > 18.0f * 18.0f ||
                 !scared(person, actor, player)) continue;
             if (natives.block) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(person, true);
-            A::TASK_HANDS_UP(person, static_cast<int>(kStayMs), actor, -1, 0);
-            held_.push_back({person, now + kStayMs, false});
+            // Whoever sits or leans somewhere stays there. Pulling people out of a seat by a new task, a whole
+            // train car at once, went wrong in the game.
+            const bool seated = natives.scenario && A::IS_PED_USING_ANY_SCENARIO(person, false);
+            if (!seated) A::TASK_HANDS_UP(person, static_cast<int>(kStayMs), actor, -1, 0);
+            held_.push_back({person, now + kStayMs, false, seated});
             ++gaveIn;
         }
         for (auto& h : held_) h.untilMs = now + kStayMs;
@@ -3918,7 +3941,13 @@ public:
                 continue;
             }
             if (there && !dead) {
-                if (natives.clear) A::CLEAR_PED_TASKS(it->person, false, false);
+                // One at a time.
+                if (now && now < nextFreeMs_) {
+                    ++it;
+                    continue;
+                }
+                nextFreeMs_ = now + 120;
+                if (natives.clear && !it->seated) A::CLEAR_PED_TASKS(it->person, true, true);
                 if (natives.block) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(it->person, false); // Now he runs for it.
             }
             it = held_.erase(it);
@@ -3931,7 +3960,7 @@ public:
         for (const auto& h : held_) {
             if (h.robbed || !A::DOES_ENTITY_EXIST(h.person)) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(h.person, true);
-            if (finite(at) && dist_sq(at, from) < 1.9f * 1.9f) return h.person;
+            if (finite(at) && dist_sq(at, from) < 2.8f * 2.8f) return h.person;
         }
         return {};
     }
@@ -3966,8 +3995,9 @@ private:
     struct Held {
         Ref person;
         std::uint64_t untilMs;
-        bool robbed;
+        bool robbed, seated;
     };
+    std::uint64_t nextFreeMs_ = 0;
     bool holds(Ref person) const {
         return std::any_of(held_.begin(), held_.end(), [&](const Held& h) { return same(h.person, person); });
     }
@@ -4214,7 +4244,7 @@ void AimWalkTask::release(Ref ped, bool canClear) {
 }
 
 void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, std::uint32_t currentWeapon,
-                         bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace) {
+                         bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace, bool carried) {
     if (!finite(origin) || !finite(aim)) return;
     if (valid(actor) && !same(actor, ped)) *this = {};
     if (now < retryAt) return;
@@ -4228,7 +4258,8 @@ void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, st
                            : Vec3{origin.x + aimOffset.x / aimLength * 20.0f, origin.y + aimOffset.y / aimLength * 20.0f, origin.z};
     const Vec3 aimSample = valid(lock) || moving ? aim : aimOffset;
     const bool goalMoved = moving && std::fabs(go.x - goal.x) + std::fabs(go.y - goal.y) > 1.0f;
-    if (valid(actor) && same(target, lock) && walking == moving && weapon == currentWeapon && instant == instantAim &&
+    // On a train the place aimed at stays behind, so it has to be told again and again.
+    if (!(carried && now - issuedAt >= 200) && valid(actor) && same(target, lock) && walking == moving && weapon == currentWeapon && instant == instantAim &&
         (!moving || pace == movePace) &&
         !goalMoved && !aim_task_moved(aimSample, point, instantAim && valid(lock)) &&
         (!moving || now - issuedAt < walkRefreshMs)) return;
@@ -4555,6 +4586,30 @@ bool native_hit(Ref actor, const PendingShot& shot) {
     return !dispatched() || health < shot.health;
 }
 
+// Did the real bullet reach whoever was right under the crosshair? The game takes a few frames to say so.
+// If it missed him at close range all the same, he takes the damage without a second bullet: those were in
+// the air during several crashes.
+void settle_clone_shot(CloneSlot& c, bool hasDamage, bool hasSightTo, std::uint64_t now) {
+    if (!c.checkShot.type || now - c.lastShotMs < 130) return;
+    const auto shot = c.checkShot;
+    c.checkShot = {};
+    if (!hasDamage || !valid(shot.target) || !A::DOES_ENTITY_EXIST(shot.target) || A::IS_ENTITY_DEAD(shot.target) || !dispatched()) return;
+    const int health = A::GET_ENTITY_HEALTH(shot.target);
+    const bool hit = health < shot.health || (!shot.hitBefore && A::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(shot.target, c.actor, true, true));
+    static int real = 0, helped = 0;
+    if (hit) {
+        ++real;
+    } else if (health > 0 && (!hasSightTo || A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(c.actor, shot.target, true, true))) {
+        ++helped;
+        A::APPLY_DAMAGE_TO_PED(shot.target, 35, 0, c.actor, false, shot.weapon);
+    }
+    if ((real + helped) % 10 == 1) {
+        char line[96];
+        std::snprintf(line, sizeof(line), "story_probe: P2's shots at people: %d hit by themselves, %d needed help", real, helped);
+        shvi::api()->log(line);
+    }
+}
+
 void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint64_t now) {
     const auto shot = c.pendingShot;
     if (!shot.type) return;
@@ -4565,13 +4620,14 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
     if (shot.refill && next >= 0 && next < shot.before) {
         A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
         c.silentTriggers = 0;
-        if (native_hit(c.actor, shot)) {
+        if (shot.realOnly || native_hit(c.actor, shot)) {
             outcome = "real gun";
         } else if (emit_clone_ray(c.actor, shot.weapon, shot.ray)) {
             outcome = "real gun, assisted";
             const int after = ammo_stock(c.actor, shot.type);
             if (after >= 0 && after < shot.before) A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
         }
+        if (shot.realOnly) c.checkShot = shot;
     } else if (shot.refill && now - c.lastShotMs < 250) {
         c.pendingShot = shot; // The charge arrives a little later than the shot.
         return;
@@ -4586,7 +4642,10 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
         // Consume the pending request before dispatch. One native debit
         // authorizes one original volley, including the last round at zero.
         if (valid(shot.ray.vehicle) && c.reloadCapacity && c.clipWeapon == shot.weapon) ++c.shotsSinceReload;
-        if (native_hit(c.actor, shot)) {
+        if (shot.realOnly) {
+            outcome = "real gun";
+            c.checkShot = shot;
+        } else if (native_hit(c.actor, shot)) {
             outcome = "suppressed";
         } else if (emit_clone_ray(c.actor, shot.weapon, shot.ray)) {
             outcome = "assisted";
@@ -4615,7 +4674,7 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
 void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std::uint64_t now,
                        bool hasWpnGroup, bool hasMaxClip, bool hasReload, bool hasWpnEnt,
                        bool hasShootIgnore, bool hasShootBullet, AmmoNatives ammo, bool infinite, Ref target = {},
-                       Ref vehicle = {}, bool omitOwner = false, bool realGun = false) {
+                       Ref vehicle = {}, bool omitOwner = false, bool realGun = false, bool realOnly = false) {
     const bool vehicleShot = valid(vehicle);
     if (c.pendingShot.type || !weaponHash || now < c.reloadUntilMs || !finite(aimPos)) return;
     if ((!hasShootIgnore && !hasShootBullet) || (!infinite && (!ammo.read || !ammo.trigger))) return;
@@ -4680,6 +4739,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
                     hasShootIgnore, hasShootBullet, vehicle, omitOwner};
         shot.target = target;
         shot.infinite = shot.refill = refill;
+        shot.realOnly = realOnly;
         if (valid(target) && ammo.damageSource) {
             shot.health = A::GET_ENTITY_HEALTH(target);
             if (!dispatched()) return;
@@ -4954,6 +5014,137 @@ void append_health_hud(shvi::ui::DrawList& out, const PlayerIndicators& players,
 }
 
 // One player's health and ammo in split screen. It fades out while nothing changes.
+// The strip at the top of P2's half: where he looks, and where everything is.
+struct CompassMark {
+    float heading;
+    shvi::ui::Color color;
+    std::string label;
+};
+void append_compass(shvi::ui::DrawList& out, const coop_split::Rect& s, float facing, const std::vector<CompassMark>& items) {
+    using namespace shvi::ui;
+    constexpr float span = 2.6f;
+    const float mid = s.x + s.w * 0.5f, half = std::min(s.w * 0.30f, 0.17f), y = s.y + s.h * 0.030f;
+    out.push_back({DrawCmd::Rect, mid - half, y + 0.0205f, half * 2.0f, 0.0012f, {240, 242, 246, 70}, {}});
+    out.push_back({DrawCmd::Rect, mid - 0.0006f, y + 0.0170f, 0.0012f, 0.0080f, {240, 242, 246, 230}, {}});
+    constexpr const char* names[]{"N", "NW", "W", "SW", "S", "SE", "E", "NE"}; // Headings grow to the left.
+    for (int i = 0; i < 16; ++i) {
+        const auto at = coop_tactics::on_compass(static_cast<float>(i) * coop_tactics::kPi / 8.0f, facing, span, false);
+        if (!at) continue;
+        const auto fade = static_cast<unsigned char>(210.0f * (1.0f - std::fabs(*at) * 0.75f));
+        if (i % 2) out.push_back({DrawCmd::Rect, mid + *at * half - 0.0004f, y + 0.0165f, 0.0008f, 0.0040f, {240, 242, 246, fade}, {}});
+        else out.push_back({DrawCmd::Text, mid + *at * half, y, 0, 0, {240, 242, 246, fade}, names[i / 2], i % 4 ? 0.22f : 0.27f, i % 4 ? font::Regular : font::Bold, Align::Center});
+    }
+    for (const auto& item : items) {
+        const auto at = coop_tactics::on_compass(item.heading, facing, span, true);
+        if (!at) continue;
+        const float x = mid + *at * half;
+        for (int row = 0; row < 3; ++row) { // A small arrow under the line.
+            const float width = 0.0016f + 0.0022f * static_cast<float>(row);
+            out.push_back({DrawCmd::Rect, x - width * 0.5f, y + 0.0235f + 0.0022f * static_cast<float>(row), width, 0.0024f, item.color, {}});
+        }
+        if (!item.label.empty()) out.push_back({DrawCmd::Text, x, y + 0.0300f, 0, 0, item.color, item.label, 0.21f, font::Bold, Align::Center});
+    }
+}
+void append_ping(shvi::ui::DrawList& out, const coop_tactics::Ping& ping, Vec3 from, std::uint64_t now, bool aiming = false) {
+    using namespace shvi::ui;
+    if (!ping.shown(now) || !finite(from)) return;
+    float sx = 0.0f, sy = 0.0f;
+    if (!screen_coord(Vec3{ping.x, ping.y, ping.z + 0.6f}, shvi_p2u(&sx), shvi_p2u(&sy)) || !(sx > 0.0f && sx < 1.0f && sy > 0.0f && sy < 1.0f)) return;
+    if (aiming && std::hypot((sx - 0.5f) * 1.78f, sy - 0.5f) < 0.06f) return; // Never over the crosshair.
+    const auto alpha = static_cast<unsigned char>(245.0f * ping.strength(now));
+    const Color ink{96, 220, 255, alpha};
+    constexpr float dot = 0.0036f, aspect = 16.0f / 9.0f;
+    for (int row = -3; row <= 3; ++row) {
+        const float width = dot * static_cast<float>(7 - 2 * std::abs(row)) / aspect;
+        out.push_back({DrawCmd::Rect, sx - width * 0.5f, sy + dot * static_cast<float>(row), width, dot, ink, {}});
+    }
+    char words[24];
+    std::snprintf(words, sizeof(words), "%.0f m", std::sqrt(dist_sq(from, Vec3{ping.x, ping.y, ping.z})));
+    out.push_back({DrawCmd::Text, sx, sy + 0.017f, 0, 0, ink, words, 0.25f, font::Bold, Align::Center});
+}
+
+// The game picks how much of everything to keep and draw by the distance to P1. This makes up for it
+// around P2, and checks what the game thinks can be seen.
+struct DetailKeeper {
+    struct Natives {
+        bool area = false, reach = false, carReach = false, onScreen = false;
+    } natives;
+    std::uint64_t nextMs = 0;
+    bool areaSet = false, told = false;
+    std::vector<Ref> around; // People near P2.
+    int seen[2][2]{};        // [before P2's frame][on screen or not], for people only P2 can see.
+    bool reported = false;
+
+    void stop() {
+        if (std::exchange(areaSet, false) && natives.area) A::CLEAR_HD_AREA();
+        around.clear();
+    }
+    void recount() {
+        std::memset(seen, 0, sizeof(seen));
+        reported = false;
+    }
+    void update(bool on, const coop_split::View& p1, const coop_split::View& p2, Vec3 at, Ref self, Ref player, std::uint64_t now) {
+        if (now < nextMs || !finite(at)) return;
+        nextMs = now + 500;
+        const Vec3 eye1{p1.position.x, p1.position.y, p1.position.z}, eye2{p2.position.x, p2.position.y, p2.position.z};
+        const bool apart = dist_sq(eye1, eye2) > 14.0f * 14.0f;
+        around.clear();
+        int changed = 0, first = 0, wanted = 0;
+        const auto care = [&](std::uint32_t kind, float radius) {
+            std::array<Ref, 128> things{};
+            const int count = std::clamp(shvi::world_get_all(kind, things.data(), static_cast<int>(things.size())), 0, static_cast<int>(things.size()));
+            for (int i = 0; i < count; ++i) {
+                const Ref thing = things[i];
+                if (!valid(thing) || same(thing, self) || same(thing, player)) continue;
+                const Vec3 there = A::GET_ENTITY_COORDS(thing, true);
+                if (!finite(there) || dist_sq(there, at) > radius * radius) continue;
+                if (kind == SHVI_ENTITY_PED) around.push_back(thing);
+                if (!on || !apart || !natives.reach || changed >= 24) continue;
+                const float toP1 = std::sqrt(dist_sq(there, eye1)), toP2 = std::sqrt(dist_sq(there, eye2));
+                const int now_ = A::GET_ENTITY_LOD_DIST(thing), want = coop_tactics::detail_reach(toP1, toP2, now_);
+                if (dispatched() && now_ >= 0 && now_ < 5000 && want > now_ + 10) {
+                    A::SET_ENTITY_LOD_DIST(thing, want);
+                    if (!changed++) first = now_, wanted = want;
+                }
+                if (kind == SHVI_ENTITY_VEHICLE && natives.carReach && toP1 > toP2 + 8.0f)
+                    A::SET_VEHICLE_LOD_MULTIPLIER(thing, std::clamp(toP1 / std::max(toP2, 5.0f), 1.0f, 5.0f));
+            }
+        };
+        care(SHVI_ENTITY_PED, 70.0f);
+        if (on && apart) care(SHVI_ENTITY_VEHICLE, 110.0f);
+        if (natives.area && on && apart) {
+            A::SET_HD_AREA(at, 45.0f);
+            areaSet = true;
+        } else if (std::exchange(areaSet, false) && natives.area) {
+            A::CLEAR_HD_AREA();
+        }
+        if (changed && !std::exchange(told, true)) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "story_probe: detail around P2: %d things reach further now, the first from %d to %d m", changed, first, wanted);
+            shvi::api()->log(line);
+        }
+    }
+    // Does the game make people ready to be drawn that only P2 looks at?
+    void watch(const coop_split::View& p1, const coop_split::View& p2, bool nextIsP2, bool seesAll) {
+        if (reported || !natives.onScreen) return;
+        const auto shows = [](const coop_split::View& view, Vec3 at, float left, float right) {
+            float x = 0.0f, y = 0.0f;
+            return view.project({at.x, at.y, at.z}, x, y) && x > left && x < right && y > 0.02f && y < 0.98f;
+        };
+        for (const Ref ped : around) {
+            const Vec3 at = A::GET_ENTITY_COORDS(ped, true);
+            if (!finite(at) || !shows(p2, at, 0.30f, 0.70f) || shows(p1, at, -0.25f, 1.25f)) continue;
+            ++seen[nextIsP2][A::IS_ENTITY_ON_SCREEN(ped) ? 1 : 0];
+        }
+        const int before2 = seen[1][0] + seen[1][1], before1 = seen[0][0] + seen[0][1];
+        if (before1 < 300 || before2 < 300) return;
+        reported = true;
+        char line[160];
+        std::snprintf(line, sizeof(line), "story_probe: people only P2 can see count as on screen %d%% of the time after P1's frames and %d%% after his (sees everyone %s)",
+                      seen[1][1] * 100 / before2, seen[0][1] * 100 / before1, seesAll ? "on" : "off");
+        shvi::api()->log(line);
+    }
+};
 struct QuietHud {
     float shown = 0.0f, last = -1.0f, hurt = 0.0f;
     std::string ammo;
@@ -5633,9 +5824,14 @@ void run(void*) {
         std::array<QuietHud, 2> hud{};
         bool cleanHud = true;
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
-        coop_scene::Mode world = coop_scene::Mode::Long;
+        coop_scene::Mode world = coop_scene::Mode::Deep;
+        int sharpness = 1;
+        bool seeTried = false, detailTried = false, detailOn = false;
+        std::uint64_t p1BusyUntilMs = 0;
+        coop_actions::Carried carried{}, p1Carried{};
         coop_actions::FreeLook freeLook{};
         bool lookHeld = false;
+        std::uint64_t crashSinceMs = 0;
         bool worldTried = false;
         std::uint64_t worldAtMs = 0; // When P2's place in the world starts for the first time.
         std::uint64_t liveSinceMs = 0, slowUntilMs = 0, frames = 0, wheelSinceMs = 0, kickedMs = 0;
@@ -5648,6 +5844,27 @@ void run(void*) {
     split.autoAim = coop_setting_is(coopIni, coop_split::aim_setting, "on");
     split.cleanHud = !coop_setting_is(coopIni, coop_split::hud_setting, "off");
     split.sameCar = !coop_setting_is(coopIni, coop_split::car_setting, "off");
+    split.sharpness = coop_split::parse_sharpness(load_coop_setting(coopIni, coop_split::sharp_setting));
+    int frameCap = coop_setting_is(coopIni, coop_tactics::cap_setting, "120") ? 120 : coop_setting_is(coopIni, coop_tactics::cap_setting, "90") ? 90 : 60;
+    using coop_tactics::Extra;
+    coop_tactics::Switches extras{};
+    for (std::size_t i = 0; i < extras.size(); ++i) extras[i] = !coop_setting_is(coopIni, coop_tactics::switches[i].setting, "off");
+    const auto extra = [&extras](Extra e) { return extras[coop_tactics::at(e)]; };
+    coop_tactics::Countdown countdown;
+    coop_tactics::SyncShot syncShot;
+    coop_tactics::Ping ping;
+    coop_tactics::Raid raid;
+    coop_tactics::Lure lure;
+    Ref lured{};
+    bool whistleTried = false, sitGround = true;
+    int owedCash = 0;
+    std::uint64_t owedSinceMs = 0;
+    struct {
+        std::string words;
+        std::uint64_t untilMs = 0;
+        bool bad = false;
+    } toast;
+    DetailKeeper detail;
     int carPower = 0;
     for (const int percent : {15, 30, 50})
         if (coop_setting_is(coopIni, "p2_car_power", std::to_string(percent).c_str())) carPower = percent;
@@ -5730,7 +5947,6 @@ void run(void*) {
     const bool hasKeepTask      = has("SET_PED_KEEP_TASK");
     const bool hasStand         = has("TASK_STAND_STILL");
     const bool hasClearTask     = has("CLEAR_PED_TASKS");
-    const bool hasClearTaskImm  = has("CLEAR_PED_TASKS_IMMEDIATELY");
     const bool hasWalkTask      = has("TASK_GO_TO_COORD_ANY_MEANS");
     const bool hasStraightWalkTask = has("TASK_GO_STRAIGHT_TO_COORD");
     const bool hasJump          = has("TASK_JUMP");
@@ -5748,7 +5964,7 @@ void run(void*) {
     const bool hasVehTempAction = has("TASK_VEHICLE_TEMP_ACTION");
     const bool hasSteerBias     = has("SET_VEHICLE_STEER_BIAS");
     const bool hasVehicleControlFloat = has("_0x67ECBD982B3D09A5");
-    const bool hasVehFwdSpeed   = has("SET_VEHICLE_FORWARD_SPEED");
+    [[maybe_unused]] const bool hasVehFwdSpeed   = has("SET_VEHICLE_FORWARD_SPEED");
     const bool hasGetSeat       = has("GET_PED_IN_VEHICLE_SEAT");
     const bool hasSeatFree      = has("IS_VEHICLE_SEAT_FREE");
     const bool hasMaxPass       = has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS");
@@ -5764,10 +5980,9 @@ void run(void*) {
     const bool hasBonePos       = has("GET_WORLD_POSITION_OF_ENTITY_BONE");
     const bool canBoardAsPassenger = hasInVeh && hasGetSeat && hasClearTask && hasMaxPass &&
         has("SET_PED_INTO_VEHICLE");
-    const auto cancel_vehicle_entry = [hasClearTaskImm](Ref actor) {
-        if (hasClearTaskImm) A::CLEAR_PED_TASKS_IMMEDIATELY(actor, true, true);
-        else A::CLEAR_PED_TASKS(actor, true, true);
-    };
+    // Never CLEAR_PED_TASKS_IMMEDIATELY: halfway through a door or a carjacking it breaks the game's own
+    // update, which then hangs or crashes.
+    const auto cancel_vehicle_entry = [](Ref actor) { A::CLEAR_PED_TASKS(actor, true, true); };
     const bool hasLookBehind    = has("IS_GAMEPLAY_CAM_LOOKING_BEHIND");
     const bool hasIsDead        = has("IS_ENTITY_DEAD");
     const bool hasPedDead       = has("IS_PED_DEAD_OR_DYING");
@@ -5900,6 +6115,7 @@ void run(void*) {
         if (!std::exchange(split.running, false)) return;
         coop_split::Sharpen(false);
         coop_split::Stop();
+        detail.stop();
         coop_input::ReleaseMouseLook();
         // The shared camera picks up from wherever P1 is looking now.
         coopCam.hasPose = false;
@@ -6101,11 +6317,28 @@ void run(void*) {
     voice.canPrepare = has("_CREATE_NEW_SCRIPTED_PED_AMBIENT_SPEECH") && has("_PLAY_SOUND_FROM_SCRIPTED_PED_AMBIENT_SPEECH");
     Holdups holdups;
     holdups.natives = {has("TASK_HANDS_UP"), hasBlockAI, has("IS_PED_ARMED"), hasPedInCombat, has("GET_PED_MONEY") && has("SET_PED_MONEY"),
-                       has("CREATE_PICKUP") && has("DOES_PICKUP_EXIST"), hasClearTask};
+                       has("CREATE_PICKUP") && has("DOES_PICKUP_EXIST"), hasClearTask, has("IS_PED_USING_ANY_SCENARIO")};
     holdups.enabled = !coop_setting_is(coopIni, coop_actions::holdup_setting, "off");
     bool tackles = !coop_setting_is(coopIni, coop_actions::tackle_setting, "off"), tackleTried = false, holdupTried = false;
     const TackleNatives tackleNatives{hasJump, has("TASK_KNOCKED_OUT"), hasApplyForce, has("SET_PED_CAN_RAGDOLL"), hasApplyDmg, hasHeading};
-    const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH");
+    const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
+    const bool hasLoadGround = has("SET_ENTITY_LOAD_COLLISION_FLAG"), hasMoreGround = has("REQUEST_ADDITIONAL_COLLISION_AT_COORD"),
+        hasGround = has("REQUEST_COLLISION_AT_COORD"), hasGroundCheck = has("HAS_COLLISION_LOADED_AROUND_ENTITY"),
+        hasWaitCheck = has("IS_ENTITY_WAITING_FOR_WORLD_COLLISION"), hasWake = has("ACTIVATE_PHYSICS"),
+        hasCarLod = has("SET_VEHICLE_LOD_MULTIPLIER"), hasGroundCar = has("SET_VEHICLE_ON_GROUND_PROPERLY");
+    detail.natives = {has("SET_HD_AREA") && has("CLEAR_HD_AREA"), hasLodDist && has("GET_ENTITY_LOD_DIST"), hasCarLod, has("IS_ENTITY_ON_SCREEN")};
+    const bool hasLights = has("SET_VEHICLE_LIGHTS"), hasUpside = has("IS_ENTITY_UPSIDEDOWN"), hasShootingCheck = has("IS_PED_SHOOTING"),
+        hasPadValue = has("GET_CONTROL_NORMAL");
+    const bool hasSeats = has("TASK_USE_NEAREST_SCENARIO_TO_COORD") && has("IS_PED_USING_ANY_SCENARIO") && hasClearTask,
+        hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
+    for (std::size_t i = 0; i < extras.size(); ++i) {
+        const auto& item = coop_tactics::switches[i];
+        if (lastTrial != item.setting) continue;
+        extras[i] = false;
+        save_coop_setting(coopIni, item.setting, "off");
+        set_status((std::string(item.label) + " was starting when the game closed, so it is now off").c_str());
+        api->log((std::string("story_probe: the game closed while this was starting, so it is now off: ") + item.label).c_str());
+    }
     if (lastTrial == coop_actions::holdup_setting) {
         holdups.enabled = false;
         save_coop_setting(coopIni, coop_actions::holdup_setting, "off");
@@ -6706,6 +6939,9 @@ void run(void*) {
                 view.splitSharp = split.sharp;
                 view.stopWarp = split.stopWarp;
                 view.splitWorld = split.world;
+                view.extras = extras;
+                view.sharpness = split.sharpness;
+                view.frameCap = frameCap;
                 view.holdups = holdups.enabled;
                 view.tackles = tackles;
                 view.splitProblem = split.problem;
@@ -6960,6 +7196,27 @@ void run(void*) {
                         split.sharp = !split.sharp;
                         if (!save_coop_setting(coopIni, coop_dlss::setting, split.sharp ? "on" : "off"))
                             set_status("Separate DLSS changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleExtra: {
+                        const std::size_t index = command->slot;
+                        if (index >= extras.size()) break;
+                        extras[index] = !extras[index];
+                        detail.recount();
+                        split.seeTried |= index == coop_tactics::at(Extra::SeeEveryone); // Picked by hand: at once.
+                        split.detailTried |= index == coop_tactics::at(Extra::KeepDetail);
+                        if (!save_coop_setting(coopIni, coop_tactics::switches[index].setting, extras[index] ? "on" : "off"))
+                            set_status("Setting changed, save failed");
+                        break;
+                    }
+                    case coop_menu::Operation::CycleSharpness:
+                        split.sharpness = (split.sharpness + 1) % static_cast<int>(coop_split::sharp_keys.size());
+                        if (!save_coop_setting(coopIni, coop_split::sharp_setting, coop_split::sharp_keys[static_cast<std::size_t>(split.sharpness)]))
+                            set_status("Sharpness changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleFrameCap:
+                        frameCap = coop_tactics::next_cap(frameCap);
+                        set_status(save_coop_setting(coopIni, coop_tactics::cap_setting, std::to_string(frameCap).c_str())
+                                       ? "Frame rate cap: used from the next start" : "Frame rate cap changed, save failed");
                         break;
                     case coop_menu::Operation::CycleSplitWorld:
                         split.world = coop_scene::next(split.world);
@@ -7893,10 +8150,15 @@ void run(void*) {
         const auto reunite_clone = [&](CloneSlot& c) {
             const Vec3 target = spot_near_player(player, hasForward, static_cast<int>(c.slotId));
             if (!finite(target)) return false;
-            if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
-            teleport_ped_safe(c.actor, target);
-            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
-            if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
+            if (canWalkDirect) {
+                c.rejoin.start();
+                c.sit.stop();
+            } else {
+                if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
+                teleport_ped_safe(c.actor, target);
+                lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
+            }
             c.wasMoving = false;
             c.wasInVeh = false;
             c.wasAiming = false;
@@ -8229,6 +8491,14 @@ void run(void*) {
         const bool cinematicView = (hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING()) ||
             (hasIdleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
         const bool normalView = gameplayView || cinematicView;
+        // The game's crash camera is P1's alone. It is no reason to take P2's picture away.
+        const bool crashView = split.live && playerInVeh && hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING();
+        if (!crashView) split.crashSinceMs = 0;
+        else if (!split.crashSinceMs) {
+            split.crashSinceMs = tNow;
+            api->log("story_probe: P1's crash camera, both pictures stay");
+        }
+        const bool splitView = (gameplayView && !cinematicView) || (crashView && tNow - split.crashSinceMs < 8000);
         const bool sharedVehicle = coopCam.selected && allInSameVeh && !(split.running && split.sameCar);
         const bool cameraReady = coopCam.selected && tNow >= recovery.cameraAt && finite(ppos) &&
             (clones.empty() || groupPositions.size() >= 2);
@@ -8298,7 +8568,7 @@ void run(void*) {
                 split.noticeUntilMs = tNow + 7000;
                 api->log("story_probe: split screen needs exactly one other player, on keyboard and mouse");
             }
-            wantSplit = wanted && keyboardP2 && placed && gameplayView && !cinematicView && !protDeadNow && !navigating &&
+            wantSplit = wanted && keyboardP2 && placed && splitView && !protDeadNow && !navigating &&
                 !appearanceRequest && !g_demoTarget && (split.sameCar || !allInSameVeh) && tNow >= recovery.cameraAt &&
                 hasCamCoord && hasCamRot && hasCamFov && hasForward && coop_input::GameHasFocus() &&
                 (!hasScreenFade || A::IS_SCREEN_FADED_IN()) &&
@@ -8337,6 +8607,11 @@ void run(void*) {
                     group == joaat("GROUP_PISTOL") ? 0.9f : group == joaat("GROUP_SMG") ? 0.35f : 0.5f;
                 split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
             }
+            const auto kind = hasWpnGroup && is_firearm_weapon(c.lastEquippedWeapon) ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
+            const auto gun = kind == joaat("GROUP_SNIPER") ? coop_tactics::Gun::Sniper : kind == joaat("GROUP_RIFLE") ? coop_tactics::Gun::Rifle : coop_tactics::Gun::Other;
+            split.camera.aimFov = coop_tactics::aim_fov(gun, coop_split::FollowCamera::kAimFov);
+            split.camera.aimDistance = coop_tactics::aim_distance(gun);
+            split.camera.drop = !riding && (c.crouch.on || (c.cover.active && c.cover.manual)) ? 0.34f : 0.0f;
             split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
             split.freeLook.update(split.lookHeld && c.wasMoving && !riding, aiming || riding,
                                   split.camera.yaw, split.camera.pitch, dt);
@@ -8351,6 +8626,8 @@ void run(void*) {
                 }
             }
             const Vec3 at = clonePositions[0];
+            split.carried.update(at.x, at.y, at.z, dt);
+            split.p1Carried.update(ppos.x, ppos.y, ppos.z, dt);
             split.p2 = split.camera.place({at.x, at.y, at.z}, riding, aiming, dt, wide, look.aspect,
                 [&](coop_split::Point3 from, coop_split::Point3 to) {
                     return traversalNatives.probe ? probe_free(carrier, from, to, 1 | 16) : 1.0f;
@@ -8378,6 +8655,20 @@ void run(void*) {
                     }
                 }
                 coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
+                // The same for these two, one after the other.
+                const auto turn_on = [&](bool& tried, Extra which, std::uint64_t slot) {
+                    if (tried || !extra(which) || tNow - split.liveSinceMs < slot * (TrialMark::kSurvivedMs + 500)) return;
+                    tried = true;
+                    trial.begin(coop_tactics::switches[coop_tactics::at(which)].setting, tNow);
+                };
+                turn_on(split.seeTried, Extra::SeeEveryone, 2);
+                turn_on(split.detailTried, Extra::KeepDetail, 3);
+                const bool seesAll = split.seeTried && extra(Extra::SeeEveryone);
+                coop_split::SeeEveryone(seesAll);
+                // At driving speed the game has enough to load already.
+                const bool rushing = std::max(split.carried.speed(), split.p1Carried.speed()) > 12.0f;
+                detail.update(split.detailTried && extra(Extra::KeepDetail) && !rushing, split.p1, split.p2, clonePositions[0], c.actor, player, tNow);
+                detail.watch(split.p1, split.p2, coop_split::NextIsP2(), seesAll);
                 // Each player gets every other frame. Say it once if that is a slideshow.
                 ++split.frames;
                 if (!split.slowSaid && tNow - split.liveSinceMs >= 10000) {
@@ -8638,13 +8929,25 @@ void run(void*) {
             const auto change = marks.toggle(person.lo, person.hi);
             return change == Change::Added ? "Marked" : change == Change::Removed ? "Mark removed" : "Too many marks";
         };
+        int fallen = 0;
         marks.update(tNow, [&](coop_marks::Mark& mark) {
             const Ref person{mark.lo, mark.hi};
-            if (!A::DOES_ENTITY_EXIST(person) || (hasIsDead && A::IS_ENTITY_DEAD(person))) return false;
+            if (!A::DOES_ENTITY_EXIST(person)) return false;
+            if (hasIsDead && A::IS_ENTITY_DEAD(person)) {
+                ++fallen;
+                return false;
+            }
             mark.alert = hasPedInCombat && (A::IS_PED_IN_COMBAT(person, player) ||
                 std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) { return A::IS_PED_IN_COMBAT(person, c.actor); }));
             return true;
         });
+        using News = coop_tactics::Raid::News;
+        if (const auto news = raid.update(static_cast<int>(marks.marks().size()), marks.alerted(), fallen, tNow); news == News::Noticed) {
+            toast = {"They know you are here!", tNow + 2600, true};
+        } else if (news == News::Done) {
+            toast = {raid.summary(tNow), tNow + 6000, false};
+            raid = {};
+        }
         if (canAim && coopCam.active) {
             // Suppress native aim/attack inputs & player firing while Dynamic camera is active:
             // eliminates the white center crosshair, stops the native aim cam from pointing at the sky,
@@ -8918,6 +9221,16 @@ void run(void*) {
             return find_mouse_target(mouse, {}, c.actor, at, 80.0f, player, clones, hasIsDead, friendlyFireEnabled, hasHumanPed, false, 0.025f);
         };
         voice.update(tNow);
+        if (owedCash && !playerInVeh && !protDeadNow && finite(ppos) && split.live && split.p1Carried.known && split.p1Carried.speed() < 2.5f) {
+            if (!owedSinceMs) owedSinceMs = tNow;
+            if (tNow - owedSinceMs > 1200) {
+                holdups.pay(ppos, std::exchange(owedCash, 0));
+                toast = {"The money is at P1's feet", tNow + 3000, false};
+                owedSinceMs = 0;
+            }
+        } else {
+            owedSinceMs = 0;
+        }
         if (holdups.count()) {
             const auto boss = std::find_if(clones.begin(), clones.end(), [&](const auto& c) { return activeDevice(c) == InputDevice::Keyboard; });
             holdups.update(boss != clones.end() && A::DOES_ENTITY_EXIST(boss->actor) ? A::GET_ENTITY_COORDS(boss->actor, true) : ppos, hasIsDead, tNow);
@@ -8958,12 +9271,98 @@ void run(void*) {
                 mood == Voice::Mood::Friendly && !std::exchange(silentSaid, true))
                 show_notice(c, "This character has nothing to say", tNow);
         }
+        // Things only the keyboard player starts, for both.
+        bool syncFire = false;
+        for (std::size_t i = 0; i < clones.size(); ++i) {
+            auto& c = clones[i];
+            if (activeDevice(c) != InputDevice::Keyboard || same(c.actor, player) || !gameFocused || navigating) continue;
+            const bool riding = cloneInVehList[i];
+            const auto name = [&](coop_keyboard::Action a) { return coop_keyboard::key_name(cloneKeys.bindings[a]); };
+            const bool p1Shot = hasShootingCheck && A::IS_PED_SHOOTING(player);
+            if (keyboardInput.teamPressed) {
+                if (c.wasAiming) syncShot.toggle(tNow);
+                else countdown.toggle(tNow);
+            }
+            syncFire = syncShot.update(c.wasAiming, p1Shot, tNow);
+            if (keyboardInput.shoulderPressed && split.live) split.camera.side = -split.camera.side;
+            split.camera.behind = riding && keyboardInput.lookAround;
+            const Ref car = riding && hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{};
+            const bool drives = valid(car) && same(A::GET_PED_IN_VEHICLE_SEAT(car, kDriverSeat), c.actor);
+            if (drives && keyboardInput.lightsPressed && hasLights) {
+                c.lightsOff = !c.lightsOff;
+                A::SET_VEHICLE_LIGHTS(car, c.lightsOff ? 1 : 0); // 0 is up to the game again.
+                show_notice(c, c.lightsOff ? "Lights off" : "Lights on", tNow);
+            }
+            if (!riding) c.lightsOff = false;
+            if (drives && hasUpside && hasGroundCar && A::IS_ENTITY_UPSIDEDOWN(car) && (!hasEntitySpeed || A::GET_ENTITY_SPEED(car) < 1.5f)) {
+                if (keyboardInput.jumpDown && tNow - c.flippedMs > 3000) {
+                    c.flippedMs = tNow;
+                    A::SET_VEHICLE_ON_GROUND_PROPERLY(car, false, 0, false);
+                    api->log("story_probe: turned a car back over");
+                } else if (tNow - c.flippedMs > 3000 && tNow >= c.noticeUntilMs) {
+                    show_notice(c, name(coop_keyboard::Action::Jump) + ": turn the car over", tNow);
+                    c.noticeUntilMs = tNow + 400;
+                }
+            }
+            const auto calm = [&](Ref ped) {
+                return hasPedInCombat && !A::IS_PED_IN_COMBAT(ped, player) && !A::IS_PED_IN_COMBAT(ped, c.actor);
+            };
+            if (keyboardInput.whistlePressed && extra(Extra::Whistle) && !riding && hasWalkTask && hasClearTask && !holdups.count() &&
+                lure.state == coop_tactics::Lure::State::None && lure.ready(tNow) && finite(clonePositions[i])) {
+                Ref nearest{};
+                float best = 26.0f;
+                for (const Ref ped : combat_candidates(player, clones, false)) {
+                    if (!is_combat_candidate(ped, c.actor, player, clones, false, hasHumanPed) || (hasIsDead && A::IS_ENTITY_DEAD(ped)) ||
+                        (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(ped, false, false, false)) || !calm(ped)) continue;
+                    const Vec3 there = A::GET_ENTITY_COORDS(ped, true);
+                    const float distance = finite(there) ? std::sqrt(dist_sq(there, clonePositions[i])) : 1e9f;
+                    if (distance >= best || distance < 2.0f) continue;
+                    best = distance;
+                    nearest = ped;
+                }
+                if (valid(nearest)) {
+                    if (!std::exchange(whistleTried, true)) trial.begin(coop_tactics::switches[coop_tactics::at(Extra::Whistle)].setting, tNow);
+                    lured = nearest;
+                    lure.start(clonePositions[i].x, clonePositions[i].y, clonePositions[i].z, tNow);
+                    A::TASK_GO_TO_COORD_ANY_MEANS(nearest, clonePositions[i], 1.0f, Ref{}, false, 0, 0.0f);
+                    show_notice(c, "Someone is coming to look", tNow);
+                    api->log("story_probe: P2 whistled someone over");
+                } else {
+                    show_notice(c, "Nobody around to hear that", tNow);
+                }
+            }
+        }
+        if (lure.state != coop_tactics::Lure::State::None) {
+            const bool there = valid(lured) && A::DOES_ENTITY_EXIST(lured) && !(hasIsDead && A::IS_ENTITY_DEAD(lured));
+            const bool alarmed = there && hasPedInCombat && (A::IS_PED_IN_COMBAT(lured, player) ||
+                std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) { return A::IS_PED_IN_COMBAT(lured, c.actor); }));
+            if (!there || alarmed) { // Somebody else's business now.
+                lure.state = coop_tactics::Lure::State::None;
+                lured = {};
+            } else {
+                const Vec3 to{lure.x, lure.y, lure.z}, now = A::GET_ENTITY_COORDS(lured, true);
+                const auto step = lure.update(finite(now) ? std::sqrt(dist_sq(now, to)) : 0.0f, tNow);
+                if (step == coop_tactics::Lure::Step::Look && hasStand) A::TASK_STAND_STILL(lured, static_cast<int>(coop_tactics::Lure::kLookMs));
+                if (step == coop_tactics::Lure::Step::Release) {
+                    A::CLEAR_PED_TASKS(lured, true, true);
+                    lured = {};
+                }
+            }
+        }
         for (std::size_t i = 0; i < clones.size() && keyboardInput.markPressed && cursor && mouseSlot; ++i) {
             auto& c = clones[i];
             if (c.slotId != *mouseSlot || !finite(clonePositions[i])) continue;
             // Only whoever is right under the cursor, however far away.
             const Ref person = find_mouse_target({*cursor, 0.0f, 0.0f}, {}, c.actor, clonePositions[i], 150.0f, player,
                                                  clones, hasIsDead, friendlyFireEnabled, hasHumanPed, false, 0.07f, 0.0f);
+            if (!valid(person) && split.live) {
+                const Vec3 place = crosshair_point(c.actor, {}, 0.6f);
+                if (finite(place)) {
+                    ping = {place.x, place.y, place.z, tNow};
+                    show_notice(c, "Marked that place", tNow);
+                }
+                continue;
+            }
             show_notice(c, mark_person(person), tNow);
         }
         for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -8971,10 +9370,33 @@ void run(void*) {
 
             if (same(c.actor, player) || tNow < c.reviveGraceUntilMs) continue;
             if (c.pendingShot.type) observe_clone_shot(c, ammoNatives, infiniteAmmo, tNow);
+            settle_clone_shot(c, hasApplyDmg && hasEntityHealth && hasIsDead, hasSight, tNow);
 
             Vec3 cpos = clonePositions[i];
             bool inVeh = cloneInVehList[i];
 
+            if (c.rejoin.active()) {
+                using Step = coop_actions::Rejoin::Step;
+                const bool riding = inVeh || (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(c.actor, false, false, true));
+                const float distance = finite(cpos) && finite(ppos) ? std::sqrt(dist_sq(cpos, ppos)) : 1e9f;
+                const auto step = c.rejoin.update(riding, distance, tNow);
+                if (step == Step::Leave && hasGetVehUsing) {
+                    if (const Ref car = A::GET_VEHICLE_PED_IS_USING(c.actor, false); valid(car))
+                        A::TASK_LEAVE_VEHICLE(c.actor, car, 16, Ref{}, 0, 0); // Out at once.
+                } else if (step == Step::Move) {
+                    log_first_use("a jump to P1");
+                    const Vec3 beside{c.slotId == 1 ? -0.9f : 0.9f, c.slotId == 2 ? 1.2f : -0.9f, 0.0f};
+                    A::TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY(c.actor, player, beside, 1.0f, -1, -1);
+                } else if (step == Step::Done || step == Step::Failed) {
+                    lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                    if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
+                    split.camera.placed = false;
+                    warp.reset();
+                    show_notice(c, step == Step::Done ? "Joined P1" : "Could not get to P1. Try again in a moment", tNow);
+                    api->log(step == Step::Done ? "story_probe: a teammate joined P1" : "story_probe: a teammate could not get to P1");
+                }
+                continue;
+            }
             // Wait for the selected collection to stream without switching back to its highest-ranked gun.
             if (tNow < c.pendingEquipUntilMs && is_firearm_weapon(c.pendingEquipWeapon)) {
                 const auto current = clone_current_weapon(c.actor, hasGetCurWpn, hasHeldWpn);
@@ -9039,6 +9461,11 @@ void run(void*) {
             const bool keyboardClone = device == InputDevice::Keyboard;
             // Key state is global: typing in another window must not move the character.
             if (keyboardClone && !gameFocused) in = {};
+            if (keyboardClone && syncFire && in.aim) in.fire = true;
+            if (extra(Extra::Heal) && hasSetHealth && hasEntityHealth) {
+                const auto mine = hunger_of(c.actor, hasMaxHealth);
+                if (const auto better = c.heal.update(mine.health, mine.most, tNow)) A::SET_ENTITY_HEALTH(c.actor, *better, Ref{}, false, false);
+            }
             c.aimPoint.reset();
             float headHeight = 0.0f;
             if (keyboardClone) {
@@ -9067,7 +9494,9 @@ void run(void*) {
                 }
                 // Stuck or left behind: hold the key to come back, into P1's car if there is a seat.
                 using Hold = coop_keyboard::HoldKey::Step;
-                const auto hold = c.catchUp.update(in.catchUpHeld && !inVeh && !protDeadNow, tNow, 700);
+                const bool farRider = inVeh && c.away.far && finite(ppos) && finite(cpos) &&
+                    dist_sq(cpos, ppos) > coop_actions::FarAway::kPull * coop_actions::FarAway::kPull;
+                const auto hold = c.catchUp.update(in.catchUpHeld && (!inVeh || farRider) && !protDeadNow, tNow, 700);
                 if (hold == Hold::Started) show_notice(c, "Catching up...", tNow);
                 if (hold == Hold::Completed) {
                     bool moved = false;
@@ -9077,12 +9506,59 @@ void run(void*) {
                         show_notice(c, moved ? "Joined P1" : "No free seat", tNow);
                     } else {
                         moved = reunite_clone(c);
-                        show_notice(c, moved ? "Joined P1" : "Cannot reach P1", tNow);
+                        if (!moved || !c.rejoin.active()) show_notice(c, moved ? "Joined P1" : "Cannot reach P1", tNow);
                     }
                     if (moved) {
-                        api->log("story_probe: keyboard player caught up with P1");
+                        api->log("story_probe: keyboard player asked to join P1");
                         continue;
                     }
+                }
+            }
+            // Far from P1: ask for solid ground around this teammate, and keep his car awake.
+            if (finite(cpos) && finite(ppos)) {
+                const float distance = std::sqrt(dist_sq(cpos, ppos));
+                const Ref car = inVeh && hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{};
+                if (c.away.update(distance)) {
+                    const Ref body = valid(car) ? car : c.actor;
+                    if (!same(c.farCar, body)) {
+                        c.farCar = body;
+                        log_first_use("the world around a teammate far away");
+                        if (hasLoadGround) A::SET_ENTITY_LOAD_COLLISION_FLAG(body, true);
+                        if (valid(car) && hasLodDist) A::SET_ENTITY_LOD_DIST(car, 1000);
+                        if (valid(car) && hasCarLod) A::SET_VEHICLE_LOD_MULTIPLIER(car, 4.0f);
+                    }
+                    Vec3 going = hasForward ? A::GET_ENTITY_FORWARD_VECTOR(body) : Vec3{};
+                    const float pace = hasEntitySpeed ? A::GET_ENTITY_SPEED(body) : 0.0f;
+                    going = {going.x * pace, going.y * pace, 0.0f};
+                    if (c.away.ask(tNow)) {
+                        if (hasMoreGround) A::REQUEST_ADDITIONAL_COLLISION_AT_COORD(cpos);
+                        // Where he will be in two seconds, too.
+                        if (hasGround && finite(going)) A::REQUEST_COLLISION_AT_COORD(Vec3{cpos.x + going.x * 2.0f, cpos.y + going.y * 2.0f, cpos.z});
+                    }
+                    const bool wants = std::hypot(in.moveFwd, in.moveRight) > 0.3f;
+                    const auto stuck = c.away.stuck(wants, hasEntitySpeed ? pace : 9.0f, tNow);
+                    const bool ground = hasGroundCheck && A::HAS_COLLISION_LOADED_AROUND_ENTITY(body);
+                    if (stuck >= 700 && tNow - c.away.wokenMs >= 1000) {
+                        c.away.wokenMs = tNow;
+                        if (ground && hasWake) A::ACTIVATE_PHYSICS(body); // Never without ground: he would fall through the world.
+                        char line[128];
+                        std::snprintf(line, sizeof(line), "story_probe: %s is stuck %.0f m from P1, ground %s, waiting for it %d", coop_menu::slot_tag(c.slotId),
+                                      distance, !hasGroundCheck ? "unknown" : ground ? "there" : "missing", hasWaitCheck && A::IS_ENTITY_WAITING_FOR_WORLD_COLLISION(body));
+                        api->log(line);
+                    }
+                    if (stuck >= 2500 && keyboardClone && tNow >= c.noticeUntilMs) {
+                        show_notice(c, "Too far from P1. Hold " + coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::CatchUp]) + " to catch up", tNow);
+                    }
+                    if (const int hundreds = static_cast<int>(distance / 100.0f); hundreds > c.away.logged) {
+                        c.away.logged = hundreds;
+                        char line[112];
+                        std::snprintf(line, sizeof(line), "story_probe: %s is %.0f m from P1, ground %s", coop_menu::slot_tag(c.slotId), distance,
+                                      !hasGroundCheck ? "unknown" : ground ? "there" : "missing");
+                        api->log(line);
+                    }
+                } else if (valid(c.farCar)) {
+                    if (hasLoadGround && A::DOES_ENTITY_EXIST(c.farCar)) A::SET_ENTITY_LOAD_COLLISION_FLAG(c.farCar, false);
+                    c.farCar = {};
                 }
             }
             if (navigating && device != InputDevice::Keyboard) reserve_menu_buttons(in);
@@ -9108,6 +9584,42 @@ void run(void*) {
                     teleport_ped_safe_exact(c.actor, c.settlePos, hasCoordsNoOff);
                     if (c.settleHasHeading && hasHeading) A::SET_ENTITY_HEADING(c.actor, c.settleHeading);
                     cpos = A::GET_ENTITY_COORDS(c.actor, true);
+                }
+            }
+            if (keyboardClone && hasSeats) {
+                const bool wantsUp = in.sitPressed || in.jumpPressed || in.aim || in.fire || in.vehTogglePressed || in.coverPressed || in.crouchPressed ||
+                    std::hypot(in.moveFwd, in.moveRight) > 0.15f;
+                if (c.sit.active() && (wantsUp || inVeh)) {
+                    c.sit.stop();
+                    if (!inVeh) A::CLEAR_PED_TASKS(c.actor, true, true);
+                    c.wasMoving = false;
+                    c.lastTaskHdgRad = -10.0f;
+                    if (in.sitPressed) continue;
+                } else if (!c.sit.active() && in.sitPressed && !inVeh && !in.aim && !valid(c.targetVeh) && !c.cover.active && finite(cpos)) {
+                    log_first_use("sitting down");
+                    c.sit.start(tNow);
+                    c.wasMoving = false;
+                    c.crouch.set(false, 0.0f, tNow);
+                    A::TASK_USE_NEAREST_SCENARIO_TO_COORD(c.actor, cpos, 3.0f, -1, false, false, false, false);
+                }
+                if (c.sit.active()) {
+                    using Step = coop_actions::Sit::Step;
+                    const auto step = c.sit.update(A::IS_PED_USING_ANY_SCENARIO(c.actor, false), tNow);
+                    if (step == Step::Settled) {
+                        if (c.sit.state == coop_actions::Sit::State::Down) show_notice(c, "Move to get up", tNow);
+                        api->log("story_probe: P2 sat down");
+                    } else if (step == Step::TryGround) {
+                        A::CLEAR_PED_TASKS(c.actor, true, true);
+                        if (hasSitDown && sitGround) A::TASK_START_SCENARIO_IN_PLACE_HASH(c.actor, joaat("WORLD_HUMAN_SIT_GROUND"), -1, true, 0, -1.0f, false);
+                        else c.sit.stop();
+                        if (!c.sit.active()) show_notice(c, "Nowhere to sit here", tNow);
+                    } else if (step == Step::Failed) {
+                        sitGround = false; // Not in this game under that name.
+                        A::CLEAR_PED_TASKS(c.actor, true, true);
+                        show_notice(c, "Nowhere to sit here", tNow);
+                        api->log("story_probe: no way to sit on the ground");
+                    }
+                    if (c.sit.active()) continue;
                 }
             }
             // Never let native AI start autonomous combat or fleeing on a clone when its player isn't aiming/firing
@@ -9142,8 +9654,7 @@ void run(void*) {
                 if (breakFreeRequested && (tNow - c.lastBreakFreeMs >= 450)) {
                     c.lastBreakFreeMs = tNow;
                     api->log("story_probe: a teammate broke free");
-                    if (hasClearTaskImm && (!keyboardClone || cloneRagdoll)) A::CLEAR_PED_TASKS_IMMEDIATELY(c.actor, true, true);
-                    else if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
+                    if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
                     if (valid(closeAttacker) && A::DOES_ENTITY_EXIST(closeAttacker)) {
                         const Vec3 ap = A::GET_ENTITY_COORDS(closeAttacker, true);
                         if (finite(ap)) {
@@ -9181,14 +9692,18 @@ void run(void*) {
                         show_notice(c, "Ate a snack, " + std::to_string(c.snacks.left) + " left", tNow);
                     }
                 }
-                if (keyboardClone && !in.aim && holdups.count()) {
+                // Also with the gun up: E only picks the next target when nobody is in reach.
+                if (keyboardClone && holdups.count()) {
                     if (const Ref victim = holdups.to_rob(cpos); valid(victim)) {
-                        if (in.interactPressed) {
+                        if (in.interactPressed || (in.aim && in.manualSwitchDir == 1)) {
                             const int cash = holdups.rob(victim);
-                            const bool paid = holdups.pay(finite(ppos) && dist_sq(cpos, ppos) < 60.0f * 60.0f ? ppos : cpos, cash);
+                            // On a moving train the money would stay behind on the tracks.
+                            const bool later = split.live && (split.p1Carried.speed() > 3.0f || split.carried.speed() > 3.0f || playerInVeh);
+                            if (later) owedCash += cash;
+                            const bool paid = later || holdups.pay(finite(ppos) && dist_sq(cpos, ppos) < 60.0f * 60.0f ? ppos : cpos, cash);
                             const bool food = std::rand() % 3 == 0 && c.snacks.left < coop_actions::Snacks::kMost;
                             if (food) c.snacks.add(1);
-                            show_notice(c, (paid ? "Got $" + std::to_string(cash) + " for P1" : "Took $" + std::to_string(cash)) + (food ? " and a snack" : ""), tNow);
+                            show_notice(c, (later ? "$" + std::to_string(cash) + ", P1 gets it when he stops" : paid ? "Got $" + std::to_string(cash) + " for P1" : "Took $" + std::to_string(cash)) + (food ? " and a snack" : ""), tNow);
                             api->log(paid ? "story_probe: P2 robbed someone, the cash went to P1" : "story_probe: P2 robbed someone, no way to pay P1");
                             continue;
                         }
@@ -9275,6 +9790,27 @@ void run(void*) {
                 }
             }
 
+            const auto busy_at_door = [&] {
+                return (hasIsJacking && A::IS_PED_JACKING(c.actor)) || (hasGettingIn && A::IS_PED_GETTING_INTO_A_VEHICLE(c.actor));
+            };
+            if (inVeh) c.seatLater = {};
+            if (valid(c.seatLater.vehicle)) {
+                // He was about to pull a teammate out. Let that wind down first, then give him a seat of his own.
+                const Ref vehicle = c.seatLater.vehicle;
+                if (tNow - c.seatLater.sinceMs > 4000 || !A::DOES_ENTITY_EXIST(vehicle)) {
+                    c.seatLater = {};
+                } else if (tNow - c.seatLater.sinceMs >= 250 && !busy_at_door()) {
+                    c.seatLater = {};
+                    const auto seat = free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
+                    if (seat && finite(cpos) && dist_sq(cpos, A::GET_ENTITY_COORDS(vehicle, true)) <= kPassengerEntryRadius * kPassengerEntryRadius &&
+                        seat_clone(c, vehicle, *seat, tNow)) {
+                        lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+                        api->log("story_probe: seated as a passenger after a stopped carjacking");
+                    }
+                }
+                continue;
+            }
+
             if (!inVeh && valid(c.targetVeh)) {
                 const Ref vehicle = c.targetVeh;
                 const bool exists = A::DOES_ENTITY_EXIST(vehicle);
@@ -9292,16 +9828,24 @@ void run(void*) {
                     const float carDistance = std::sqrt(dist_sq(cpos, A::GET_ENTITY_COORDS(vehicle, true)));
                     const std::uint64_t patience = carDistance > 4.0f ? 4500 : 2500; // Walking over takes time.
                     const bool drivingOff = hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 2.5f && playerInVeh && same(vehicle, playerVehicle);
-                    if ((in.vehTogglePressed || drivingOff || (!started && tNow - c.vehicleEntryMs >= patience) ||
+                    // A door against a wall or another car never opens far enough, and he stands there.
+                    if (c.vehicleEntryMs != std::exchange(c.entryWatchedMs, c.vehicleEntryMs) || !finite(c.entrySpot) || dist_sq(cpos, c.entrySpot) > 0.2f * 0.2f) {
+                        c.entrySpot = cpos;
+                        c.entryStillMs = tNow;
+                    }
+                    const bool jammed = started && tNow - c.entryStillMs >= 3000;
+                    if ((in.vehTogglePressed || drivingOff || jammed || (!started && tNow - c.vehicleEntryMs >= patience) ||
                          tNow - c.vehicleEntryMs >= 7000) &&
                         !seat_occupied(vehicle, c.targetSeat, c.actor) && carDistance <= kPassengerEntryRadius) {
                         const int seat = c.targetSeat;
                         clear_clone_veh_target(c);
-                        if (hasClearTaskImm) A::CLEAR_PED_TASKS_IMMEDIATELY(c.actor, true, true);
+                        // Gently: wiping tasks at once halfway into a car has crashed the game before.
+                        if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
                         seat_clone(c, vehicle, seat, tNow);
                         c.lastVehToggleMs = tNow;
                         api->log(in.vehTogglePressed ? "story_probe: keyboard player pressed again, seated directly"
                                  : drivingOff ? "story_probe: the car drove off, seated directly"
+                                 : jammed ? "story_probe: the door was blocked, seated directly"
                                               : "story_probe: getting in took too long, seated directly");
                         continue;
                     }
@@ -9316,6 +9860,11 @@ void run(void*) {
                     c.cancelledAllyJack = jackingAlly;
                 }
                 clear_clone_veh_target(c);
+                if (jackingAlly) {
+                    api->log("story_probe: stopped a teammate from pulling another out");
+                    if (exists && !cancel) c.seatLater = {vehicle, tNow};
+                    continue;
+                }
                 if (conflict && !cancel) {
                     const auto seat = free_passenger_seat(vehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
                     if (seat && finite(cpos) &&
@@ -9340,12 +9889,8 @@ void run(void*) {
                     const Ref victimCar = hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(victim, false) : Ref{};
                     cancel_vehicle_entry(c.actor);
                     clear_clone_veh_target(c);
-                    if (valid(victimCar) && A::DOES_ENTITY_EXIST(victimCar)) {
-                        const auto seat = free_passenger_seat(victimCar, hasSeatFree, playerApproach, clones, c.actor, tNow);
-                        if (seat && seat_clone(c, victimCar, *seat, tNow)) {
-                            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
-                        }
-                    }
+                    api->log("story_probe: stopped a teammate from pulling another out");
+                    if (valid(victimCar) && A::DOES_ENTITY_EXIST(victimCar)) c.seatLater = {victimCar, tNow};
                     continue;
                 }
             }
@@ -9473,11 +10018,17 @@ void run(void*) {
                         // A keyboard player walks up and gets in like P1 does. The checks at the top seat him directly when
                         // the engine does not start, takes too long, or P1 drives off.
                         const bool rolling = hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 1.5f && !npcDriverInSeat;
-                        const bool animated = keyboardClone && hasEnterVeh && !returningToGuardedWheel && !rolling;
+                        // With somebody of the team in the car, only from the side the seat is on: from the other one the
+                        // engine goes in through that person.
+                        const bool occupied = *seat != kDriverSeat && valid(A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat));
+                        const Vec3 side = occupied && hasOffset ? A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(vehicle, cpos) : Vec3{NAN, 0, 0};
+                        const bool rightSide = !occupied || (finite(side) && (*seat == 1 ? side.x < -0.4f : side.x > 0.4f));
+                        const bool animated = keyboardClone && hasEnterVeh && !returningToGuardedWheel && !rolling && rightSide;
                         if (!animated && (*seat != kDriverSeat || returningToGuardedWheel || (!npcDriverInSeat && c.usesNpcAppearance) || !hasEnterVeh)) {
                             if (seat_clone(c, vehicle, *seat, tNow)) lock_clone_ai(c.actor, player, c.usesNpcAppearance);
                         } else {
-                            const int enterFlags = npcDriverInSeat ? 9 : 1;
+                            // 0x100000 keeps him from sliding over to another seat, 0x800000 from pulling anyone out.
+                            const int enterFlags = npcDriverInSeat ? 9 : *seat == kDriverSeat ? 1 : 1 | 0x100000 | 0x800000;
                             if (hasMoveRate) A::SET_PED_MOVE_RATE_OVERRIDE(c.actor, 1.0f); // He may come running.
                             c.moveRate = 1.0f;
                             c.sprintBoost = {};
@@ -9927,8 +10478,18 @@ void run(void*) {
                 if (hasAimWalkTask) {
                     const Vec3 move{camFx * in.moveFwd + camRx * in.moveRight,
                                     camFy * in.moveFwd + camRy * in.moveRight, 0.0f};
-                    c.footAimTask.update(c.actor, cpos, aimPos, move, target, w, instantAim, tNow, 3500,
-                                         keyboardClone && in.sprint ? 2.0f : 1.0f);
+                    const auto& ground = split.carried;
+                    const bool carried = split.live && keyboardClone && ground.riding(true);
+                    Vec3 from = cpos, at = aimPos;
+                    if (carried) {
+                        // Far along the same line: a point nearby would swing past him before the next order.
+                        const float ox = aimPos.x - cpos.x, oy = aimPos.y - cpos.y, oz = aimPos.z - cpos.z - 0.45f;
+                        const float far = 400.0f / std::max(std::sqrt(ox * ox + oy * oy + oz * oz), 0.5f);
+                        from = {cpos.x + ground.vx * 0.15f, cpos.y + ground.vy * 0.15f, cpos.z};
+                        at = {from.x + ox * far, from.y + oy * far, cpos.z + 0.45f + oz * far};
+                    }
+                    c.footAimTask.update(c.actor, from, at, move, target, w, instantAim, tNow, 3500,
+                                         keyboardClone && in.sprint ? 2.0f : 1.0f, carried);
                     if (valid(c.footAimTask.actor)) {
                         c.meleeTaskIssued = false;
                         aim_replaced_walk();
@@ -9936,9 +10497,13 @@ void run(void*) {
                 }
 
                 if (in.fire) {
+                    if (split.live && keyboardClone && split.carried.riding(true)) { // Where it will be when the gun goes off.
+                        aimPos.x += split.carried.vx * dt;
+                        aimPos.y += split.carried.vy * dt;
+                    }
                     fire_clone_weapon(c, w, aimPos, tNow, hasWpnGroup, hasMaxClip, hasReload, hasWpnEnt,
                                       hasShootIgnore, hasShootBullet, ammoNatives, infiniteAmmo,
-                                      valid(target) ? target : split.live ? c.lastAimLock : Ref{}, {}, false, realGunfire);
+                                      valid(target) ? target : split.live ? c.lastAimLock : Ref{}, {}, false, realGunfire, split.live && keyboardClone && !valid(target));
                 }
                 continue;
             }
@@ -10234,6 +10799,25 @@ void run(void*) {
                                 reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w - 0.016f, place.y + 0.072f, 0, 0, {255, 210, 90, 255},
                                                     "WANTED " + std::string(static_cast<std::size_t>(wanted), '*'), 0.30f, shvi::ui::font::Bold, shvi::ui::Align::Right});
                         }
+                        // How the other one is doing, when it is not well.
+                        const auto& friendSlot = indicators.slots[eye ? 0 : c.slotId + 1];
+                        if (extra(Extra::Toasts) && friendSlot.gauge.maximum && friendSlot.gauge.fraction > 0.0f && friendSlot.gauge.fraction < 0.45f) {
+                            const float x = place.x + 0.014f, y = place.y + 0.030f;
+                            const auto accent = kPlayerColors[eye ? 0 : c.slotId + 1];
+                            reticles.push_back({shvi::ui::DrawCmd::Text, x, y - 0.010f, 0, 0, accent, std::string(eye ? "P1" : "P2") + " is hurt", 0.26f, shvi::ui::font::Bold, shvi::ui::Align::Left});
+                            reticles.push_back({shvi::ui::DrawCmd::Rect, x, y + 0.013f, 0.052f, 0.0045f, {0, 0, 0, 120}, {}});
+                            reticles.push_back({shvi::ui::DrawCmd::Rect, x, y + 0.013f, 0.052f * friendSlot.gauge.fraction, 0.0045f, {235, 72, 66, 255}, {}});
+                        }
+                        const auto announce = [&](const std::string& words, float height, float size, shvi::ui::Color ink) {
+                            reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * height, 0, 0, ink, words, size, shvi::ui::font::Bold, shvi::ui::Align::Center});
+                        };
+                        if (countdown.running(tNow)) {
+                            const float left = 1.0f - countdown.phase(tNow);
+                            announce(countdown.words(tNow), 0.26f, 0.80f + 0.35f * left, {255, 255, 255, static_cast<unsigned char>(90.0f + 160.0f * left)});
+                        }
+                        if (syncShot.armed()) announce(eye ? "Fires when P1 fires" : "P2 fires with you", 0.66f, 0.30f, {96, 220, 255, 240});
+                        if (extra(Extra::Toasts) && tNow < toast.untilMs)
+                            announce(toast.words, 0.17f, 0.38f, toast.bad ? shvi::ui::Color{255, 84, 70, 255} : shvi::ui::Color{150, 236, 150, 255});
                         if (tNow < split.slowUntilMs)
                             reticles.push_back({shvi::ui::DrawCmd::Text, place.x + place.w * 0.5f, place.y + place.h * 0.12f, 0, 0, {255, 192, 104, 255},
                                                 "Low frame rate, and each player gets half of it. Try less traffic and fewer people in F10", 0.32f, 0, shvi::ui::Align::Center});
@@ -10242,11 +10826,26 @@ void run(void*) {
                         const auto& slot = indicators.slots[c.slotId + 1];
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
+                        append_ping(reticles, ping, ppos, tNow);
                         if (hasScreenCoord) find_friend(pane, split.p1, c.actor, clonePositions[0], ppos, color, coop_menu::slot_tag(c.slotId), cloneInVehList[0]);
                     });
                     in_pane(1, [&](const coop_split::Pane& pane) {
                         const auto& slot = indicators.slots[0];
-                        append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
+                        const Vec3 here = clonePositions[0];
+                        const bool compass = extra(Extra::Compass) && finite(here);
+                        if (compass) {
+                            std::vector<CompassMark> items;
+                            const auto add = [&](Vec3 there, shvi::ui::Color ink, std::string label) {
+                                if (finite(there)) items.push_back({coop_tactics::heading_to(there.x - here.x, there.y - here.y), ink, std::move(label)});
+                            };
+                            for (const auto& mark : marks.marks())
+                                add(A::GET_ENTITY_COORDS(Ref{mark.lo, mark.hi}, true), mark.alert ? shvi::ui::Color{255, 74, 62, 250} : shvi::ui::Color{255, 214, 70, 245}, {});
+                            if (ping.shown(tNow)) add({ping.x, ping.y, ping.z}, {96, 220, 255, 245}, {});
+                            if (!nearby) add(ppos, kPlayerColors[0], "P1");
+                            append_compass(reticles, pane.source, std::atan2(-split.p2.forward.x, split.p2.forward.y), items);
+                        }
+                        append_ping(reticles, ping, here, tNow, c.wasAiming);
+                        append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
                         if (cursor && split.cleanHud && !c.wasAiming) {
@@ -10269,6 +10868,27 @@ void run(void*) {
                         const auto say = [&](const std::string& words, float height, shvi::ui::Color ink) {
                             reticles.push_back({shvi::ui::DrawCmd::Text, s.x + s.w * 0.5f, s.y + s.h * height, 0, 0, ink, words, 0.35f, 0, shvi::ui::Align::Center});
                         };
+                        if (extra(Extra::TargetInfo) && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
+                            const auto body = hunger_of(c.lastAimLock, hasMaxHealth);
+                            const Vec3 there = A::GET_ENTITY_COORDS(c.lastAimLock, true);
+                            if (body.health > 0 && finite(there) && finite(here)) {
+                                const float part = std::clamp(static_cast<float>(body.health) / static_cast<float>(body.most), 0.0f, 1.0f), wide = 0.034f;
+                                const float left = s.x + s.w * 0.5f - wide * 0.5f, top = s.y + s.h * 0.5f + 0.040f;
+                                reticles.push_back({shvi::ui::DrawCmd::Rect, left, top, wide, 0.0040f, {0, 0, 0, 130}, {}});
+                                reticles.push_back({shvi::ui::DrawCmd::Rect, left, top, wide * part, 0.0040f, {255, 88, 76, 235}, {}});
+                                char words[24];
+                                std::snprintf(words, sizeof(words), "%.0f m", std::sqrt(dist_sq(there, here)));
+                                reticles.push_back({shvi::ui::DrawCmd::Text, s.x + s.w * 0.5f, top + 0.006f, 0, 0, {245, 246, 250, 210}, words, 0.23f, 0, shvi::ui::Align::Center});
+                            }
+                        }
+                        if (extra(Extra::Hints) && !cloneInVehList[0]) {
+                            using Key = coop_keyboard::Action;
+                            const auto key = [&](Key a) { return coop_keyboard::key_name(cloneKeys.bindings[a]); };
+                            if (c.wasAiming && c.reloadCapacity > 3 && c.shotsSinceReload * 4 >= c.reloadCapacity * 3 && tNow >= c.reloadUntilMs)
+                                say(key(Key::Reload) + ": reload", 0.60f, {255, 192, 104, 255});
+                            else if (c.wasAiming && !syncShot.armed() && valid(c.lastAimLock) && !marks.marks().empty() && !marks.alerted())
+                                say(key(Key::Team) + ": fire together with P1", 0.66f, {200, 204, 212, 200});
+                        }
                         if (tNow < c.noticeUntilMs) say(c.notice, 0.80f, color);
                         if (c.underCloseAttack) say("Space: break free!", 0.72f, {255, 230, 80, 255});
                     });
@@ -10279,7 +10899,19 @@ void run(void*) {
                             for (std::size_t i = first; i < reticles.size(); ++i) reticles[i].x += 0.5f;
                     }
                 }
-                coop_split::FrameInput frame{split.p2, split.decoy, split.layout, split.minimap, {0.0f, split.live ? split.hud[1].hurt : 0.0f}, wholeP1, {}};
+                // The picture is drawn after everything has moved one more step.
+                auto drawn = split.p2;
+                const float ahead = dt * split.carried.share();
+                drawn.position.x += split.carried.vx * ahead;
+                drawn.position.y += split.carried.vy * ahead;
+                drawn.position.z += split.carried.vz * ahead;
+                coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap, {0.0f, split.live ? split.hud[1].hurt : 0.0f}, false, true, 0.0f, wholeP1, {}};
+                const bool p1Aims = (hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX())) || (hasShootingCheck && A::IS_PED_SHOOTING(player)) ||
+                    (hasPadValue && !playerInVeh && (A::GET_CONTROL_NORMAL(0, 0xF84FA74Fu /* INPUT_AIM */) > 0.1f || A::GET_CONTROL_NORMAL(0, 0x07CE1E61u /* INPUT_ATTACK */) > 0.1f));
+                if (p1Aims) split.p1BusyUntilMs = tNow + 350;
+                frame.p1Busy = tNow < split.p1BusyUntilMs;
+                frame.even = extra(Extra::EvenLight);
+                frame.sharpness = coop_split::sharp_amounts[static_cast<std::size_t>(split.sharpness)];
                 frame.overlay.reserve(reticles.size());
                 for (const auto& item : reticles) {
                     const bool text = item.kind == shvi::ui::DrawCmd::Text;

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // The game keeps the camera's place in its own data besides the view it draws. Hair is placed by it and
@@ -15,20 +16,22 @@
 // place is P2's, and P1's again once the frame is built.
 namespace coop_scene {
 
-// Which of the game's own steps places the hair is not known, so there is more than one way to try.
-//   Build: P2's place from the update until his frame is built.
-//   Long:  until the next update, for work that goes on after the frame is built.
-//   Early: with the update before his frame, for work that is one update behind.
-//   Deep:  like Long, and also wherever the build itself left P1's place.
-//   Light: only the known copies, without telling the game.
-enum class Mode { Build, Long, Early, Deep, Light, Off, Count };
+// The game's own data has to hold P2's place while his frame is built, and a while longer: hair is still
+// being placed when the build is over. Sound is placed by the same data, later in the same stretch. So the
+// ways differ in how long P2's place stays.
+//   Short, Middle, Long: this many milliseconds after the build.
+//   Deep:   until the game's next update of the camera. Hair is right, sound wanders.
+//   Script: until the mod's own turn.
+enum class Mode { Short, Middle, Long, Deep, Script, Off, Count };
 inline constexpr char setting[] = "split_p2_world";
 inline constexpr std::array<const char*, 6> labels{"Way 1", "Way 2", "Way 3", "Way 4", "Way 5", "Off"};
 inline constexpr std::array<const char*, 6> keys{"1", "2", "3", "4", "5", "off"};
+// Milliseconds after the build. Nothing for the ways that wait for something else.
+constexpr double hold_ms(Mode m) { return m == Mode::Short ? 1.5 : m == Mode::Middle ? 4.0 : m == Mode::Long ? 8.0 : 0.0; }
 inline Mode parse(std::string_view value) {
     for (std::size_t i = 0; i < keys.size(); ++i)
         if (value == keys[i]) return static_cast<Mode>(i);
-    return Mode::Long;
+    return Mode::Deep; // The one seen to work in the game.
 }
 inline Mode next(Mode mode) { return static_cast<Mode>((static_cast<unsigned>(mode) + 1) % static_cast<unsigned>(Mode::Count)); }
 
@@ -86,12 +89,7 @@ public:
         int changed = 0;
         for (const auto& spot : spots_) {
             if (!sure(spot) || !holds(spot, from)) continue;
-            if (spot.packed) {
-                std::memcpy(reinterpret_cast<void*>(spot.at), &to, sizeof(to));
-            } else {
-                const float world[3]{to.world(0), to.world(1), to.world(2)};
-                std::memcpy(reinterpret_cast<void*>(spot.at), world, sizeof(world));
-            }
+            write(spot, to);
             ++changed;
         }
         return changed;
@@ -106,25 +104,6 @@ public:
     bool searched() const { return passes_ >= 1; }
     void clear() { *this = {}; }
 
-    // Swaps a place inside one block of memory, wherever it is. Returns how many there were.
-    static int swap_in(std::uintptr_t begin, std::size_t bytes, const Place& from, const Place& to, std::uint32_t* firstAt = nullptr) {
-        int changed = 0;
-        const float world[3]{to.world(0), to.world(1), to.world(2)};
-        const bool plain = std::fabs(from.world(0)) > 1.0f && std::fabs(from.world(1)) > 1.0f;
-        for (std::size_t at = 0; at + 16 <= bytes; at += 4) {
-            float value[4];
-            std::memcpy(value, reinterpret_cast<const void*>(begin + at), sizeof(value));
-            const bool packed = !std::memcmp(value, &from, sizeof(from));
-            if (!packed && !(plain && near_world(value, from))) continue;
-            if (packed) std::memcpy(reinterpret_cast<void*>(begin + at), &to, sizeof(to));
-            else std::memcpy(reinterpret_cast<void*>(begin + at), world, sizeof(world));
-            if (firstAt && !changed) *firstAt = static_cast<std::uint32_t>(at);
-            ++changed;
-            at += 8;
-        }
-        return changed;
-    }
-
 private:
     struct Spot {
         std::uintptr_t at;
@@ -134,6 +113,14 @@ private:
         bool moved = false;
     };
     static bool sure(const Spot& s) { return s.moved && s.hits >= 6; }
+    static void write(const Spot& spot, const Place& to) {
+        if (spot.packed) {
+            std::memcpy(reinterpret_cast<void*>(spot.at), &to, sizeof(to));
+        } else {
+            const float world[3]{to.world(0), to.world(1), to.world(2)};
+            std::memcpy(reinterpret_cast<void*>(spot.at), world, sizeof(world));
+        }
+    }
     static bool near_world(const float* at, const Place& p) {
         return std::fabs(at[0] - p.world(0)) < 0.004f && std::fabs(at[1] - p.world(1)) < 0.004f && std::fabs(at[2] - p.z) < 0.004f;
     }

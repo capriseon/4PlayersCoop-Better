@@ -119,6 +119,12 @@ foreach ($pair in @{
         Set-Item "Env:$($pair.Key)" $dir
     }
 }
+# The menu's "Frame rate cap". VODKA's own menu stops at 60.
+$coopIni = Join-Path $root 'runtime\shvi\coop.ini'
+if (Test-Path -LiteralPath $coopIni -PathType Leaf) {
+    $cap = Select-String -LiteralPath $coopIni -Pattern '^\s*frame_cap\s*=\s*(90|120)\s*$' | Select-Object -Last 1
+    if ($cap) { $env:LARP_FRAME_RATE = $cap.Matches[0].Groups[1].Value }
+}
 if ($config -and $config.launch) {
     $launch = $config.launch
     if ($launch.resolution -and $launch.resolution -ne 'default') { $env:LARP_RESOLUTION = [string]$launch.resolution }

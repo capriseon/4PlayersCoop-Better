@@ -1,0 +1,196 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <utility>
+
+// Planning and pulling things off together. No engine calls in here: those are in story_probe.cpp.
+namespace coop_tactics {
+
+inline constexpr float kPi = 3.14159265f;
+
+// Extras that are only on or off. The menu, coop.ini and the script all go by this list.
+enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, Count };
+inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
+struct Switch {
+    const char* setting;
+    const char* label;
+    const char* hint;
+    bool splitPage; // On the split screen page, otherwise under Teamwork.
+};
+inline constexpr std::array<Switch, kExtras> switches{{
+    {"p2_see_everyone", "P2 sees everyone (test)", "Also draws the people P1 is not looking at. Off while P1 aims. Turn it off if P1's camera or steering acts up", true},
+    {"p2_keep_detail", "Full detail around P2 (test)", "People, cars and textures near P2 keep their detail when P1 is somewhere else", true},
+    {"split_even_light", "Even out brightness", "Helps when one of you is indoors and the other is in the sun", true},
+    {"p2_compass", "P2 compass", "A strip at the top of P2's half with P1, marked people and the marked place", false},
+    {"p2_hints", "P2 key hints", "Shows a key when it would do something right now", false},
+    {"p2_target_info", "P2 target info", "Health and distance of whoever is under P2's crosshair", false},
+    {"team_messages", "Team messages", "Says when you are noticed and when everybody you marked is down", false},
+    {"p2_whistle", "P2 whistle (test)", "J brings the nearest person who has not noticed you over to P2", false},
+    {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", false},
+}};
+using Switches = std::array<bool, kExtras>;
+constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
+
+// Where something is on a compass strip that shows `span` radians, from -1 to 1. Headings grow to the left,
+// as the game counts them. Things outside stop at the ends when `clamp` is set.
+inline std::optional<float> on_compass(float heading, float facing, float span, bool clamp) {
+    const float off = std::remainder(facing - heading, 2.0f * kPi) / (span * 0.5f);
+    if (!std::isfinite(off)) return {};
+    if (off < -1.0f || off > 1.0f) return clamp ? std::optional<float>(off < 0.0f ? -1.0f : 1.0f) : std::nullopt;
+    return off;
+}
+inline float heading_to(float dx, float dy) { return std::atan2(-dx, dy); }
+
+// 3, 2, 1, go, for both of you.
+struct Countdown {
+    static constexpr std::uint64_t kStep = 800, kGo = 900;
+    std::uint64_t startedMs = 0;
+
+    void toggle(std::uint64_t now) { startedMs = running(now) ? 0 : now; }
+    bool running(std::uint64_t now) const { return startedMs && now - startedMs < 3 * kStep + kGo; }
+    // How far into the current step, 0 to 1, for the size of the number.
+    float phase(std::uint64_t now) const {
+        const auto t = now - startedMs;
+        return t < 3 * kStep ? static_cast<float>(t % kStep) / kStep : static_cast<float>(t - 3 * kStep) / kGo;
+    }
+    const char* words(std::uint64_t now) const {
+        if (!running(now)) return "";
+        constexpr const char* steps[]{"3", "2", "1", "GO"};
+        return steps[std::min<std::uint64_t>((now - startedMs) / kStep, 3)];
+    }
+};
+
+// P2 keeps his gun on someone and fires together with P1.
+struct SyncShot {
+    static constexpr std::uint64_t kFireMs = 140, kPatienceMs = 45000;
+    std::uint64_t armedMs = 0, firedMs = 0, lostMs = 0;
+
+    bool armed() const { return armedMs != 0; }
+    void toggle(std::uint64_t now) {
+        armedMs = armedMs ? 0 : now;
+        lostMs = 0;
+    }
+    // True while P2's trigger has to be down.
+    bool update(bool aiming, bool p1Shot, std::uint64_t now) {
+        if (firedMs && now - firedMs < kFireMs) return true;
+        firedMs = 0;
+        if (!armedMs) return false;
+        if (aiming) lostMs = 0;
+        else if (!lostMs) lostMs = now;
+        if ((lostMs && now - lostMs > 600) || now - armedMs > kPatienceMs) {
+            armedMs = lostMs = 0;
+            return false;
+        }
+        if (!p1Shot || !aiming) return false;
+        armedMs = 0;
+        firedMs = now;
+        return true;
+    }
+};
+
+// A place someone pointed at.
+struct Ping {
+    static constexpr std::uint64_t kStayMs = 20000, kFadeMs = 1500;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    std::uint64_t setMs = 0;
+
+    bool shown(std::uint64_t now) const { return setMs && now - setMs < kStayMs; }
+    float strength(std::uint64_t now) const {
+        return shown(now) ? std::min(1.0f, static_cast<float>(kStayMs - (now - setMs)) / kFadeMs) : 0.0f;
+    }
+};
+
+// Follows the people the team marked, from the first mark until the last one is down.
+struct Raid {
+    int down = 0;
+    bool noticed = false;
+    std::uint64_t startedMs = 0;
+
+    enum class News { None, Noticed, Done };
+    // `standing` and `alerted` are what the board says now, `fallen` how many marks went away because the person died.
+    News update(int standing, int alerted, int fallen, std::uint64_t now) {
+        if (standing && !startedMs) *this = {0, false, now};
+        if (!startedMs) return News::None;
+        down += fallen;
+        if (alerted && !std::exchange(noticed, true)) return standing > 0 ? News::Noticed : News::None;
+        if (standing) return News::None;
+        if (down >= 2) return News::Done;
+        *this = {};
+        return News::None;
+    }
+    std::string summary(std::uint64_t now) const {
+        const auto seconds = static_cast<unsigned>((now - startedMs) / 1000);
+        char words[96];
+        std::snprintf(words, sizeof(words), "All %d down in %u:%02u.%s", down, seconds / 60, seconds % 60,
+                      noticed ? "" : " Nobody noticed a thing");
+        return words;
+    }
+};
+
+// Health comes back by itself once nothing has hit for a while, as it does for P1, up to half.
+struct Heal {
+    static constexpr std::uint64_t kQuietMs = 7000, kStepMs = 500;
+    int last = -1;
+    std::uint64_t hurtMs = 0, stepMs = 0;
+
+    // The health to set, if any.
+    std::optional<int> update(int health, int most, std::uint64_t now) {
+        if (last < 0 || health < last) hurtMs = now;
+        last = health;
+        if (health <= 0 || most <= 0 || health >= most / 2 || now - hurtMs < kQuietMs || now - stepMs < kStepMs) return {};
+        stepMs = now;
+        last = std::min(most / 2, health + std::max(1, most / 50));
+        return last;
+    }
+};
+
+// Somebody on the way to a sound.
+struct Lure {
+    static constexpr std::uint64_t kAgainMs = 4000, kWalkMs = 16000, kLookMs = 4500;
+    enum class State { None, Walking, Looking } state = State::None;
+    std::uint64_t sinceMs = 0, whistledMs = 0;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+
+    bool ready(std::uint64_t now) const { return !whistledMs || now - whistledMs >= kAgainMs; }
+    void start(float px, float py, float pz, std::uint64_t now) {
+        state = State::Walking;
+        sinceMs = whistledMs = now;
+        x = px, y = py, z = pz;
+    }
+    enum class Step { Nothing, Look, Release };
+    Step update(float distance, std::uint64_t now) {
+        if (state == State::Walking) {
+            if (distance > 1.8f && now - sinceMs < kWalkMs) return Step::Nothing;
+            state = State::Looking;
+            sinceMs = now;
+            return Step::Look;
+        }
+        if (state == State::Looking && now - sinceMs >= kLookMs) {
+            state = State::None;
+            return Step::Release;
+        }
+        return Step::Nothing;
+    }
+};
+
+// How close aiming looks, by the kind of gun, in degrees up and down.
+enum class Gun { Other, Rifle, Sniper };
+inline float aim_fov(Gun gun, float normal) { return gun == Gun::Sniper ? 20.0f : gun == Gun::Rifle ? 38.0f : normal; }
+inline float aim_distance(Gun gun) { return gun == Gun::Sniper ? 1.35f : 1.9f; }
+
+// How far detail has to reach for something near P2 when the game measures from P1.
+inline int detail_reach(float toP1, float toP2, int now) {
+    if (!std::isfinite(toP1) || !std::isfinite(toP2) || toP1 <= toP2 + 8.0f) return now;
+    return std::max(now, std::min(static_cast<int>(toP1 - toP2) + std::max(now, 120), 1500));
+}
+
+inline constexpr char cap_setting[] = "frame_cap";
+inline int next_cap(int cap) { return cap == 90 ? 120 : cap == 120 ? 60 : 90; }
+
+} // namespace coop_tactics

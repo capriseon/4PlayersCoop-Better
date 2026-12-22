@@ -169,6 +169,7 @@ struct View {
 // P2's own third-person camera, turned with the mouse.
 struct FollowCamera {
     static constexpr float kRadiansPerPixel = 0.0022f;
+    static constexpr float kAimFov = 46.0f;
     static constexpr float kMinPitch = -1.15f, kMaxPitch = 0.95f;
 
     float yaw = 0.0f, pitch = -0.12f;
@@ -177,6 +178,10 @@ struct FollowCamera {
     bool sprinting = false;
     float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
+    float aimFov = kAimFov, aimDistance = 1.9f; // By weapon: a sniper rifle looks closer.
+    float side = 1.0f;     // Which shoulder. -1 is the left one.
+    float drop = 0.0f;     // Lower while crouching.
+    bool behind = false;   // Looks back while driving.
     Point3 anchor{};
     bool placed = false;
 
@@ -187,7 +192,9 @@ struct FollowCamera {
 
     void look(float pixelsX, float pixelsY, float speed, bool aiming, float dt) {
         idle = pixelsX != 0.0f || pixelsY != 0.0f ? 0.0f : idle + dt;
-        const float step = kRadiansPerPixel * speed * (aiming ? 0.6f : 1.0f);
+        // Closer views turn slower, so the crosshair feels the same on the screen.
+        const float closer = std::tan(aimFov * 0.5f / kDegrees) / std::tan(kAimFov * 0.5f / kDegrees);
+        const float step = kRadiansPerPixel * speed * (aiming ? 0.6f * std::min(closer, 1.0f) : 1.0f);
         yaw = std::remainder(yaw - pixelsX * step, 6.28318531f);
         pitch = std::clamp(pitch - pixelsY * step, kMinPitch, kMaxPitch);
     }
@@ -210,11 +217,11 @@ struct FollowCamera {
     template <typename Blocked>
     View place(Point3 at, bool vehicle, bool aiming, float dt, float widening, float aspect, const Blocked& blocked) {
         const float settle = 1.0f - std::exp(-9.0f * dt);
-        const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? 1.9f : 3.3f;
-        const float wantShoulder = vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f;
+        const float wantDistance = vehicle ? (aiming ? 4.4f : 7.2f) : aiming ? aimDistance : 3.3f;
+        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
-        const float wantFov = aiming ? (vehicle ? 50.0f : 46.0f) : 55.0f + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
+        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : 55.0f + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
+        lift += ((vehicle ? (aiming ? 1.6f : 1.15f) : 0.62f - drop) - lift) * (placed ? settle : 1.0f); // Over the roof to aim.
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
         if (!placed || jump > 12.0f) {
@@ -236,7 +243,7 @@ struct FollowCamera {
         pitch = std::clamp(pitch + kickUp * recover * 0.25f, kMinPitch, kMaxPitch); // A quarter stays: hold it down yourself.
         kickUp -= kickUp * recover;
         kickSide -= kickSide * recover;
-        View view = View::from_angles(anchor, yaw + kickSide, std::clamp(pitch + kickUp, kMinPitch, kMaxPitch), widen(fov, widening), aspect);
+        View view = View::from_angles(anchor, yaw + kickSide + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + kickUp, kMinPitch, kMaxPitch), widen(fov, widening), aspect);
         const auto spot = [&](float back) {
             return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
                           anchor.y + view.right.y * shoulder - view.forward.y * back,
@@ -267,6 +274,46 @@ inline float difference(const Thumb& a, const Thumb& b) {
     int sum = 0;
     for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
     return static_cast<float>(sum) / static_cast<float>(a.size());
+}
+
+// The game adapts to light with one pair of eyes for both players. With one indoors and the other in the
+// sun, one picture is far too dark or far too bright. This bends them back a little, never all the way,
+// and leaves everything alone while the two are alike.
+class Evener {
+public:
+    static constexpr float kAlike = 1.7f, kDark = 0.26f, kBright = 0.56f;
+
+    void sample(int eye, const Thumb& thumb) {
+        int sum = 0;
+        for (const auto v : thumb) sum += v;
+        mean_[eye] = std::clamp(static_cast<float>(sum) / (255.0f * static_cast<float>(thumb.size())), 0.02f, 0.98f);
+        seen_[eye] = true;
+        if (!seen_[0] || !seen_[1]) return;
+        const float mine = mean_[eye], theirs = mean_[1 - eye];
+        const float apart = std::max(mine, theirs) / std::min(mine, theirs);
+        float want = 1.0f;
+        if (apart > kAlike) {
+            const float goal = std::clamp(mine, kDark, kBright);
+            const float part = std::min((apart - kAlike) / 1.0f, 1.0f);
+            want = 1.0f + (std::clamp(std::log(goal) / std::log(mine), 0.70f, 1.45f) - 1.0f) * part;
+        }
+        curve_[eye] += (want - curve_[eye]) * 0.05f; // About a second.
+    }
+    float curve(int eye) const { return std::fabs(curve_[eye] - 1.0f) < 0.01f ? 1.0f : curve_[eye]; }
+
+private:
+    std::array<float, 2> mean_{}, curve_{1.0f, 1.0f};
+    std::array<bool, 2> seen_{};
+};
+
+inline constexpr char sharp_setting[] = "split_sharpness";
+inline constexpr std::array<const char*, 4> sharp_labels{"Off", "Soft", "Medium", "Strong"};
+inline constexpr std::array<const char*, 4> sharp_keys{"off", "soft", "medium", "strong"};
+inline constexpr std::array<float, 4> sharp_amounts{0.0f, 0.35f, 0.65f, 1.0f};
+inline int parse_sharpness(std::string_view value) {
+    for (std::size_t i = 0; i < sharp_keys.size(); ++i)
+        if (value == sharp_keys[i]) return static_cast<int>(i);
+    return 1;
 }
 
 // Tells which player a presented frame belongs to. Frames wait in the game's own queue, so
@@ -414,6 +461,9 @@ struct FrameInput {
     Layout layout = Layout::Sides;
     bool minimap = true;
     std::array<float, 2> hurt{}; // Red around the edges, 0 to 1.
+    bool p1Busy = false;  // P1 aims or fights: the camera's direction has to stay his.
+    bool even = true;     // Even out the brightness of the two pictures.
+    float sharpness = 0.0f;
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
     std::vector<Item> overlay;
 };
@@ -430,6 +480,9 @@ bool StopFrameWarp(Log log, bool on);
 void Sharpen(bool on);
 // Hair and detail in P2's frames by P2's camera instead of P1's.
 void PlaceWorld(coop_scene::Mode mode);
+// People only P2 looks at are made ready for his frames too.
+void SeeEveryone(bool on);
+bool NextIsP2();
 void SwapPictures();
 void Stop();
 Status Current();

@@ -30,6 +30,11 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - P1 aim assist (Light, Normal, Strong): the trigger grabs a nearby target, kills lead to the next one, and the crosshair slides instead of jumping. P1's controller vibrates for shots, hits and kills.
 - Marks for planning together: P1 clicks R3 while aiming, keyboard players use the middle mouse button. Marks show through walls and turn red once that person has noticed the team. Holding R3 now switches P1's aim mode.
 - Keyboard players take someone down silently from behind, and take a downed enemy's gun with E. A gun picked up from the ground is drawn at once.
+- Keyboard players: 3-2-1 countdown and firing together with P1 (Y), marking a place, whistling someone over (J), sitting down (U), the other shoulder (K), car lights (L), looking back in a car, and turning a car back over.
+- Split screen: a compass, target health and distance and key hints for P2, messages when the team is noticed or everybody marked is down, a warning when the other player is hurt, and closer aiming with rifles and sniper rifles.
+- Split screen: P2's half shows people P1 is not looking at and keeps full detail around P2 (test), both pictures can be sharpened, and their brightness is evened out.
+- Teammates heal slowly up to half once nobody has hit them for a while.
+- Optional frame rate cap of 90 or 120 (test).
 - Every key can be changed with `key_...` lines in `coop.ini`.
 - The mouse buttons aim at a crosshair that follows the cursor. C and G keep the automatic lock. Set `mouse_aim = off` in `coop.ini` to restore the old mouse behavior.
 
@@ -37,6 +42,16 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 - E near someone, or Space in a fight, wiped a keyboard player's tasks at once and shoved whoever was close. Only being grabbed or knocked over counts as an attack now.
 - Turning the view while running costs a keyboard player less speed.
+- Teammates more than about 90 m from P1 keep the ground and physics around them instead of freezing.
+- A keyboard player getting into a teammate's car could pull that teammate out. Stopping it wiped his tasks halfway and froze the game. He now only gets in from the side of a free seat, and nobody's tasks are wiped at once any more.
+- Catching up with P1 (T) and **Reunite team** could freeze the game while the character was stuck. The game's own walking task moves him now.
+- In split screen P2's shots are his gun's alone. The mod used to add a second bullet to each one, which was in the air during several crashes.
+- People held up while sitting, as on a train, are no longer pulled out of their seats, and they are let go one at a time.
+- P2 aims straight on trains and other moving ground, and his camera no longer trails behind at speed, which looked like stutter while driving.
+- Split screen: moving things smeared in P2's half whenever the two looked at different things, because an earlier hair fix changed the camera the game measures motion from.
+- Split screen: hair in P2's half sits on the right heads (**P2 hair fix**).
+- Split screen: P1's crash camera no longer takes P2's picture away.
+- A keyboard player whose car door is blocked gets in anyway after three seconds.
 - Split screen: every frame was taken for P2's when each player's DLSS history was picked, so P1's picture was lined up with P2's camera and smeared. The frames are told apart again.
 - P2's voice tries every known way to ask for a line with one key press. A fight lets the last swing play out before the character moves on.
 - Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
