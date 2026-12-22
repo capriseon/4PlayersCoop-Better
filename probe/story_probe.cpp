@@ -26,7 +26,6 @@
 extern "C" {
 __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
 __declspec(dllimport) void* __stdcall GetCurrentProcess(void);
-__declspec(dllimport) void* __stdcall GetModuleHandleA(const char* name);
 __declspec(dllimport) int __stdcall ReadProcessMemory(void* process, const void* from, void* to, unsigned long long bytes, unsigned long long* copied);
 __declspec(dllimport) void* __stdcall LoadLibraryA(const char* lpLibFileName);
 __declspec(dllimport) void* __stdcall GetProcAddress(void* hModule, const char* lpProcName);
@@ -453,6 +452,8 @@ struct CloneSlot {
     Ref targetVeh{};
     int targetSeat = -2;
     std::uint64_t targetVehUntilMs = 0;
+    std::uint64_t enterAtMs = 0; // When to start getting in, once he has stopped running.
+    int enterFlags = 0;
     // Keep a short driver reservation across a transient empty seat report.
     Ref recentDriverVeh{};
     std::uint64_t recentDriverUntilMs = 0;
@@ -4850,6 +4851,7 @@ void clear_clone_veh_target(CloneSlot& c) {
     c.targetVeh = {};
     c.targetSeat = -2;
     c.targetVehUntilMs = 0;
+    c.enterAtMs = 0;
 }
 
 bool seat_clone(CloneSlot& clone, Ref vehicle, int seat, std::uint64_t now) {
@@ -5845,10 +5847,11 @@ void run(void*) {
         std::uint64_t inputsMs = 0;
         int promptLines = 0;
         std::uint64_t menuMs = 0; // When a menu of the game's was last up.
+        std::uint64_t calmSinceMs = 0;
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool seeTried = false, lightTried = false, detailTried = false, detailOn = false;
+        bool seeTried = false, lightTried = false, shadowsTried = false, detailTried = false, detailOn = false;
         std::uint64_t p1BusyUntilMs = 0;
         coop_actions::Carried carried{}, p1Carried{};
         coop_actions::FreeLook freeLook{};
@@ -6048,7 +6051,6 @@ void run(void*) {
     const bool hasMeleeCheck = has("IS_PED_IN_MELEE_COMBAT"), hasArmedCheck = has("IS_PED_ARMED"),
         hasTalkTarget = has("GET_PLAYER_INTERACTION_TARGET_ENTITY"), hasScenarioCheck = has("IS_PED_USING_ANY_SCENARIO"),
         hasItemCheck = has("IS_PED_RUNNING_TASK_ITEM_INTERACTION");
-    const auto gameBase = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetModuleHandleA(nullptr)));
     const bool hasSetAmmoByType = has("SET_PED_AMMO_BY_TYPE");
     const AmmoNatives ammoNatives{has("GET_PED_AMMO_TYPE_FROM_WEAPON") && has("GET_PED_AMMO_BY_TYPE"),
                                   hasSetAmmoByType, has("IS_PED_RELOADING"), has("_SHOOT_TRIGGER_AT_COORDS"),
@@ -6340,6 +6342,8 @@ void run(void*) {
         set_status("P1's automatic prompts were starting when the game closed. F3 still shows the whole picture");
         api->log("story_probe: the game closed while P1's automatic prompts were starting; they are now by hand");
     }
+    bool soundCheckDue = !coop_setting_is(coopIni, "sound_check", "done");
+    if (lastTrial == "sound_check") api->log("story_probe: the game closed during the sound check; it will not start by itself again");
     bool workoutsOk = lastTrial != "p2_workout";
     if (!workoutsOk) api->log("story_probe: the game closed while P2 started an exercise; those are off for now");
     if (lastTrial == "split_dlss") {
@@ -7243,6 +7247,7 @@ void run(void*) {
                         split.seeTried |= index == coop_tactics::at(Extra::SeeEveryone); // Picked by hand: at once.
                         split.detailTried |= index == coop_tactics::at(Extra::KeepDetail);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
+                        split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (!save_coop_setting(coopIni, coop_tactics::switches[index].setting, extras[index] ? "on" : "off"))
                             set_status("Setting changed, save failed");
                         break;
@@ -8733,6 +8738,19 @@ void run(void*) {
                     }
                 }
                 coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
+                // By itself, once ever: the two apart on foot with Way 4, everything started, nobody busy.
+                if (soundCheckDue) {
+                    const bool calm = split.world == coop_scene::Mode::Deep && split.worldTried && split.detailTried && !cloneInVehList[0] && !playerInVeh &&
+                        !c.wasAiming && tNow >= split.p1BusyUntilMs && tNow - split.liveSinceMs > 60000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 14.0f * 14.0f;
+                    if (!calm) split.calmSinceMs = 0;
+                    else if (!split.calmSinceMs) split.calmSinceMs = tNow;
+                    else if (tNow - split.calmSinceMs > 3000) {
+                        soundCheckDue = false;
+                        trial.begin("sound_check", tNow);
+                        save_coop_setting(coopIni, "sound_check", "done");
+                        split.watchAtMs = tNow;
+                    }
+                }
                 if (split.watchAtMs && tNow >= split.watchAtMs && tNow - split.liveSinceMs > 3000) {
                     split.watchAtMs = 0;
                     if (split.world != coop_scene::Mode::Deep || !split.worldTried) {
@@ -8740,7 +8758,7 @@ void run(void*) {
                     } else {
                         api->log("story_probe: first use of the sound check");
                         const bool looking = coop_split::WatchReaders();
-                        toast = {looking ? "Sound check done in two seconds. Send the log" : "Sound check cannot start here", tNow + 5000, !looking};
+                        toast = {looking ? "Sound check: two seconds. The result is in the log" : "Sound check cannot start here", tNow + 5000, !looking};
                     }
                 }
                 // The same for these two, one after the other.
@@ -8752,6 +8770,8 @@ void run(void*) {
                 turn_on(split.lightTried, Extra::OwnLight, 2);
                 turn_on(split.seeTried, Extra::SeeEveryone, 3);
                 turn_on(split.detailTried, Extra::KeepDetail, 4);
+                turn_on(split.shadowsTried, Extra::OwnShadows, 6);
+                coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
                 if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && tNow - split.liveSinceMs >= 5 * (TrialMark::kSurvivedMs + 500)) {
                     split.promptsTried = true;
@@ -9955,6 +9975,10 @@ void run(void*) {
                     (!hasGetJackTarget || is_ally_ped(A::GET_JACK_TARGET(c.actor), player, clones, c.actor));
                 const bool conflict = exists && (seat_reserved(vehicle, c.targetSeat, playerApproach, clones, c.actor, tNow) ||
                     seatTakenByAlly || seatTakenByNonTarget || jackingAlly);
+                if (c.enterAtMs && tNow >= c.enterAtMs && exists && !conflict && hasEnterVeh) {
+                    c.enterAtMs = 0;
+                    A::TASK_ENTER_VEHICLE(c.actor, vehicle, kVehicleEntryTimeoutMs, c.targetSeat, 2.0f, c.enterFlags);
+                }
                 if (keyboardClone && exists && !conflict && tNow - c.vehicleEntryMs >= 500) {
                     // Pressing the key again, or an engine that never starts, gets in directly.
                     const bool started = valid(get_vehicle_approach(c.actor, hasEntering).vehicle) ||
@@ -10167,8 +10191,13 @@ void run(void*) {
                             c.moveRate = 1.0f;
                             c.sprintBoost = {};
                             c.steady = {};
-                            A::TASK_ENTER_VEHICLE(c.actor, vehicle, kVehicleEntryTimeoutMs, *seat, 2.0f, enterFlags);
+                            // First out of whatever he was doing. The game went down once when he got in straight from a sprint.
+                            const bool settle = keyboardClone && hasClearTask;
+                            if (settle) A::CLEAR_PED_TASKS(c.actor, true, true);
+                            else A::TASK_ENTER_VEHICLE(c.actor, vehicle, kVehicleEntryTimeoutMs, *seat, 2.0f, enterFlags);
                             if (dispatched()) {
+                                c.enterAtMs = settle ? tNow + 120 : 0;
+                                c.enterFlags = enterFlags;
                                 c.footAimTask.forget(c.actor);
                                 c.meleeTaskIssued = false;
                                 c.targetVeh = vehicle;
@@ -10912,7 +10941,7 @@ void run(void*) {
                     const bool wasShown = split.promptWatch.reason() != coop_prompts::Reason::None;
                     if (tNow - split.inputsMs >= 200) {
                         split.inputsMs = tNow;
-                        split.inputs = coop_prompts::inputs::scan(gameBase, [](std::uint64_t at, void* to, std::size_t bytes) {
+                        split.inputs = coop_prompts::inputs::scan(coop_split::GameImage(), [](std::uint64_t at, void* to, std::size_t bytes) {
                             unsigned long long copied = 0;
                             return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), to, bytes, &copied) && copied == bytes;
                         }, split.inputGroups);
@@ -11246,7 +11275,8 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
     if (!shvi_api_compatible(api) || !api->native_exists ||
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
-    shvi::api() = api;
+    shvi::api() = coop_split::KeepNotes(api);
+    api->log("story_probe: split screen build 6.4");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {
@@ -11260,5 +11290,6 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
 // The host frees this module on reload: leave no hook or cursor clip behind.
 extern "C" SHVI_PLUGIN_EXPORT void shvi_plugin_unload(void) {
     coop_split::Shutdown();
+    coop_split::DropNotes();
     coop_input::ReleaseMouse();
 }

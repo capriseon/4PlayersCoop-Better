@@ -392,7 +392,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     resumed = false;
     if (!step.reset) {
         record_motion(list, asked.depth, asked.told,
-                      constants(*eye, step.same, step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
+                      constants(*eye, step.same, past::ownCamera.load() && past::cameraTrust.load() > 0 ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
                                 asked.scaleX, asked.scaleY, step.steps));
         map.set("MotionVectors", motion.get());
         if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * static_cast<float>(step.steps));

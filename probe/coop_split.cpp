@@ -6,6 +6,8 @@
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
+#include "coop_notes.h"
+#include "coop_past.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -23,6 +25,7 @@
 #include <memory>
 #include <mutex>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 
 #if defined(_MSC_VER)
@@ -59,6 +62,7 @@ std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
 
 void engage(bool on);
 namespace sharp { void built_for_p2(const View& view); }
+namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; }
 void drop_engine_hooks();
 
 void fail(const char* why) {
@@ -129,6 +133,7 @@ std::array<Patch, 5> patches{{{kBuildFrameRva, {}}, {kPrepareSceneRva, {}}, {kBu
 
 struct FramePlan {
     bool p2 = false;
+    std::uint64_t frame = 0;
     View view{};
     float widening = 1.0f; // P1's lens. The rest of P1's camera is the game's own.
     float lens = 0.0f;     // The field of view this frame's scene was prepared with.
@@ -382,6 +387,7 @@ void on_build_frame() {
     Inside guard;
     const auto frame = built.fetch_add(1) + 1;
     FramePlan now;
+    now.frame = frame;
     if (alternate.load()) {
         const bool p2 = frame & 1;
         {
@@ -425,7 +431,7 @@ void on_build_frame() {
     }
     if (now.p2) sharp::built_for_p2(now.view);
     auto* before = plan;
-    plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
+    plan = now.p2 || now.widening > 1.0f || (alternate.load() && past::ownCamera.load()) ? &now : nullptr;
     const double start = clock_ms();
     nextBuildFrame();
     plan = before;
@@ -496,6 +502,29 @@ void on_build_frustum(void* output, const FrustumTransform* transform, const Vec
     nextBuildFrustum(output, &adjusted, &wide, &tall, nearPlane, options);
 }
 
+// Whether the game now takes `mine` for the last frame's camera. If not, nothing is built on it.
+void check_last_camera(const PackedPosition& mine, const PackedPosition& others) {
+    constexpr std::uintptr_t kTable = 0xA94BBB0, kSize = 0x730, kIndex = 0xA210D10, kLast = 0x1F0;
+    static const bool there = readable(image + kIndex, 4) && readable(image + kTable, 16) && readable(image + kTable + kSize * 16 - 16, 16);
+    const auto index = there ? *reinterpret_cast<const volatile std::int32_t*>(image + kIndex) : -1;
+    float at[3]{};
+    if (index >= 0 && index < 16) std::memcpy(at, reinterpret_cast<const void*>(image + kTable + static_cast<std::uintptr_t>(index) * kSize + kLast), sizeof(at));
+    const auto off = [&](const PackedPosition& p) {
+        return std::max({std::fabs(at[0] - p.world(0)), std::fabs(at[1] - p.world(1)), std::fabs(at[2] - p.world(2))});
+    };
+    if (off(mine) < 0.05f) {
+        if (++past::cameraTrust == 60) log("split screen: the game measures from the same player's last camera now");
+        return;
+    }
+    if (off(mine) > off(others)) past::cameraTrust -= 20;
+    else past::cameraTrust -= 1; // Close together the two are hard to tell apart.
+    if (past::cameraTrust.load() < -60) {
+        past::ownCamera = false;
+        past::cameraTrust = -1000000;
+        log("split screen: separate shadows are off (the last camera did not change: %.2f %.2f %.2f, his %.2f %.2f %.2f)", at[0], at[1], at[2], mine.world(0), mine.world(1), mine.world(2));
+    }
+}
+
 void on_apply_view(void* owner, const EngineCameraInput* input) {
     Inside guard;
     if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
@@ -506,9 +535,18 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     EngineCameraInput adjusted = *input;
     if (plan->p2) set_pose(adjusted.pose, plan->view);
     adjusted.fovDegrees = plan->p2 ? plan->view.fov : widen(input->fovDegrees, plan->widening);
-    // The viewport also keeps the camera of the frame before, which is P1's. That has to stay: the game measures
-    // how everything moved from it, and coop_dlss.h takes P1's camera out of that again.
+    // The viewport also keeps the camera of the frame before, the other player's. The game measures how everything
+    // moved from it, and coop_dlss.h takes that camera out again. When each player has his own last frame
+    // (coop_split_past.inl), it has to be his own last camera: showing the viewport that one first makes it the last.
+    static std::array<EngineCameraInput, 2> last{};
+    static std::array<std::uint64_t, 2> lastFrame{};
+    const std::size_t who = plan->p2 ? 1 : 0;
+    const bool own = alternate.load() && past::ownCamera.load() && lastFrame[who] && plan->frame - lastFrame[who] <= 6;
+    if (own) nextApplyView(owner, &last[who]);
     nextApplyView(owner, &adjusted);
+    if (own && past::cameraTrust.load() < 60) check_last_camera(last[who].pose.position, last[1 - who].pose.position);
+    last[who] = adjusted;
+    lastFrame[who] = plan->frame;
     static std::atomic<bool> said{false};
     if (plan->p2 && !said.exchange(true)) log("split screen: the engine accepted P2's view");
 }
@@ -1177,6 +1215,8 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
     list->ResourceBarrier(2, after);
 }
 
+#include "coop_split_past.inl"
+
 void present(const shvi_present_info* info, void*) {
     ++session.present;
     Status now = status.load();
@@ -1191,6 +1231,7 @@ void present(const shvi_present_info* info, void*) {
         Stop();
         now = status.load();
     }
+    if ((now == Status::Idle || now == Status::Failed) && gfx) past::stop(*gfx);
     if (now == Status::Idle || now == Status::Failed) {
         if (session.step == Session::Step::Idle) return;
         if (session.step != Session::Step::Leaving) {
@@ -1323,6 +1364,7 @@ void present(const shvi_present_info* info, void*) {
     // While learning, the second texture is only scratch space for the small copy.
     const int store = session.step == Step::Learning ? 1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
+    past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     if (eye == 0) session.haveP1 = true;
     if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 
@@ -1548,9 +1590,16 @@ void SwapPictures() {
     swapAsked = true;
 }
 
+const shvi_api* KeepNotes(const shvi_api* api) { return coop_notes::start(api, find_game()); }
+void DropNotes() { coop_notes::stop(); }
+
+std::uintptr_t GameImage() { return image; }
+
+void OwnPast(bool on) { past::wanted = on; }
+
 coop_screens::Screen GameScreen() {
-    const auto base = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)));
-    return coop_screens::look(image ? image : base, [](std::uint64_t at, void* to, std::size_t bytes) {
+    if (!image) return coop_screens::Screen::World; // Nothing was ever split.
+    return coop_screens::look(image, [](std::uint64_t at, void* to, std::size_t bytes) {
         SIZE_T copied = 0;
         return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(at), to, bytes, &copied) && copied == bytes;
     });
@@ -1617,6 +1666,10 @@ void Shutdown() {
         sharp::wanted = sharp::stopWarp = false;
         if (sharp::evaluateAt) MH_DisableHook(sharp::evaluateAt);
         if (sharp::releaseAt) MH_DisableHook(sharp::releaseAt);
+        wait_for_hooks();
+    }
+    if (past::barrierAt) {
+        past::detach();
         wait_for_hooks();
     }
     if (!hooked) MH_Uninitialize();

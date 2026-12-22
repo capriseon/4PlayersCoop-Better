@@ -22,6 +22,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: reflections and bounced light no longer build on the other player's picture (test).
 - Split screen: one picture while the pause menu or the map is open.
 - Split screen: a field of view for both players, 90 degrees across.
+- Keyboard players stop running before they get into a car. After a crash the log says what the mod did last.
+- Split screen: each player has his own last frame for shadows, fog and the like (test).
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).
 - Split screen shows P1's whole picture in his half while the game has buttons for him: talking, using things, activities. F3 does it by hand.
 - Split screen stays on in a shared car, and P2 aims with the crosshair from any seat. Ray Reconstruction gets a history per player too.

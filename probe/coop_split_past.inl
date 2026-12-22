@@ -1,0 +1,331 @@
+// Each player's own last frame, for everything the game builds up over time (coop_past.h). Included by coop_split.cpp.
+//
+// All of the title's pictures change use through ID3D12GraphicsCommandList7::Barrier (VODKA, larp-gpu barriers.rs),
+// so watching that call and the order the lists are sent in shows which picture is written when, and how it is left.
+// At the end of a frame the picture just written is kept for its player, and the other player's last one is put in
+// its place, because the next frame, his, is going to read it. The game's own idea of the last camera has to be his
+// as well: on_apply_view sees to that. Both or neither.
+namespace past {
+
+using coop_past::Finder;
+using coop_past::Shape;
+using coop_past::finished;
+
+// Not in every compiler's d3d12.h.
+struct TextureBarrier {
+    UINT32 syncBefore, syncAfter, accessBefore, accessAfter, layoutBefore, layoutAfter;
+    ID3D12Resource* resource;
+    UINT32 firstLevel, levels, firstSlice, slices, firstPlane, planes;
+    UINT32 flags;
+};
+static_assert(sizeof(TextureBarrier) == 64);
+struct BarrierGroup {
+    UINT32 type, count; // 1 is textures.
+    const TextureBarrier* textures;
+};
+static_assert(sizeof(BarrierGroup) == 16);
+constexpr GUID kList7{0xdd171223, 0x8b61, 0x4769, {0x90, 0xe3, 0x16, 0x0c, 0xcd, 0xe4, 0xe2, 0xc1}};
+constexpr std::size_t kBarrierSlot = 80, kExecuteSlot = 10;
+constexpr UINT32 kSyncAll = 0x1, kSyncCopy = 0x200, kAccessCommon = 0, kAccessCopyDest = 0x400, kAccessCopySource = 0x800;
+constexpr UINT32 kLayoutCopySource = 7, kLayoutCopyDest = 8;
+
+using BarrierFn = void(STDMETHODCALLTYPE*)(void*, UINT32, const BarrierGroup*);
+using ExecuteFn = void(STDMETHODCALLTYPE*)(ID3D12CommandQueue*, UINT, ID3D12CommandList* const*);
+BarrierFn nextBarrier = nullptr;
+ExecuteFn nextExecute = nullptr;
+void *barrierAt = nullptr, *executeAt = nullptr;
+
+struct Note {
+    const void* at;
+    Shape shape;
+    UINT32 layout;
+    bool write, whole;
+};
+struct Pair {
+    std::array<const void*, 2> at{};              // Written by P1's frames, by P2's.
+    std::array<Com<ID3D12Resource>, 2> kept;      // Each player's last one.
+    std::array<bool, 2> full{};
+    std::uint64_t usedAt = 0;
+};
+std::atomic<bool> wanted{false}, watching{false};
+std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
+std::atomic<int> cameraTrust{0};    // Goes up while that works, and down for good when it does not.
+std::mutex mutex;
+std::unordered_map<const void*, std::vector<Note>> open; // By list, until it is sent.
+Finder finder;
+std::vector<Pair> pairs;
+bool off = false;
+std::uint32_t outWidth = 1920, outHeight = 1080;
+int calm = 0, copied = 0, ran = 0, said = 0;
+std::uint64_t presents = 0, bytes = 0;
+// Other queues work side by side with the one frames are shown on. They wait for the copies.
+struct Queue {
+    Com<ID3D12CommandQueue> at;
+    bool behind = false;
+    Com<ID3D12Fence> fence; // One each: a fence that several queues raise could go backwards.
+    std::uint64_t last = 0;
+};
+std::vector<Queue> queues;
+ID3D12CommandQueue* mainQueue = nullptr;
+Com<ID3D12Fence> fence;
+std::uint64_t fenceLast = 0;
+bool copiesOut = false;
+
+void give_up(const char* why) {
+    off = true;
+    watching = false;
+    ownCamera = false;
+    log("split screen: separate shadows are off (%s)", why);
+}
+
+bool is_write(UINT32 layout) {
+    switch (layout) {
+        case 2: case 3: case 4: case 8: case 20: case 23: case 26: case 29: return true;
+        default: return false;
+    }
+}
+// Can be used on the queue the pictures are shown on.
+bool reachable(UINT32 layout) { return layout <= 8 || (layout >= 18 && layout <= 23); }
+
+void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* groups) {
+    Inside guard;
+    nextBarrier(list, count, groups);
+    if (!watching.load(std::memory_order_relaxed) || !groups) return;
+    std::array<Note, 24> notes;
+    std::size_t used = 0;
+    const auto flush = [&] {
+        if (!used) return;
+        std::lock_guard lock(mutex);
+        auto& kept = open[list];
+        if (kept.size() < 4096) kept.insert(kept.end(), notes.begin(), notes.begin() + static_cast<std::ptrdiff_t>(used));
+        used = 0;
+    };
+    for (UINT32 g = 0; g < count; ++g) {
+        if (groups[g].type != 1 || !groups[g].textures) continue;
+        for (UINT32 i = 0; i < groups[g].count; ++i) {
+            const auto& b = groups[g].textures[i];
+            if (!b.resource) continue;
+            const auto desc = b.resource->GetDesc();
+            if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE3D) continue;
+            if (desc.SampleDesc.Count != 1) continue;
+            const Shape shape{static_cast<std::uint32_t>(desc.Width), desc.Height, desc.DepthOrArraySize, desc.MipLevels, static_cast<std::uint32_t>(desc.Format),
+                              desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D ? 1u : 0u};
+            if (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight)) continue;
+            const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
+            // No level count: `firstLevel` is one subresource, or all of them.
+            const bool whole = all == 1 || (!b.levels ? b.firstLevel == 0xFFFFFFFFu : b.firstLevel == 0 && b.levels >= shape.levels &&
+                                                                                          (shape.volume || (b.firstSlice == 0 && b.slices >= shape.depth)));
+            notes[used++] = {b.resource, shape, b.layoutAfter, is_write(b.layoutAfter), whole};
+            if (used == notes.size()) flush();
+        }
+    }
+    flush();
+}
+
+void STDMETHODCALLTYPE on_execute(ID3D12CommandQueue* queue, UINT count, ID3D12CommandList* const* lists) {
+    Inside guard;
+    if (watching.load(std::memory_order_relaxed) && lists) {
+        std::lock_guard lock(mutex);
+        if (queue != mainQueue && fence.get()) {
+            auto it = std::find_if(queues.begin(), queues.end(), [&](const Queue& q) { return q.at.get() == queue; });
+            if (it == queues.end()) {
+                queues.emplace_back().at.hold(queue);
+                it = std::prev(queues.end());
+            }
+            if (it->behind) {
+                // Everything sent before now, the copies among it, comes first.
+                if (std::exchange(copiesOut, false)) mainQueue->Signal(fence.get(), ++fenceLast);
+                queue->Wait(fence.get(), fenceLast);
+                it->behind = false;
+            }
+        }
+        for (UINT i = 0; i < count; ++i) {
+            const auto it = open.find(lists[i]);
+            if (it == open.end()) continue;
+            for (const auto& note : it->second) finder.note(note.at, note.shape, note.layout, note.write, note.whole);
+            open.erase(it);
+        }
+    }
+    nextExecute(queue, count, lists);
+}
+
+bool attach(ID3D12CommandQueue* queue, ID3D12GraphicsCommandList* list) {
+    if (barrierAt) return true;
+    void* list7 = nullptr;
+    if (FAILED(list->QueryInterface(kList7, &list7)) || !list7) {
+        give_up("this Windows has no list of that kind");
+        return false;
+    }
+    void* const barrier = (*static_cast<void***>(list7))[kBarrierSlot];
+    void* const execute = (*reinterpret_cast<void***>(queue))[kExecuteSlot];
+    static_cast<IUnknown*>(list7)->Release();
+    log("split screen: first use of the hooks for each player's own last frame");
+    void *barrierNext = nullptr, *executeNext = nullptr;
+    auto result = MH_CreateHook(barrier, reinterpret_cast<void*>(&on_barrier), &barrierNext);
+    if (result == MH_OK) result = MH_CreateHook(execute, reinterpret_cast<void*>(&on_execute), &executeNext);
+    nextBarrier = reinterpret_cast<BarrierFn>(barrierNext);
+    nextExecute = reinterpret_cast<ExecuteFn>(executeNext);
+    if (result == MH_OK) result = MH_EnableHook(barrier);
+    if (result == MH_OK) result = MH_EnableHook(execute);
+    if (result != MH_OK) {
+        MH_DisableHook(barrier);
+        MH_DisableHook(execute);
+        give_up(MH_StatusToString(result));
+        return false;
+    }
+    barrierAt = barrier;
+    executeAt = execute;
+    return true;
+}
+
+void detach() {
+    watching = false;
+    ownCamera = false;
+    if (barrierAt) MH_DisableHook(barrierAt);
+    if (executeAt) MH_DisableHook(executeAt);
+    barrierAt = executeAt = nullptr;
+}
+
+void forget(Graphics& g) {
+    for (auto& pair : pairs)
+        for (auto& kept : pair.kept)
+            if (kept.get()) g.retired.emplace_back(g.fenceLast + 1, std::move(kept));
+    pairs.clear();
+    bytes = 0;
+}
+
+void stop(Graphics& g) {
+    if (!watching.exchange(false) && !ownCamera.load()) return;
+    ownCamera = false;
+    std::lock_guard lock(mutex);
+    open.clear();
+    finder.clear();
+    for (auto& q : queues) q.behind = false; // Kept: their fences may still be waited for.
+    copiesOut = false;
+    forget(g);
+    calm = 0;
+}
+
+bool make_kept(ID3D12Device* device, const Finder::Picture& like, Com<ID3D12Resource>& out) {
+    auto desc = static_cast<ID3D12Resource*>(const_cast<void*>(like.at))->GetDesc();
+    desc.Alignment = 0;
+    desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+    const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
+    if (info.SizeInBytes == UINT64_MAX || bytes + info.SizeInBytes > (500ull << 20)) return false;
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, __uuidof(ID3D12Resource), out.out()))) return false;
+    bytes += info.SizeInBytes;
+    return true;
+}
+
+void turn(void* list7, ID3D12Resource* picture, UINT32 from, UINT32 to) {
+    const auto access = [](UINT32 layout) { return layout == kLayoutCopySource ? kAccessCopySource : layout == kLayoutCopyDest ? kAccessCopyDest : kAccessCommon; };
+    const auto sync = [](UINT32 layout) { return layout == kLayoutCopySource || layout == kLayoutCopyDest ? kSyncCopy : kSyncAll; };
+    if (from == to) return;
+    TextureBarrier b{};
+    b.syncBefore = sync(from), b.syncAfter = sync(to);
+    b.accessBefore = access(from), b.accessAfter = access(to);
+    b.layoutBefore = from, b.layoutAfter = to;
+    b.resource = picture;
+    b.firstLevel = 0xFFFFFFFFu;
+    const BarrierGroup group{1, 1, &b};
+    nextBarrier(list7, 1, &group);
+}
+
+// A frame of `eye`'s is about to be shown: everything it drew has been sent, and nothing of the next one has.
+void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t width, std::uint32_t height) {
+    ++presents;
+    if (!wanted.load() || off || eye < 0 || (watching.load() && (width != outWidth || height != outHeight))) {
+        stop(g);
+        return;
+    }
+    if (!attach(g.queue.get(), list)) return;
+    std::lock_guard lock(mutex);
+    if (!watching.load()) {
+        outWidth = width, outHeight = height;
+        mainQueue = g.queue.get();
+        if (!fence.get() && FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), fence.out()))) {
+            give_up("no fence");
+            return;
+        }
+        finder.clear();
+        open.clear();
+        watching = true;
+        return;
+    }
+    finder.end(eye);
+    const int found = finder.pairs();
+    if (finder.frames() == 90 && said < 4) {
+        ++said;
+        log("split screen: %zu pictures as wide as the screen, %d of them in pairs that the players share, %d written by every frame", finder.pictures().size(), found * 2, finder.every());
+        int lines = 0;
+        for (const auto& p : finder.pictures()) {
+            if (++lines > 90) break;
+            log("split screen: picture %ux%ux%u levels %u format %u%s writes %06X side %d order %d layout %u%s%s", p.shape.width, p.shape.height, p.shape.depth, p.shape.levels,
+                p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.partner ? " paired" : "", p.shown ? " shown" : p.whole ? "" : " in parts");
+        }
+    }
+    calm = found ? calm + 1 : 0;
+    const bool work = calm > 20 && cameraTrust.load() > -60;
+    if (work && !ownCamera.exchange(true)) log("split screen: first use of each player's own last frame (%d pairs)", found);
+    if (!work) ownCamera = false;
+    if (ownCamera.load()) {
+        void* list7 = nullptr;
+        if (SUCCEEDED(list->QueryInterface(kList7, &list7)) && list7) {
+            // Work on other queues that these pictures come from has to be over.
+            for (auto& q : queues) {
+                if (!q.fence.get() && FAILED(g.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), q.fence.out()))) continue;
+                q.at->Signal(q.fence.get(), ++q.last);
+                g.queue->Wait(q.fence.get(), q.last);
+                q.behind = true;
+            }
+            for (auto& p : finder.pictures()) {
+                if (!p.written || p.side != eye || !p.partner || !reachable(p.layout)) continue;
+                const std::array<const void*, 2> at{eye ? p.partner : p.at, eye ? p.at : p.partner};
+                auto pair = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& x) { return x.at == at; });
+                if (pair == pairs.end()) {
+                    Pair made;
+                    made.at = at;
+                    if (pairs.size() >= 48 || !make_kept(g.device.get(), p, made.kept[0]) || !make_kept(g.device.get(), p, made.kept[1])) continue;
+                    pairs.push_back(std::move(made));
+                    pair = std::prev(pairs.end());
+                }
+                pair->usedAt = presents;
+                auto* picture = static_cast<ID3D12Resource*>(const_cast<void*>(p.at));
+                const auto mine = static_cast<std::size_t>(eye), other = static_cast<std::size_t>(1 - eye);
+                turn(list7, picture, p.layout, kLayoutCopySource);
+                list->CopyResource(pair->kept[mine].get(), picture);
+                pair->full[mine] = true;
+                if (pair->full[other]) {
+                    turn(list7, picture, kLayoutCopySource, kLayoutCopyDest);
+                    list->CopyResource(picture, pair->kept[other].get());
+                    turn(list7, picture, kLayoutCopyDest, p.layout);
+                } else {
+                    turn(list7, picture, kLayoutCopySource, p.layout);
+                }
+                copiesOut = true;
+                ++copied;
+            }
+            static_cast<IUnknown*>(list7)->Release();
+        }
+        if (++ran == 600) log("split screen: each player's own last frame: %d pictures handed over in %d frames, %llu MB, %zu other queues", copied, ran, bytes >> 20, queues.size());
+    }
+    for (auto it = pairs.begin(); it != pairs.end();) {
+        if (presents - it->usedAt < 30) {
+            ++it;
+            continue;
+        }
+        for (auto& kept : it->kept) {
+            if (!kept.get()) continue;
+            auto desc = kept->GetDesc();
+            bytes -= std::min<std::uint64_t>(bytes, g.device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes);
+            g.retired.emplace_back(g.fenceLast + 1, std::move(kept));
+        }
+        it = pairs.erase(it);
+    }
+    finder.begin();
+    if (open.size() > 4096) open.clear(); // Lists that were never sent.
+}
+
+} // namespace past

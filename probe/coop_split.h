@@ -13,6 +13,8 @@
 
 #include "coop_scene.h"
 
+struct shvi_api;
+
 // Experimental split screen. The game draws one view per frame, so P1's and P2's views take
 // turns and the finished frames are put side by side as they are presented.
 namespace coop_split {
@@ -521,8 +523,15 @@ void Sharpen(bool on);
 void PlaceWorld(coop_scene::Mode mode);
 // Reflections and bounced light start afresh in every frame instead of building on the other player's.
 void OwnLighting(bool on);
+// Where the game's code is loaded. 0 before the first split.
+std::uintptr_t GameImage();
+// Notes for the log if the game goes down. Gives back the table to call the host through from then on.
+const shvi_api* KeepNotes(const shvi_api* api);
+void DropNotes();
 // Which of the game's own screens is up.
 coop_screens::Screen GameScreen();
+// Shadows, fog and whatever else the game builds up over time get a last frame per player.
+void OwnPast(bool on);
 // People only P2 looks at are made ready for his frames too.
 void SeeEveryone(bool on);
 bool NextIsP2();

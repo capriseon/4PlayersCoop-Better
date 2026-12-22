@@ -1,0 +1,155 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <utility>
+#include <vector>
+
+// Shadows, fog and the like are built up from the frame before. The game keeps such a picture twice: one is written
+// while the other, last frame's, is read, and then they trade places. With two players taking turns, each of the two
+// belongs to one player's frames, and every frame reads the other player's. Seen from outside: a picture as wide as
+// the screen that is written in all of one player's frames and in none of the other's. This finds them and pairs them
+// up. The graphics side is coop_split_past.inl.
+namespace coop_past {
+
+struct Shape { // What makes two pictures the same kind.
+    std::uint32_t width = 0, height = 0, depth = 0, levels = 0, format = 0, volume = 0;
+    bool operator==(const Shape& o) const {
+        return width == o.width && height == o.height && depth == o.depth && levels == o.levels && format == o.format && volume == o.volume;
+    }
+    bool operator<(const Shape& o) const {
+        const auto key = [](const Shape& s) { return std::array<std::uint32_t, 6>{s.width, s.height, s.depth, s.levels, s.format, s.volume}; };
+        return key(*this) < key(o);
+    }
+};
+
+// As wide as the screen, at any size. Shadow maps, water and maps are square and belong to the world, not to a view.
+inline bool finished(const Shape& s, std::uint32_t width, std::uint32_t height) { // The picture for the screen.
+    if (s.width != width || s.height != height) return false;
+    for (const std::uint32_t format : {23u, 24u, 27u, 28u, 29u, 87u, 90u, 91u})
+        if (s.format == format) return true;
+    return false;
+}
+inline bool of_a_view(const Shape& s, float aspect) {
+    if (s.width < 80 || s.height < 45 || s.width > 8192 || s.height > 8192) return false;
+    if (!s.volume && s.depth > 8) return false;
+    const float shape = static_cast<float>(s.width) / static_cast<float>(s.height);
+    return std::abs(shape / aspect - 1.0f) < 0.08f;
+}
+
+class Finder {
+public:
+    static constexpr int kWindow = 24;
+
+    struct Picture {
+        const void* at = nullptr;
+        Shape shape{};
+        std::uint32_t layout = 0; // Where the last barrier left it.
+        bool whole = true;        // Barriers always covered all of it.
+        bool shown = false;       // Handed to the screen: there are several of those, and they are no history.
+        bool written = false;     // In the current frame.
+        int order = 0;            // When in the frame it was first written.
+        std::uint32_t writes = 0; // One bit per frame, the latest lowest.
+        int age = 0, unwritten = 0;
+        int side = -1;            // Whose frames write it.
+        const void* partner = nullptr;
+    };
+
+    void note(const void* at, const Shape& shape, std::uint32_t layout, bool write, bool whole) {
+        auto it = std::find_if(pictures_.begin(), pictures_.end(), [&](const Picture& p) { return p.at == at; });
+        if (it == pictures_.end() || !(it->shape == shape)) {
+            if (it != pictures_.end()) *it = {};
+            else if (pictures_.size() >= 1024) return;
+            else it = pictures_.insert(pictures_.end(), Picture{});
+            it->at = at;
+            it->shape = shape;
+        }
+        it->layout = layout;
+        it->whole = it->whole && whole;
+        it->shown = it->shown || layout == 0;
+        if (write && !std::exchange(it->written, true)) it->order = count_++;
+    }
+
+    // A frame of `player`'s is complete.
+    void end(int player) {
+        players_ = players_ << 1 | static_cast<std::uint32_t>(player & 1);
+        ++frames_;
+        count_ = 0;
+        bool changed = false;
+        constexpr std::uint32_t mask = (1u << kWindow) - 1;
+        const auto p2 = players_ & mask, p1 = ~players_ & mask;
+        const bool turns = frames_ >= kWindow && bits(p1) >= 8 && bits(p2) >= 8;
+        for (auto& p : pictures_) {
+            p.writes = p.writes << 1 | (p.written ? 1u : 0u);
+            p.unwritten = p.written ? 0 : p.unwritten + 1;
+            ++p.age;
+            const auto w = p.writes & mask;
+            const int side = turns && p.age >= kWindow && p.whole && !p.shown ? w == p1 ? 0 : w == p2 ? 1 : -1 : -1;
+            changed |= side != p.side;
+            p.side = side;
+        }
+        // Not written for a while: it may be gone, and another one may live there next.
+        const auto before = pictures_.size();
+        pictures_.erase(std::remove_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.unwritten > 3; }), pictures_.end());
+        changed |= pictures_.size() != before;
+        if (changed) pair_up();
+    }
+    // After `end` and whatever was done with the frame's pictures.
+    void begin() {
+        for (auto& p : pictures_) p.written = false;
+    }
+
+    std::vector<Picture>& pictures() { return pictures_; }
+    int pairs() const { return static_cast<int>(std::count_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.partner && p.side == 0; })); }
+    int frames() const { return frames_; }
+    // Pictures of a view that every frame writes, for the log.
+    int every() const { return static_cast<int>(std::count_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.age >= kWindow && (p.writes & 0xFFFFFF) == 0xFFFFFF; })); }
+    void clear() { *this = {}; }
+
+private:
+    static int bits(std::uint32_t v) {
+        int n = 0;
+        for (; v; v &= v - 1) ++n;
+        return n;
+    }
+    // The same passes run in both players' frames, in the same order.
+    void pair_up() {
+        std::array<std::vector<Picture*>, 2> sides;
+        for (auto& p : pictures_) {
+            p.partner = nullptr;
+            if (p.side >= 0) sides[static_cast<std::size_t>(p.side)].push_back(&p);
+        }
+        for (auto& side : sides)
+            std::sort(side.begin(), side.end(), [](const Picture* a, const Picture* b) { return a->shape == b->shape ? a->order < b->order : a->shape < b->shape; });
+        for (std::size_t i = 0, j = 0; i < sides[0].size() && j < sides[1].size();) {
+            const auto& shape = sides[0][i]->shape;
+            if (shape < sides[1][j]->shape) {
+                ++i;
+                continue;
+            }
+            if (sides[1][j]->shape < shape) {
+                ++j;
+                continue;
+            }
+            std::size_t a = i, b = j;
+            while (a < sides[0].size() && sides[0][a]->shape == shape) ++a;
+            while (b < sides[1].size() && sides[1][b]->shape == shape) ++b;
+            if (a - i == b - j) {
+                for (std::size_t n = 0; i + n < a; ++n) {
+                    sides[0][i + n]->partner = sides[1][j + n]->at;
+                    sides[1][j + n]->partner = sides[0][i + n]->at;
+                }
+            }
+            i = a, j = b;
+        }
+    }
+
+    std::vector<Picture> pictures_;
+    std::uint32_t players_ = 0;
+    int frames_ = 0, count_ = 0;
+};
+
+} // namespace coop_past
