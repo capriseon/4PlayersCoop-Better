@@ -25,7 +25,7 @@ enum class Operation {
     ToggleAppearance, BorrowNearby, BorrowAimed, BorrowQuickNearest, SetCloneCharacter,
     CopyWeaponsToClone, CopyWeaponsToAll, CycleCloneWeapon, SetCloneWeapon,
     ToggleClonePickups, ToggleSharePickups, ToggleFriendlyFire, ToggleCloneRevive, CycleHealthBars, ToggleAmmoDisplay,
-    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut
+    ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
 
@@ -95,6 +95,7 @@ struct View {
     coop_health::Mode healthBars = coop_health::kDefaultMode;
     bool ammoDisplay = true;
     bool infiniteAmmo = false;
+    bool mouseAim = true;
     bool friendlyFireEnabled = false;
     bool autoReviveClones = false;
     bool testingEnabled = false;
@@ -110,7 +111,7 @@ struct View {
             clonePickupsEnabled == other.clonePickupsEnabled &&
             sharePickupsEnabled == other.sharePickupsEnabled &&
             healthBars == other.healthBars && ammoDisplay == other.ammoDisplay &&
-            infiniteAmmo == other.infiniteAmmo &&
+            infiniteAmmo == other.infiniteAmmo && mouseAim == other.mouseAim &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -289,6 +290,9 @@ public:
         Button(weapons, "Share P2-P4 pickups", {Operation::ToggleSharePickups})
             .Tag(view.sharePickupsEnabled ? "Team" : "Individual", view.sharePickupsEnabled ? kTagOn : kTagMuted)
             .Hint("Pass items picked up by another player to P1 and other players");
+        Button(weapons, "Keyboard mouse aim", {Operation::ToggleMouseAim})
+            .Tag(view.mouseAim ? "On" : "Off", view.mouseAim ? kTagOn : kTagMuted)
+            .Hint("P2-P4 on keyboard aim at the mouse. Off: automatic lock on every button");
         weapons.Section("P1 auto-aim is active with Dynamic camera");
         weapons.Section("P2-P4 always use auto-aim (Tab / LB / L1 cycles weapons)");
 

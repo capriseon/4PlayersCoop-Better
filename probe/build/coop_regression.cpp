@@ -2,6 +2,7 @@
 
 extern "C" __declspec(dllimport) int __stdcall VirtualProtect(void*, std::size_t, unsigned long, unsigned long*);
 bool test_input_page();
+bool test_wheel_capture();
 
 namespace {
 std::uint64_t hash;
@@ -111,6 +112,9 @@ struct KeyboardMock {
     int probes = 0;
     bool hit = false;
     Vec3 hitPoint{};
+    std::vector<Ref> hidden; // Behind something.
+    std::optional<Vec3> head;
+    std::vector<float> aimPace;
 
     static void project(Vec3 p, float& x, float& y) {
         constexpr float kPitch = 0.6f, kDistance = 14.0f, kFocal = 1.0f, kAspect = 16.0f / 9.0f;
@@ -158,6 +162,15 @@ bool KeyboardMock::call() {
     } else if (is("GET_SCREEN_COORD_FROM_WORLD_COORD")) {
         project(vec(0), *reinterpret_cast<float*>(args.at(2)), *reinterpret_cast<float*>(args.at(3)));
         result[0] = 1;
+    } else if (is("HAS_ENTITY_CLEAR_LOS_TO_ENTITY")) {
+        const Ref ped{args.at(2), args.at(3)};
+        result[0] = std::none_of(hidden.begin(), hidden.end(), [&](Ref other) { return same(ped, other); });
+    } else if (is("GET_ENTITY_BONE_INDEX_BY_NAME")) {
+        result[0] = static_cast<std::uint64_t>(static_cast<std::int64_t>(head ? 3 : -1));
+    } else if (is("GET_WORLD_POSITION_OF_ENTITY_BONE")) {
+        std::memcpy(result, &*head, sizeof(Vec3));
+    } else if (is("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD")) {
+        aimPace.push_back(shvi_u2f(static_cast<std::uint32_t>(args.at(6))));
     } else if (is("GET_ENTITY_COORDS")) {
         const Ref ped{args.at(0), args.at(1)};
         const auto it = std::find_if(peds.begin(), peds.end(), [&](const auto& p) { return same(p.first, ped); });
@@ -1436,6 +1449,70 @@ void test_keyboard_input() {
     expect(in.weaponSlot == Slot::None && !in.coverPressed && !in.reloadPressed, "Releasing Ctrl first does not replay them.");
 }
 
+void test_key_bindings() {
+    using Key = coop_keyboard::Action;
+    using Slot = coop_keyboard::WeaponSlot;
+    expect(coop_keyboard::parse_key("k") == 'K' && coop_keyboard::parse_key("Mouse4") == 0x05 &&
+           coop_keyboard::parse_key("SPACE") == kVkSpace, "Key names ignore case.");
+    expect(!coop_keyboard::parse_key("ctrl") && !coop_keyboard::parse_key("4") && !coop_keyboard::parse_key("") &&
+           !coop_keyboard::parse_key("banana"), "Reserved and unknown keys are refused.");
+    CloneKeyboardEdges keys;
+    const auto press = [&](std::initializer_list<int> down) {
+        return keys.sample([&](int vk) { return std::find(down.begin(), down.end(), vk) != down.end(); });
+    };
+    const auto bind = [&](Key key, const char* name) { return keys.bindings.set(static_cast<std::size_t>(key), name); };
+    expect(bind(Key::Jump, "j") && bind(Key::Cover, "mouse4") && !bind(Key::Reload, "nope"), "Bindings load by name.");
+    expect(press({'J'}).jumpDown && !press({kVkSpace}).jumpDown && press({0x05}).coverPressed && !press({'Q'}).coverPressed &&
+           press({'R'}).reloadPressed, "A new key replaces the default, and a bad name keeps it.");
+    press({});
+    expect(press({'Q', kVkRButton}).manualSwitchDir == -1, "Actions that share a default key move separately.");
+    const auto moving = press({kVkCtrl, 'W', kVkF});
+    expect(moving.moveFwd == 1.0f && !moving.vehicleDown, "Ctrl keeps movement and holds back everything else.");
+    expect(press({kVkTab}).nextWeaponDown && !press({kVkTab, kVkAlt}).nextWeaponDown, "Alt+Tab is not a weapon change.");
+    for (std::size_t i = 0; i < coop_keyboard::defaults.size(); ++i) {
+        const auto& binding = coop_keyboard::defaults[i];
+        expect(binding.setting && binding.label && coop_keyboard::key_name(binding.key) != "?",
+               "Every action needs a setting, a label and a printable default key.");
+    }
+
+    // The wheel becomes one cycle press with a direction.
+    XInputState pads[4]{};
+    bool connected[4]{};
+    WinMmPadInfo joy[kMaxWinMmPads]{};
+    constexpr int count = static_cast<int>(InputDevice::Count);
+    bool jump[count]{}, vehicle[count]{}, cycle[count]{}, interaction[count]{};
+    KeyboardFrame frame{};
+    frame.wheel = 2;
+    auto in = read_device_input(InputDevice::Keyboard, pads, connected, joy, jump, vehicle, cycle, interaction, frame);
+    expect(in.weaponCyclePressed && in.weaponStep == -1, "Wheel up steps back.");
+    frame.wheel = -1;
+    in = read_device_input(InputDevice::Keyboard, pads, connected, joy, jump, vehicle, cycle, interaction, frame);
+    expect(in.weaponCyclePressed && in.weaponStep == 1, "Wheel down steps forward.");
+
+    for (const auto& weapon : coop_weapons::catalog) {
+        expect(coop_weapons::find(weapon.hash) == &weapon && weapon.slot != Slot::None && weapon.slot != Slot::Unarmed,
+               "The weapon list has no duplicates and no missing number key.");
+    }
+
+    coop_keyboard::HoldKey hold;
+    using Step = coop_keyboard::HoldKey::Step;
+    expect(hold.update(true, 1000, 700) == Step::Started && hold.update(true, 1600, 700) == Step::Holding &&
+           hold.update(true, 1700, 700) == Step::Completed && hold.update(true, 9000, 700) == Step::Idle &&
+           hold.update(false, 9010, 700) == Step::Idle && hold.update(true, 9020, 700) == Step::Started,
+           "A hold completes once and needs a release.");
+
+    coop_keyboard::HitMarker marker;
+    marker.aim_at(1, 2, 200);
+    marker.sample(150, false, false, 1000);
+    expect(!marker.hitUntilMs, "Damage from someone else does not mark the crosshair.");
+    marker.sample(120, false, true, 1100);
+    expect(marker.hitUntilMs > 1100 && !marker.killUntilMs, "A hit marks the crosshair.");
+    marker.sample(0, true, true, 1200);
+    expect(marker.killUntilMs > 1200 && !marker.tracking(), "A kill marks it once.");
+    marker.aim_at(1, 3, 200);
+    expect(marker.tracking(), "The next target starts fresh.");
+}
+
 void test_keyboard_traversal() {
     KeyboardMock mock;
     keyboardMock = &mock;
@@ -1522,15 +1599,10 @@ void test_keyboard_traversal() {
 }
 
 void test_keyboard_movement() {
-    CloneSlot c{};
-    c.wasMoving = true;
-    c.lastTaskHdgRad = 0.0f;
-    c.lastWalkPace = 2.0f;
-    c.lastWalkTaskMs = 1000;
-    expect(!refresh_straight_walk(c, 0.0f, 2.0f, 1900) && refresh_straight_walk(c, 0.0f, 2.0f, 2000) &&
-           refresh_straight_walk(c, 0.0f, 3.0f, 1035) && refresh_straight_walk(c, kPi / 4, 2.0f, 1001),
-           "Keyboard walking follows the keys and Shift at once, and otherwise leaves the task alone.");
-    expect(kStraightWalkReach > 8.0f * 1.0f + 5.0f, "A sprint must never get close enough to its goal to slow down.");
+    expect(keyboard_walk_reach(1.0f, false) == 4.5f && keyboard_walk_reach(2.0f, false) == 4.5f,
+           "Walking and jogging keep the goal that is known to work next to obstacles.");
+    expect(keyboard_walk_reach(3.0f, false) > 7.0f * 0.34f + 8.0f && keyboard_walk_reach(3.0f, true) == 4.5f,
+           "A sprint has room to run until the next refresh, and gives up on it when stuck.");
 
     coop_keyboard::SprintBoost boost;
     expect(!boost.update(true, true, 1000) && !boost.update(true, true, 5000) && !boost.update(false, false, 5010),
@@ -1584,6 +1656,35 @@ void test_mouse_aim() {
     expect(valid(switched) && !same(switched, foeNear) && same(lock({2, 6, 0.25f}), switched),
            "Q/E overrides the cursor until the mouse moves.");
     expect(same(lock({2, 14, 0.25f}), foeFar), "Moving the mouse takes over again.");
+
+    // Two people side by side, one behind a wall.
+    const Ref foeHidden{98, 6}, foeSeen{98, 7};
+    mock.peds = {{c.actor, self}, {foeHidden, {2, 8, 0}}, {foeSeen, {2.5f, 8, 0}}};
+    skinCandidates = {foeHidden, foeSeen};
+    mock.hidden = {foeHidden};
+    const auto lock_seen = [&](Vec3 at) {
+        now += 100;
+        c.lastAimLock = {};
+        return update_mouse_lock(c, *resolve_mouse_aim(cursor_on(at), self, 0, 1, 1, 0), 0, self, 1, 0, 42.0f, player, clones,
+                                 false, false, false, now, true);
+    };
+    expect(same(lock_seen({2.1f, 8, 0.25f}), foeSeen), "Prefer the target that can be hit.");
+    skinCandidates = {foeHidden};
+    expect(same(lock_seen({2, 8, 0.25f}), foeHidden), "A lone target can always be locked.");
+
+    mock.head = Vec3{2, 8, 0.75f};
+    const Vec3 torso{2, 8, 0.2f};
+    const auto head = [&](Vec3 at) { return mouse_head_point(*resolve_mouse_aim(cursor_on(at), self, 0, 1, 1, 0), foeHidden, torso); };
+    expect(head({2, 8, 0.8f}) && !head({2, 8, 0.1f}) && !head({5, 8, 0.75f}), "Only pointing at the head aims at the head.");
+    mock.head.reset();
+    expect(!head({2, 8, 0.8f}), "No head bone keeps the torso.");
+
+    // Run and gun: Shift replaces the walking pace at once.
+    AimWalkTask task{};
+    task.update(c.actor, self, {2, 20, 0}, {1, 0, 0}, foeHidden, 51, false, 1000, 3500);
+    task.update(c.actor, self, {2, 20, 0}, {1, 0, 0}, foeHidden, 51, false, 1200, 3500, 2.0f);
+    task.update(c.actor, self, {2, 20, 0}, {1, 0, 0}, foeHidden, 51, false, 1400, 3500, 2.0f);
+    expect(mock.aimPace == std::vector<float>{1.0f, 2.0f}, "Aiming walks, Shift jogs, and holding it reissues nothing.");
     skinCandidates.clear();
     keyboardMock = nullptr;
 }
@@ -1609,6 +1710,27 @@ void test_weapon_slots() {
     expect(select(Slot::Sniper) == magnum && c.notice == "No sniper", "A missing kind keeps the current weapon and says so.");
     expect(select(Slot::Unarmed) == joaat("WEAPON_UNARMED") && c.weaponIdx == -1 && select(Slot::Rifle) == rifle,
            "1 puts the weapon away without losing it.");
+    const auto swap = [&] {
+        now += 100;
+        swap_to_last_weapon(c, true, false, true, false, false, false, false, now);
+        return equipped;
+    };
+    select(Slot::Pistol);
+    const auto handgun = equipped;
+    expect(swap() == rifle && swap() == handgun, "X goes back and forth between two weapons.");
+    select(Slot::Unarmed);
+    expect(swap() == handgun && swap() == joaat("WEAPON_UNARMED"), "X also draws and holsters.");
+    const auto cycle = [&](int step) {
+        now += 100;
+        cycle_clone_weapon(c, true, false, true, false, false, false, false, false, now, step);
+        return equipped;
+    };
+    std::vector<std::uint32_t> forward, back;
+    for (int i = 0; i < 4; ++i) forward.push_back(cycle(1));
+    expect(forward.back() == joaat("WEAPON_UNARMED"), "The full cycle ends where it began.");
+    for (int i = 0; i < 4; ++i) back.push_back(cycle(-1));
+    expect(back[0] == forward[2] && back[1] == forward[1] && back[2] == forward[0] && back[3] == forward[3],
+           "Stepping back visits the same weapons in reverse.");
     for (const auto& known : kKnownCloneWeapons) {
         expect(weapon_slot(known.hash, false) != Slot::None, "Every listed weapon needs a number key.");
     }
@@ -2837,6 +2959,8 @@ int main(int argc, char** argv) {
     expect(test_input_page(), "The plugin must use a supported, coherent host input page and update its route.");
     test_protagonist_input();
     test_keyboard_input();
+    test_key_bindings();
+    expect(test_wheel_capture(), "The wheel must reach the keyboard player only while captured.");
     test_keyboard_traversal();
     test_keyboard_movement();
     test_mouse_aim();

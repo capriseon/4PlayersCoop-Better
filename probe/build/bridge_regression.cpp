@@ -1,5 +1,6 @@
 #include "../coop_input_bridge.h"
 #include <windows.h>
+#include <cstdio>
 
 bool test_input_page() {
     constexpr std::uintptr_t address = 0x5A52434F0000ull;
@@ -44,4 +45,45 @@ bool test_input_page() {
     VirtualFree(page, 0, MEM_RELEASE);
     return rejectedEmpty && rejectedUnknownVersion && read && correctFrame && wroteRoute &&
            keyboardReserved && testing && restored && wroteCam && clearedCam && wroteCombat && clearedCombat && ignoredPartialFrame;
+}
+
+bool test_wheel_capture() {
+    static int delivered = 0;
+    WNDCLASSW type{};
+    type.lpszClassName = L"coop_wheel_test";
+    type.lpfnWndProc = [](HWND window, UINT message, WPARAM w, LPARAM l) -> LRESULT {
+        if (message == WM_MOUSEWHEEL) ++delivered;
+        return DefWindowProcW(window, message, w, l);
+    };
+    RegisterClassW(&type);
+    const HWND window = CreateWindowW(type.lpszClassName, L"", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 200,
+                                      nullptr, nullptr, nullptr, nullptr);
+    if (!window) return true; // No desktop to test on.
+    SetForegroundWindow(window);
+    if (GetForegroundWindow() != window) {
+        DestroyWindow(window);
+        return true;
+    }
+    const auto scroll = [&](int delta) {
+        PostMessageW(window, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0);
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    };
+    coop_input::CaptureWheel(true);
+    scroll(120);
+    scroll(240);
+    const bool captured = delivered == 0 && coop_input::TakeWheel() == 3 && coop_input::TakeWheel() == 0;
+    scroll(-80);
+    const bool partial = coop_input::TakeWheel() == 0;
+    scroll(-80);
+    const bool completed = coop_input::TakeWheel() == -1;
+    coop_input::CaptureWheel(false);
+    scroll(120);
+    const bool released = delivered == 1 && coop_input::TakeWheel() == 0;
+    coop_input::ReleaseMouse();
+    scroll(120);
+    const bool unhooked = delivered == 2;
+    DestroyWindow(window);
+    printf("Wheel capture checked on a real window.\n");
+    return captured && partial && completed && released && unhooked;
 }

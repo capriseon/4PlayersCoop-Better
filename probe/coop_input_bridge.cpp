@@ -130,4 +130,50 @@ void ConfineCursor(bool confine) {
     confined = ClipCursor(&clip) != 0;
 }
 
+namespace {
+
+HHOOK wheelHook = nullptr;
+DWORD wheelThread = 0;
+std::atomic<bool> wheelCaptured{false};
+std::atomic<int> wheelDelta{0};
+
+// Runs on the window's thread as it takes each message off its queue.
+LRESULT CALLBACK OnMessage(int code, WPARAM removed, LPARAM data) {
+    auto* message = reinterpret_cast<MSG*>(data);
+    if (code == HC_ACTION && removed == PM_REMOVE && message->message == WM_MOUSEWHEEL &&
+        wheelCaptured.load(std::memory_order_relaxed)) {
+        wheelDelta.fetch_add(GET_WHEEL_DELTA_WPARAM(message->wParam), std::memory_order_relaxed);
+        message->message = WM_NULL;
+    }
+    return CallNextHookEx(nullptr, code, removed, data);
+}
+
+} // namespace
+
+void CaptureWheel(bool capture) {
+    if (capture) {
+        const DWORD thread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
+        if (thread && thread != wheelThread) {
+            if (wheelHook) UnhookWindowsHookEx(wheelHook);
+            wheelHook = SetWindowsHookExW(WH_GETMESSAGE, OnMessage, nullptr, thread);
+            wheelThread = thread; // Remembered on failure too, so a refusal is not retried every tick.
+        }
+    }
+    if (wheelCaptured.exchange(capture) != capture) wheelDelta.store(0);
+}
+
+int TakeWheel() {
+    int delta = wheelDelta.load();
+    // Precise wheels report fractions of a notch. Leave the remainder for next time.
+    while (!wheelDelta.compare_exchange_weak(delta, delta % WHEEL_DELTA)) {}
+    return delta / WHEEL_DELTA;
+}
+
+void ReleaseMouse() {
+    wheelCaptured.store(false);
+    if (wheelHook) UnhookWindowsHookEx(std::exchange(wheelHook, nullptr));
+    wheelThread = 0;
+    ConfineCursor(false);
+}
+
 } // namespace coop_input

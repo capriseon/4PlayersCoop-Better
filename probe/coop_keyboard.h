@@ -3,13 +3,97 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
+#include <string>
+#include <string_view>
 
 // Keyboard and mouse decisions for P2-P4. No engine or Win32 calls in here, so
 // every rule can be checked by coop_regression without the game.
 namespace coop_keyboard {
 
 inline constexpr char mouse_aim_setting[] = "mouse_aim";
+
+// Every action has a default key and a "key_..." line in coop.ini. Two actions may share a
+// key when they never apply at the same time, like cover and previous target.
+enum class Action {
+    Forward, Back, Left, Right, Sprint, Walk, Jump, Cover, Aim, Fire, LockAim, LockFire,
+    PreviousTarget, NextTarget, Interact, Vehicle, NextWeapon, LastWeapon, Reload, CatchUp, Help, Count
+};
+
+struct Binding {
+    const char* setting;
+    const char* label;
+    int key;
+};
+
+inline constexpr std::array<Binding, static_cast<std::size_t>(Action::Count)> defaults{{
+    {"key_forward", "Move forward", 'W'}, {"key_back", "Move back", 'S'},
+    {"key_left", "Move left", 'A'}, {"key_right", "Move right", 'D'},
+    {"key_sprint", "Sprint (also while aiming)", 0x10}, {"key_walk", "Walk slowly", 0xA4},
+    {"key_jump", "Jump / climb", 0x20}, {"key_cover", "Take or leave cover", 'Q'},
+    {"key_aim", "Aim at the cursor", 0x02}, {"key_fire", "Fire", 0x01},
+    {"key_lock_aim", "Aim with auto-lock", 'C'}, {"key_lock_fire", "Fire with auto-lock", 'G'},
+    {"key_previous_target", "Previous target (aiming)", 'Q'}, {"key_next_target", "Next target (aiming)", 'E'},
+    {"key_interact", "Pick up", 'E'}, {"key_vehicle", "Enter / exit vehicle", 'F'},
+    {"key_next_weapon", "Next weapon (or wheel)", 0x09}, {"key_last_weapon", "Last weapon", 'X'},
+    {"key_reload", "Reload", 'R'}, {"key_catch_up", "Hold: catch up with P1", 'T'},
+    {"key_help", "Hold: show this list", 'H'},
+}};
+
+struct NamedKey {
+    const char* name;
+    int key;
+};
+
+inline constexpr NamedKey named_keys[]{
+    {"space", 0x20}, {"shift", 0x10}, {"alt", 0xA4}, {"tab", 0x09}, {"capslock", 0x14}, {"enter", 0x0D},
+    {"mouse1", 0x01}, {"mouse2", 0x02}, {"mouse3", 0x04}, {"mouse4", 0x05}, {"mouse5", 0x06},
+    {"up", 0x26}, {"down", 0x28}, {"left", 0x25}, {"right", 0x27},
+    {"comma", 0xBC}, {"period", 0xBE}, {"slash", 0xBF}, {"semicolon", 0xBA}, {"minus", 0xBD}, {"equals", 0xBB},
+};
+
+// Zero means the name is not a key that can be used. Ctrl and the number row are taken.
+inline int parse_key(std::string_view name) {
+    std::string lower(name);
+    for (char& c : lower) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (lower.size() == 1 && lower[0] >= 'a' && lower[0] <= 'z') return lower[0] - 'a' + 'A';
+    for (const auto& named : named_keys) {
+        if (lower == named.name) return named.key;
+    }
+    return 0;
+}
+
+inline std::string key_name(int key) {
+    if (key >= 'A' && key <= 'Z') return std::string(1, static_cast<char>(key));
+    if (key == 0x01) return "Left mouse";
+    if (key == 0x02) return "Right mouse";
+    for (const auto& named : named_keys) {
+        if (named.key != key) continue;
+        std::string name = named.name;
+        name[0] = static_cast<char>(name[0] - 'a' + 'A');
+        return name;
+    }
+    return "?";
+}
+
+struct Bindings {
+    std::array<int, static_cast<std::size_t>(Action::Count)> keys{};
+
+    Bindings() {
+        for (std::size_t i = 0; i < keys.size(); ++i) keys[i] = defaults[i].key;
+    }
+    int operator[](Action action) const { return keys[static_cast<std::size_t>(action)]; }
+
+    // Returns false for an unknown key name, and keeps the default.
+    bool set(std::size_t action, std::string_view name) {
+        const int key = parse_key(name);
+        if (key) keys[action] = key;
+        return key != 0;
+    }
+};
 
 // Number row. Pressing a slot again steps through the weapons inside it.
 enum class WeaponSlot { None, Unarmed, Pistol, Smg, Shotgun, Rifle, Sniper, Heavy, Melee, Thrown };
@@ -159,6 +243,55 @@ struct SprintBoost {
         if (engineSprints && !active) sinceMs = now;
         if (now - sinceMs >= 900) active = true;
         return active ? std::optional<float>{1.3f} : std::nullopt;
+    }
+};
+
+// Watches the health of whoever was just shot at.
+struct HitMarker {
+    static constexpr std::uint64_t kHitMs = 160, kKillMs = 450;
+
+    std::uint64_t target[2]{};
+    int health = -1;
+    std::uint64_t hitUntilMs = 0, killUntilMs = 0;
+
+    bool tracking() const { return health > 0; }
+
+    void aim_at(std::uint64_t lo, std::uint64_t hi, int current) {
+        if (target[0] == lo && target[1] == hi && health >= 0) return;
+        target[0] = lo;
+        target[1] = hi;
+        health = current;
+    }
+    // Damage only counts while shots are in the air.
+    void sample(int current, bool dead, bool shooting, std::uint64_t now) {
+        if (health > 0 && shooting) {
+            if (dead || current <= 0) killUntilMs = now + kKillMs;
+            else if (current < health) hitUntilMs = now + kHitMs;
+        }
+        health = dead ? 0 : current;
+    }
+};
+
+// A deliberate hold, once per press.
+struct HoldKey {
+    std::uint64_t sinceMs = 0;
+    bool done = false;
+
+    enum class Step { Idle, Started, Holding, Completed };
+
+    Step update(bool down, std::uint64_t now, std::uint64_t holdMs) {
+        if (!down) {
+            *this = {};
+            return Step::Idle;
+        }
+        if (done) return Step::Idle;
+        if (!sinceMs) {
+            sinceMs = now;
+            return Step::Started;
+        }
+        if (now - sinceMs < holdMs) return Step::Holding;
+        done = true;
+        return Step::Completed;
     }
 };
 

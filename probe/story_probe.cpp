@@ -3,6 +3,7 @@
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
 #include "coop_keyboard.h"
+#include "coop_weapons.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -106,7 +107,6 @@ constexpr int kVkTab     = 0x09;
 constexpr int kVkShift   = 0x10;
 constexpr int kVkEscape  = 0x1B;
 constexpr int kVkSpace   = 0x20;
-constexpr int kVkLAlt    = 0xA4;
 constexpr int kVkAlt     = 0x12;
 constexpr int kVkW       = 'W';
 constexpr int kVkA       = 'A';
@@ -114,7 +114,6 @@ constexpr int kVkS       = 'S';
 constexpr int kVkD       = 'D';
 constexpr int kVkF       = 'F';
 constexpr int kVkC       = 'C';
-constexpr int kVkG       = 'G';
 constexpr int kVkCtrl    = 0x11;
 
 constexpr float kPi    = 3.14159265358979323846f;
@@ -292,12 +291,21 @@ struct CloneInput {
     bool coverPressed = false;
     bool reloadPressed = false;
     coop_keyboard::WeaponSlot weaponSlot = coop_keyboard::WeaponSlot::None;
+    int weaponStep = 1; // -1 steps back through the weapons.
+    bool lastWeaponPressed = false;
+    bool catchUpHeld = false;
     bool accel = false;
     bool reverse = false;
     bool steerLeft = false;
     bool steerRight = false;
     bool handbrake = false;
     bool boost = false;
+};
+
+// One tick of the keyboard. The held keys share the edge detection used by controllers.
+struct KeyboardFrame : CloneInput {
+    bool jumpDown = false, vehicleDown = false, nextWeaponDown = false, helpHeld = false;
+    int wheel = 0;
 };
 
 void reserve_menu_buttons(CloneInput& in) {
@@ -339,9 +347,10 @@ struct AimWalkTask {
     std::uint32_t weapon = 0;
     std::uint64_t issuedAt = 0, retryAt = 0;
     bool walking = false, instant = false;
+    float pace = 1.0f;
 
     void update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, std::uint32_t currentWeapon,
-                bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs);
+                bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace = 1.0f);
     bool forget(Ref ped);
     void release(Ref ped, bool canClear);
 };
@@ -447,6 +456,10 @@ struct CloneSlot {
     coop_keyboard::ManualTarget manualTarget{};
     std::uint64_t nextMouseScanMs = 0;
     std::array<std::uint32_t, 10> slotWeapon{}; // Last weapon used from each number key.
+    std::uint32_t previousWeapon = 0; // Zero is unarmed.
+    std::optional<Vec3> aimPoint;     // Set while mouse aim picks a body part.
+    coop_keyboard::HitMarker hitMarker{};
+    coop_keyboard::HoldKey catchUp{};
     std::string notice;
     std::uint64_t noticeUntilMs = 0;
 };
@@ -1695,42 +1708,68 @@ InputDevice cycle_device_for_clone(const CloneSlot& clone, CanAssign canAssign) 
 }
 
 struct CloneKeyboardEdges {
-    bool qHeld = false, eHeld = false, rHeld = false;
+    coop_keyboard::Bindings bindings{};
+    std::array<bool, static_cast<std::size_t>(coop_keyboard::Action::Count)> held{};
     unsigned digitsHeld = 0;
 
     template<class Down>
-    CloneInput sample(Down down) {
+    KeyboardFrame sample(Down down) {
+        using Key = coop_keyboard::Action;
         // Track physical presses even across aim, shortcut and menu transitions.
-        const bool q = down('Q'), e = down('E');
-        const bool previous = q && !qHeld, next = e && !eHeld;
-        qHeld = q;
-        eHeld = e;
-        const bool r = down('R');
-        const bool reload = r && !rHeld;
-        rHeld = r;
+        std::array<bool, static_cast<std::size_t>(Key::Count)> now{}, edge{};
+        for (std::size_t i = 0; i < now.size(); ++i) {
+            now[i] = down(bindings.keys[i]);
+            edge[i] = now[i] && !held[i];
+        }
+        held = now;
+        const auto is = [&](Key key) { return now[static_cast<std::size_t>(key)]; };
+        const auto pressed = [&](Key key) { return edge[static_cast<std::size_t>(key)]; };
         unsigned digits = 0;
         for (int digit = 1; digit <= 9; ++digit) {
             if (down('0' + digit)) digits |= 1u << digit;
         }
-        const unsigned pressed = digits & ~digitsHeld;
+        const unsigned digitsPressed = digits & ~digitsHeld;
         digitsHeld = digits;
-        CloneInput in{};
-        if (down(kVkCtrl)) return in;
-        // The mouse buttons aim at the cursor. C and G keep the automatic lock.
-        in.mouseAim = down(kVkRButton) || down(kVkLButton);
-        in.aim = down(kVkRButton) || down(kVkC);
-        in.reloadPressed = reload;
+
+        KeyboardFrame in{};
+        const bool w = is(Key::Forward), s = is(Key::Back), a = is(Key::Left), d = is(Key::Right);
+        in.moveFwd    = (w ? 1.0f : 0.0f) - (s ? 1.0f : 0.0f);
+        in.moveRight  = (d ? 1.0f : 0.0f) - (a ? 1.0f : 0.0f);
+        in.throttle   = w ? 1.0f : 0.0f;
+        in.brake      = s ? 1.0f : 0.0f;
+        in.steer      = in.moveRight;
+        in.walk       = is(Key::Walk);
+        in.sprint     = is(Key::Sprint);
+        in.accel      = w;
+        in.reverse    = s;
+        in.steerLeft  = a;
+        in.steerRight = d;
+        in.handbrake  = is(Key::Jump);
+        in.boost      = in.sprint;
+        in.jumpDown   = is(Key::Jump);
+        if (down(kVkCtrl)) return in; // Reserved for shortcuts.
+
+        // The mouse buttons aim at the cursor. The lock keys keep the automatic target.
+        in.mouseAim = is(Key::Aim) || is(Key::Fire);
+        in.aim = is(Key::Aim) || is(Key::LockAim);
+        in.fire = is(Key::Fire) || is(Key::LockFire);
+        in.vehicleDown = is(Key::Vehicle);
+        in.nextWeaponDown = is(Key::NextWeapon) && !(bindings[Key::NextWeapon] == kVkTab && down(kVkAlt)); // Not Alt+Tab.
+        in.lastWeaponPressed = pressed(Key::LastWeapon);
+        in.reloadPressed = pressed(Key::Reload);
+        in.catchUpHeld = is(Key::CatchUp);
+        in.helpHeld = is(Key::Help);
         for (int digit = 1; digit <= 9; ++digit) {
-            if (pressed & (1u << digit)) {
+            if (digitsPressed & (1u << digit)) {
                 in.weaponSlot = static_cast<coop_keyboard::WeaponSlot>(digit);
                 break;
             }
         }
         if (in.aim) {
-            in.manualSwitchDir = next ? 1 : previous ? -1 : 0;
+            in.manualSwitchDir = pressed(Key::NextTarget) ? 1 : pressed(Key::PreviousTarget) ? -1 : 0;
         } else {
-            in.interactPressed = next;
-            in.coverPressed = previous;
+            in.interactPressed = pressed(Key::Interact);
+            in.coverPressed = pressed(Key::Cover);
         }
         return in;
     }
@@ -1751,7 +1790,7 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
                              bool prevVehToggle[static_cast<int>(InputDevice::Count)],
                              bool prevWeaponCycle[static_cast<int>(InputDevice::Count)],
                              bool prevInteract[static_cast<int>(InputDevice::Count)] = nullptr,
-                             CloneInput keyboard = {}) {
+                             const KeyboardFrame& keyboard = {}) {
     CloneInput in{};
     int dIdx = static_cast<int>(dev);
     bool jumpDown = false;
@@ -1760,37 +1799,10 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
     bool interactDown = false;
 
     if (dev == InputDevice::Keyboard) {
-        bool w = key_down(kVkW);
-        bool s = key_down(kVkS);
-        bool a = key_down(kVkA);
-        bool d = key_down(kVkD);
-        bool sp = key_down(kVkSpace);
-        bool sh = key_down(kVkShift);
-        bool al = key_down(kVkLAlt);
-        bool ctrl = key_down(kVkCtrl);
-        in.moveFwd    = (w ? 1.0f : 0.0f) - (s ? 1.0f : 0.0f);
-        in.moveRight  = (d ? 1.0f : 0.0f) - (a ? 1.0f : 0.0f);
-        in.throttle   = w ? 1.0f : 0.0f;
-        in.brake      = s ? 1.0f : 0.0f;
-        in.steer      = in.moveRight;
-        in.walk       = al;
-        in.sprint     = sh;
-        in.aim        = keyboard.aim;
-        in.manualSwitchDir = keyboard.manualSwitchDir;
-        in.mouseAim   = keyboard.mouseAim;
-        in.coverPressed = keyboard.coverPressed;
-        in.reloadPressed = keyboard.reloadPressed;
-        in.weaponSlot = keyboard.weaponSlot;
-        in.fire       = !ctrl && (key_down(kVkLButton) || key_down(kVkG));
-        in.accel      = w;
-        in.reverse    = s;
-        in.steerLeft  = a;
-        in.steerRight = d;
-        in.handbrake  = sp;
-        in.boost      = sh;
-        jumpDown      = sp;
-        vehDown       = !ctrl && key_down(kVkF);
-        wpnDown       = !ctrl && !key_down(kVkAlt) && key_down(kVkTab); // Not Alt+Tab.
+        in = keyboard;
+        jumpDown = keyboard.jumpDown;
+        vehDown = keyboard.vehicleDown;
+        wpnDown = keyboard.nextWeaponDown;
     } else if (dev == InputDevice::Pad0 || dev == InputDevice::Pad1 ||
                dev == InputDevice::Pad2 || dev == InputDevice::Pad3) {
         const int slot = dev == InputDevice::Pad0 ? 0 : dIdx - 1;
@@ -1859,7 +1871,10 @@ CloneInput read_device_input(InputDevice dev, const XInputState padStates[4], co
     in.vehTogglePressed   = vehDown && !prevVehToggle[dIdx];
     in.weaponCyclePressed = wpnDown && !prevWeaponCycle[dIdx];
     if (dev == InputDevice::Keyboard) {
-        in.interactPressed = keyboard.interactPressed;
+        if (keyboard.wheel) { // Wheel up is the previous weapon, as in most shooters.
+            in.weaponCyclePressed = true;
+            in.weaponStep = keyboard.wheel > 0 ? -1 : 1;
+        }
     } else if (prevInteract) {
         in.interactPressed = interactDown && !prevInteract[dIdx];
         prevInteract[dIdx] = interactDown;
@@ -2197,6 +2212,7 @@ const char* weapon_display_name(std::uint32_t hash) {
     for (const auto& lo : kCloneLoadouts) {
         if (lo.loadoutHash == hash) return lo.name;
     }
+    if (const auto* weapon = coop_weapons::find(hash)) return weapon->name;
     return "Weapon";
 }
 
@@ -2402,6 +2418,7 @@ int copy_weapons_from_protagonist(Ref player, CloneSlot& c, std::uint64_t now,
 // A zero target puts the weapon away.
 void equip_arsenal_weapon(CloneSlot& c, std::uint32_t target, int index, const std::vector<std::uint32_t>& owned,
                           bool hasGiveCollection, bool hasSetWeapon, bool hasWpnGroup, std::uint64_t now) {
+    if (c.lastEquippedWeapon != target) c.previousWeapon = c.lastEquippedWeapon;
     c.weaponIdx = index;
     c.lastEquippedWeapon = target;
     c.pendingEquipWeapon = target;
@@ -2427,7 +2444,7 @@ void equip_arsenal_weapon(CloneSlot& c, std::uint32_t target, int index, const s
 void cycle_clone_weapon(CloneSlot& c, bool hasGiveCollection,
                         bool hasHasWeapon, bool hasSetWeapon, bool hasGetCurWpn,
                         bool hasBestWpn, bool hasHeldWpn, bool driverFirearms = false, bool hasWpnGroup = false,
-                        std::uint64_t now = 0) {
+                        std::uint64_t now = 0, int step = 1) {
     if (!valid(c.actor)) return;
     if (!c.armed) arm_clone(c, hasGiveCollection);
 
@@ -2453,26 +2470,19 @@ void cycle_clone_weapon(CloneSlot& c, bool hasGiveCollection,
     const auto current = c.weaponIdx >= 0 && is_firearm_weapon(c.lastEquippedWeapon) ?
         c.lastEquippedWeapon : clone_current_weapon(c.actor, hasGetCurWpn, hasHeldWpn);
     const auto it = std::find(choices.begin(), choices.end(), current);
-    int next = it == choices.end() ? 0 : static_cast<int>(it - choices.begin()) + 1;
-    if (next >= static_cast<int>(choices.size())) next = driverFirearms ? 0 : -1;
+    const int count = static_cast<int>(choices.size());
+    int next = it != choices.end() ? static_cast<int>(it - choices.begin()) + step : step > 0 ? 0 : count - 1;
+    // Unarmed sits between the last weapon and the first. Drivers skip it.
+    if (next >= count) next = driverFirearms ? 0 : -1;
+    else if (next < 0 && driverFirearms) next = count - 1;
     equip_arsenal_weapon(c, next < 0 ? 0 : choices[static_cast<std::size_t>(next)], next, owned,
                          hasGiveCollection, hasSetWeapon, hasWpnGroup, now);
 }
 
-// Verified weapons first, then the engine group for anything picked up later.
+// Known weapons first, then the engine group for anything else.
 coop_keyboard::WeaponSlot weapon_slot(std::uint32_t hash, bool hasWpnGroup) {
     using Slot = coop_keyboard::WeaponSlot;
-    switch (hash) {
-        case 0x5875B5DCu: case 0x362C337Eu: case 0x63701876u:
-        case 0x29EB8AE0u: case 0xA0F6D6A7u: case 0x63900E61u: return Slot::Pistol;
-        case 0x9B877501u: case 0x78F78BADu: case 0x241C85A2u: return Slot::Smg;
-        case 0xF238661Cu: case 0xA4C51AAEu: case 0x62315124u: return Slot::Shotgun;
-        case 0x298D4E30u: case 0x5DD5E66Du: case 0xD20C3144u: return Slot::Rifle;
-        case 0x13A8DC79u: return Slot::Sniper;
-        case 0xD1882243u: return Slot::Heavy;
-        case 0xED6E6008u: return Slot::Melee;
-        default: break;
-    }
+    if (const auto* weapon = coop_weapons::find(hash)) return weapon->slot;
     if (!hasWpnGroup || !is_firearm_weapon(hash)) return Slot::None;
     static const std::pair<std::uint32_t, Slot> groups[]{
         {joaat("GROUP_PISTOL"), Slot::Pistol}, {joaat("GROUP_REVOLVER"), Slot::Pistol},
@@ -2500,7 +2510,13 @@ void select_clone_weapon_slot(CloneSlot& c, coop_keyboard::WeaponSlot slot, bool
                               bool hasBestWpn, bool hasHeldWpn, bool hasWpnGroup, std::uint64_t now) {
     if (!valid(c.actor) || slot == coop_keyboard::WeaponSlot::None) return;
     if (!c.armed) arm_clone(c, hasGiveCollection);
-    const auto owned = collect_ped_weapons(c.actor, hasHasWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn);
+    auto owned = collect_ped_weapons(c.actor, hasHasWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn);
+    if (hasHasWeapon) {
+        // Pickups can be anything, so ask about every weapon of this kind.
+        for (const auto& weapon : coop_weapons::catalog) {
+            if (weapon.slot == slot && A::HAS_PED_GOT_WEAPON(c.actor, weapon.hash, 0, false)) push_unique_weapon(owned, weapon.hash);
+        }
+    }
     for (const auto weapon : owned) remember_arsenal_weapon(c, weapon, c.activeLoadout);
     if (slot == coop_keyboard::WeaponSlot::Unarmed) {
         equip_arsenal_weapon(c, 0, -1, owned, hasGiveCollection, hasSetWeapon, hasWpnGroup, now);
@@ -2530,6 +2546,15 @@ void select_clone_weapon_slot(CloneSlot& c, coop_keyboard::WeaponSlot slot, bool
     if (remembered == current) return;
     const auto index = static_cast<int>(std::find(order.begin(), order.end(), remembered) - order.begin());
     equip_arsenal_weapon(c, remembered, index, owned, hasGiveCollection, hasSetWeapon, hasWpnGroup, now);
+}
+
+void swap_to_last_weapon(CloneSlot& c, bool hasGiveCollection, bool hasHasWeapon, bool hasSetWeapon, bool hasGetCurWpn,
+                         bool hasBestWpn, bool hasHeldWpn, bool hasWpnGroup, std::uint64_t now) {
+    if (!valid(c.actor) || c.previousWeapon == c.lastEquippedWeapon) return;
+    const auto owned = collect_ped_weapons(c.actor, hasHasWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn);
+    equip_arsenal_weapon(c, c.previousWeapon, c.previousWeapon ? 0 : -1, owned,
+                         hasGiveCollection, hasSetWeapon, hasWpnGroup, now);
+    show_notice(c, weapon_display_name(c.lastEquippedWeapon), now);
 }
 
 bool is_live_clone_target(Ref ped, const std::vector<CloneSlot>& clones) {
@@ -2840,7 +2865,7 @@ std::optional<MouseAim> resolve_mouse_aim(const std::optional<coop_input::Cursor
 // means free aim along that line, so shots always go where the mouse points.
 Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 selfPos, float maxRange,
                       Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
-                      bool friendlyFireEnabled, bool humansOnly) {
+                      bool friendlyFireEnabled, bool humansOnly, bool hasSight) {
     constexpr float kCursorRadius = 0.11f; // Fraction of the screen height.
     constexpr float kLineDegrees = 8.0f;
     Ref best{};
@@ -2866,6 +2891,9 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
             score = 1.0f + degrees / kLineDegrees + distance / maxRange;
         }
         if (same(ped, currentLock)) score -= 0.03f;
+        if (score >= bestScore) continue;
+        // Prefer someone who can be hit. Being behind a wall never rules a target out.
+        if (hasSight && !A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(self, ped, true, true)) score += fromCursor > kCursorRadius ? 0.5f : 0.06f;
         if (score < bestScore) {
             bestScore = score;
             best = ped;
@@ -2876,7 +2904,7 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
 
 Ref update_mouse_lock(CloneSlot& c, const MouseAim& mouse, int switchDir, Vec3 selfPos, float camRx, float camRy,
                       float maxRange, Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
-                      bool friendlyFireEnabled, bool humansOnly, std::uint64_t now) {
+                      bool friendlyFireEnabled, bool humansOnly, std::uint64_t now, bool hasSight = false) {
     const coop_keyboard::Point cursor{mouse.cursor.x, mouse.cursor.y};
     const bool lockValid = is_valid_combat_target(c.lastAimLock, c.actor, selfPos, maxRange + 4.0f, player, clones,
                                                   hasIsDead, friendlyFireEnabled, humansOnly);
@@ -2895,8 +2923,86 @@ Ref update_mouse_lock(CloneSlot& c, const MouseAim& mouse, int switchDir, Vec3 s
     if (lockValid && now < c.nextMouseScanMs) return c.lastAimLock;
     c.nextMouseScanMs = now + 50;
     c.lastAimLock = find_mouse_target(mouse, c.lastAimLock, c.actor, selfPos, maxRange, player, clones,
-                                      hasIsDead, friendlyFireEnabled, humansOnly);
+                                      hasIsDead, friendlyFireEnabled, humansOnly, hasSight);
     return c.lastAimLock;
+}
+
+// Point at the head to aim at the head. Anywhere else on the body keeps the torso.
+std::optional<Vec3> mouse_head_point(const MouseAim& mouse, Ref target, Vec3 torso) {
+    static const auto head = static_cast<std::int32_t>(joaat("skel_head"));
+    const auto bone = A::GET_ENTITY_BONE_INDEX_BY_NAME(target, head);
+    if (!dispatched() || bone < 0) return {};
+    const Vec3 point = A::GET_WORLD_POSITION_OF_ENTITY_BONE(target, bone);
+    if (!dispatched() || !finite(point) || dist_sq(point, torso) > 4.0f) return {};
+    const auto from_cursor = [&](Vec3 at) {
+        coop_keyboard::Point screen;
+        if (!A::GET_SCREEN_COORD_FROM_WORLD_COORD(at, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) || !dispatched()) return 1e9f;
+        return std::hypot((screen.x - mouse.cursor.x) * mouse.cursor.aspect, screen.y - mouse.cursor.y);
+    };
+    const float distance = from_cursor(point);
+    return distance < 0.05f && distance < from_cursor(torso) ? std::optional{point} : std::nullopt;
+}
+
+void update_hit_marker(CloneSlot& c, bool hasIsDead, std::uint64_t now) {
+    const bool shooting = c.lastShotMs && now - c.lastShotMs < 700;
+    const auto read = [&](Ref ped, int& health, bool& dead) {
+        if (!A::DOES_ENTITY_EXIST(ped)) return false;
+        health = A::GET_ENTITY_HEALTH(ped);
+        if (!dispatched()) return false;
+        dead = hasIsDead && A::IS_ENTITY_DEAD(ped);
+        return true;
+    };
+    int health = 0;
+    bool dead = false;
+    auto& marker = c.hitMarker;
+    // Finish with the last target first: the lock lets go the moment it dies.
+    if (marker.tracking()) {
+        if (read({marker.target[0], marker.target[1]}, health, dead)) marker.sample(health, dead, shooting, now);
+        else marker.health = -1;
+    }
+    if (valid(c.lastAimLock) && read(c.lastAimLock, health, dead) && !dead) {
+        marker.aim_at(c.lastAimLock.lo, c.lastAimLock.hi, health);
+    }
+}
+
+void append_mouse_crosshair(shvi::ui::DrawList& out, const CloneSlot& c, const coop_input::Cursor& cursor,
+                            shvi::ui::Color color, const std::string& ammo, std::uint64_t now) {
+    using Cmd = shvi::ui::DrawCmd;
+    if (!c.wasAiming) color.a = 120;
+    else if (valid(c.lastAimLock)) color = {255, 88, 76, 245};
+    coop_menu::Menu::AppendReticle(out, cursor.x, cursor.y, color, ammo.c_str());
+    const bool kill = now < c.hitMarker.killUntilMs;
+    if (!kill && now >= c.hitMarker.hitUntilMs) return;
+    const shvi::ui::Color mark = kill ? shvi::ui::Color{255, 60, 50, 255} : shvi::ui::Color{255, 255, 255, 240};
+    const float size = kill ? 0.0050f : 0.0036f;
+    for (const float side : {-1.0f, 1.0f}) {
+        for (const float end : {-1.0f, 1.0f}) {
+            for (int step = 1; step <= 2; ++step) { // Two dots per corner read as a diagonal tick.
+                const float reach = 0.0085f + size * 1.1f * static_cast<float>(step);
+                out.push_back({Cmd::Rect, cursor.x + side * reach / cursor.aspect - size * 0.5f / cursor.aspect,
+                               cursor.y + end * reach - size * 0.5f, size / cursor.aspect, size, mark, {}});
+            }
+        }
+    }
+}
+
+void append_key_help(shvi::ui::DrawList& out, const coop_keyboard::Bindings& bindings, shvi::ui::Color accent) {
+    using namespace shvi::ui;
+    constexpr float left = 0.030f, top = 0.150f, width = 0.230f, row = 0.0235f;
+    const auto rows = static_cast<float>(bindings.keys.size() + 2);
+    out.push_back({DrawCmd::Rect, left, top, width, row * rows + 0.016f, {13, 14, 18, 225}, {}});
+    out.push_back({DrawCmd::Rect, left, top, width, 0.003f, accent, {}});
+    float y = top + 0.010f;
+    const auto line = [&](const std::string& key, const char* label) {
+        out.push_back({DrawCmd::Text, left + 0.008f, y, 0, 0, accent, key, .25f, font::Bold, Align::Left});
+        out.push_back({DrawCmd::Text, left + 0.072f, y, 0, 0, {242, 243, 247, 255}, label, .25f, font::Regular, Align::Left});
+        y += row;
+    };
+    for (std::size_t i = 0; i < bindings.keys.size(); ++i) {
+        line(coop_keyboard::key_name(bindings.keys[i]), coop_keyboard::defaults[i].label);
+    }
+    line("1 2 3 4 5", "Fists, pistol, SMG, shotgun, rifle");
+    line("6 7 8 9", "Sniper, heavy, melee, throwable");
 }
 
 struct TraversalNatives {
@@ -3124,7 +3230,7 @@ void AimWalkTask::release(Ref ped, bool canClear) {
 }
 
 void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, std::uint32_t currentWeapon,
-                         bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs) {
+                         bool instantAim, std::uint64_t now, std::uint64_t walkRefreshMs, float movePace) {
     if (!finite(origin) || !finite(aim)) return;
     if (valid(actor) && !same(actor, ped)) *this = {};
     if (now < retryAt) return;
@@ -3133,18 +3239,20 @@ void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, st
     const bool moving = length * length > 0.08f;
     const Vec3 aimOffset{aim.x - origin.x, aim.y - origin.y, aim.z - origin.z};
     const float aimLength = std::max(0.1f, std::hypot(aimOffset.x, aimOffset.y));
-    const Vec3 go = moving ? Vec3{origin.x + move.x / length * 3.0f, origin.y + move.y / length * 3.0f, origin.z}
+    const float reach = movePace > 1.0f ? 8.0f : 3.0f; // Jogging needs room, or it slows down to arrive.
+    const Vec3 go = moving ? Vec3{origin.x + move.x / length * reach, origin.y + move.y / length * reach, origin.z}
                            : Vec3{origin.x + aimOffset.x / aimLength * 20.0f, origin.y + aimOffset.y / aimLength * 20.0f, origin.z};
     const Vec3 aimSample = valid(lock) || moving ? aim : aimOffset;
     const bool goalMoved = moving && std::fabs(go.x - goal.x) + std::fabs(go.y - goal.y) > 1.0f;
     if (valid(actor) && same(target, lock) && walking == moving && weapon == currentWeapon && instant == instantAim &&
+        (!moving || pace == movePace) &&
         !goalMoved && !aim_task_moved(aimSample, point, instantAim && valid(lock)) &&
         (!moving || now - issuedAt < walkRefreshMs)) return;
 
     // Aim, reticles and firing still use the current target each tick. Only the
     // engine task is coalesced when input or a moving target changes every frame.
     retryAt = now + 125;
-    A::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(ped, go, aim, moving ? 1.0f : 0.0f, 0.5f, 0,
+    A::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(ped, go, aim, moving ? movePace : 0.0f, 0.5f, 0,
                                             instantAim ? 1 : 0, 0, Ref{});
     if (!dispatched()) return;
     actor = ped;
@@ -3152,6 +3260,7 @@ void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, st
     goal = go;
     point = aimSample;
     walking = moving;
+    pace = movePace;
     instant = instantAim;
     weapon = currentWeapon;
     issuedAt = now;
@@ -4367,16 +4476,11 @@ bool refresh_walk_task(const CloneSlot& clone, float heading, float pace, std::u
         std::fabs(pace - clone.lastWalkPace) > 0.25f)) || elapsed >= 340;
 }
 
-// A straight task needs no path refresh, so only follow the keys. The goal is far
-// enough away that the engine never slows down to arrive before the next refresh.
-constexpr float kStraightWalkReach = 18.0f;
-
-bool refresh_straight_walk(const CloneSlot& clone, float heading, float pace, std::uint64_t now) {
-    if (!clone.wasMoving || clone.lastTaskHdgRad < 0.0f) return true;
-    const auto elapsed = now - clone.lastWalkTaskMs;
-    const float turn = angle_diff_rad(heading, clone.lastTaskHdgRad);
-    return turn > 0.22f || (elapsed >= 35 && (turn > 0.05f ||
-        std::fabs(pace - clone.lastWalkPace) > 0.25f)) || elapsed >= 1000;
+// The engine slows a character down to arrive, so a sprint needs its goal well ahead.
+// Walking and jogging keep the short goal, which stays on open ground next to walls and
+// cars. So does a sprint that is not getting anywhere.
+float keyboard_walk_reach(float pace, bool blocked) {
+    return pace > 2.5f && !blocked ? 12.0f : 4.5f;
 }
 
 Vec3 spot_near_player(Ref player, bool hasForward, int cloneIdx) {
@@ -4443,7 +4547,7 @@ void run(void*) {
     auto phoneCameraMode = coop_phone::parse(load_coop_setting(coopIni, coop_phone::setting));
     bool ammoDisplay = !coop_setting_is(coopIni, "ammo_display", "off");
     bool infiniteAmmo = coop_setting_is(coopIni, "infinite_ammo", "on");
-    const bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
+    bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
     int loggedPlayers = -1;
@@ -4802,7 +4906,15 @@ void run(void*) {
     bool prevWeaponCycle[static_cast<int>(InputDevice::Count)]{};
     bool prevInteract[static_cast<int>(InputDevice::Count)]{};
     CloneKeyboardEdges cloneKeys;
+    for (std::size_t i = 0; i < coop_keyboard::defaults.size(); ++i) {
+        const auto name = load_coop_setting(coopIni, coop_keyboard::defaults[i].setting);
+        if (!name.empty() && !cloneKeys.bindings.set(i, name)) {
+            api->log((std::string("story_probe: unknown key \"") + name + "\" for " + coop_keyboard::defaults[i].setting).c_str());
+        }
+    }
+    const bool hasSight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY");
     bool sprintBoostLogged = false;
+    bool helpHintShown = false;
     PassengerEntry passengerEntry;
     PassengerBoarding boarding;
     PassengerWatch passengerWatch;
@@ -5306,6 +5418,7 @@ void run(void*) {
                 view.healthBars = healthBars;
                 view.ammoDisplay = ammoDisplay;
                 view.infiniteAmmo = infiniteAmmo;
+                view.mouseAim = mouseAimSetting;
                 view.friendlyFireEnabled = friendlyFireEnabled;
                 view.autoReviveClones = autoReviveClones;
                 view.testingEnabled = testingEnabled;
@@ -5461,6 +5574,11 @@ void run(void*) {
                         }
                         if (!save_coop_setting(coopIni, "infinite_ammo", infiniteAmmo ? "on" : "off"))
                             set_status("Infinite Ammo changed, save failed");
+                        break;
+                    case coop_menu::Operation::ToggleMouseAim:
+                        mouseAimSetting = !mouseAimSetting;
+                        if (!save_coop_setting(coopIni, coop_keyboard::mouse_aim_setting, mouseAimSetting ? "on" : "off"))
+                            set_status("Mouse aim changed, save failed");
                         break;
                     case coop_menu::Operation::ToggleFriendlyFire: {
                         friendlyFireEnabled = !friendlyFireEnabled;
@@ -6339,6 +6457,27 @@ void run(void*) {
                                                    autoProtUsesKeyboard, gameplayBlocked));
         }
 
+        const auto reunite_clone = [&](CloneSlot& c) {
+            const Vec3 target = spot_near_player(player, hasForward, static_cast<int>(c.slotId));
+            if (!finite(target)) return false;
+            if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
+            teleport_ped_safe(c.actor, target);
+            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
+            if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
+            c.wasMoving = false;
+            c.wasInVeh = false;
+            c.wasAiming = false;
+            c.footAimTask = {};
+            c.passengerAimTask = {};
+            c.meleeTaskIssued = false;
+            c.lastAimLock = {};
+            c.lastTaskHdgRad = -10.0f;
+            c.traversal = {};
+            c.cover = {};
+            c.push.reset();
+            clear_clone_veh_target(c);
+            return true;
+        };
         const bool manualBring = g_reqBring.exchange(false);
         if (manualBring || autoRespawnBring) {
             if (clones.empty()) {
@@ -6349,22 +6488,7 @@ void run(void*) {
                 for (int i = 0; i < static_cast<int>(clones.size()); ++i) {
                     auto& c = clones[i];
                     if (!is_owned_clone(c.actor, player)) continue;
-                    Vec3 target = spot_near_player(player, hasForward, static_cast<int>(c.slotId));
-                    if (finite(target)) {
-                        if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, true, true);
-                        teleport_ped_safe(c.actor, target);
-                        lock_clone_ai(c.actor, player, c.usesNpcAppearance);
-                        if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
-                        c.wasMoving = false;
-                        c.wasInVeh = false;
-                        c.wasAiming = false;
-                        c.footAimTask = {};
-                        c.passengerAimTask = {};
-                        c.meleeTaskIssued = false;
-                        c.lastAimLock = {};
-                        c.lastTaskHdgRad = -10.0f;
-                        clear_clone_veh_target(c);
-                    }
+                    reunite_clone(c);
                 }
                 if (autoRespawnBring) {
                     api->log("story_probe: auto-reunited clones after protagonist respawn/teleport");
@@ -6386,6 +6510,7 @@ void run(void*) {
             inputBridge.SetCameraRoute(coop_input::Route::Legacy);
             inputBridge.SetPassengerCombat(false);
             coop_input::ConfineCursor(false);
+            coop_input::CaptureWheel(false);
             if (!coopCam.selected) {
                 playerPose.update(false);
                 protCombat.footAimTask.release(player, hasClearTask && valid(protCombat.footAimTask.actor) &&
@@ -7105,7 +7230,12 @@ void run(void*) {
         }
 
         const bool gameFocused = coop_input::GameHasFocus();
-        const auto keyboardInput = cloneKeys.sample(key_down);
+        auto keyboardInput = cloneKeys.sample(key_down);
+        const bool keyboardPlays = std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) {
+            return activeDevice(c) == InputDevice::Keyboard;
+        });
+        coop_input::CaptureWheel(keyboardPlays && gameFocused && !navigating && !appearanceRequest);
+        keyboardInput.wheel = coop_input::TakeWheel();
         // Mouse aim belongs to a keyboard teammate on foot. In vehicles the host uses the mouse for the camera.
         std::optional<std::size_t> mouseSlot;
         for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -7180,6 +7310,33 @@ void run(void*) {
             const bool keyboardClone = device == InputDevice::Keyboard;
             // Key state is global: typing in another window must not move the character.
             if (keyboardClone && !gameFocused) in = {};
+            c.aimPoint.reset();
+            if (keyboardClone) {
+                if (hasEntityHealth) update_hit_marker(c, hasIsDead, tNow);
+                if (!std::exchange(helpHintShown, true)) {
+                    show_notice(c, "Hold " + coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::Help]) + " for controls", tNow);
+                    c.noticeUntilMs = tNow + 6000;
+                }
+                // Stuck or left behind: hold the key to come back, into P1's car if there is a seat.
+                using Hold = coop_keyboard::HoldKey::Step;
+                const auto hold = c.catchUp.update(in.catchUpHeld && !inVeh && !protDeadNow, tNow, 700);
+                if (hold == Hold::Started) show_notice(c, "Catching up...", tNow);
+                if (hold == Hold::Completed) {
+                    bool moved = false;
+                    if (playerInVeh && valid(playerVehicle)) {
+                        const auto seat = free_passenger_seat(playerVehicle, hasSeatFree, playerApproach, clones, c.actor, tNow);
+                        moved = seat && seat_clone(c, playerVehicle, *seat, tNow);
+                        show_notice(c, moved ? "Joined P1" : "No free seat", tNow);
+                    } else {
+                        moved = reunite_clone(c);
+                        show_notice(c, moved ? "Joined P1" : "Cannot reach P1", tNow);
+                    }
+                    if (moved) {
+                        api->log("story_probe: keyboard player caught up with P1");
+                        continue;
+                    }
+                }
+            }
             if (navigating && device != InputDevice::Keyboard) reserve_menu_buttons(in);
             if (appearanceRequest && device == InputDevice::Keyboard) {
                 in.aim = false;
@@ -7470,7 +7627,8 @@ void run(void*) {
                                                     bool canUsePassengerTask) {
                         if (cycleWeapon) {
                             cycle_clone_weapon(c, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
-                                               hasBestWpn, hasHeldWpn, driving, hasWpnGroup, tNow);
+                                               hasBestWpn, hasHeldWpn, driving, hasWpnGroup, tNow, in.weaponStep);
+                            if (keyboardClone) show_notice(c, weapon_display_name(c.lastEquippedWeapon), tNow);
                         }
                         if ((aim || fire) && finite(cpos)) {
                             const bool freshAim = !c.wasAiming;
@@ -7691,7 +7849,7 @@ void run(void*) {
 
             if (in.weaponCyclePressed) {
                 cycle_clone_weapon(c, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn,
-                                   hasBestWpn, hasHeldWpn, false, hasWpnGroup, tNow);
+                                   hasBestWpn, hasHeldWpn, false, hasWpnGroup, tNow, in.weaponStep);
                 if (keyboardClone) show_notice(c, weapon_display_name(c.lastEquippedWeapon), tNow);
             }
 
@@ -7717,6 +7875,9 @@ void run(void*) {
                 if (in.weaponSlot != coop_keyboard::WeaponSlot::None) {
                     select_clone_weapon_slot(c, in.weaponSlot, hasGiveWpnCol, hasHasWeapon, hasSetWeapon,
                                              hasGetCurWpn, hasBestWpn, hasHeldWpn, hasWpnGroup, tNow);
+                }
+                if (in.lastWeaponPressed) {
+                    swap_to_last_weapon(c, hasGiveWpnCol, hasHasWeapon, hasSetWeapon, hasGetCurWpn, hasBestWpn, hasHeldWpn, hasWpnGroup, tNow);
                 }
                 if (in.reloadPressed && hasReload && clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn)) {
                     A::MAKE_PED_RELOAD(c.actor);
@@ -7746,7 +7907,7 @@ void run(void*) {
                     aimDx = mouse->dx;
                     aimDy = mouse->dy;
                     target = update_mouse_lock(c, *mouse, in.manualSwitchDir, cpos, camRx, camRy, 42.0f, player, clones,
-                                               hasIsDead, friendlyFireEnabled, hasHumanPed, tNow);
+                                               hasIsDead, friendlyFireEnabled, hasHumanPed, tNow, hasSight);
                 } else {
                     target = update_aim_lock(
                         c.lastAimLock, c.aimStickHeld, c.actor, cpos,
@@ -7757,7 +7918,11 @@ void run(void*) {
                 Vec3 aimPos{cpos.x + aimDx * 25.0f, cpos.y + aimDy * 25.0f, cpos.z + 0.45f};
                 if (valid(target)) {
                     Vec3 tp = target_aim_point(target);
-                    if (finite(tp)) aimPos = tp;
+                    if (finite(tp)) {
+                        aimPos = tp;
+                        if (mouse && hasBoneIndex && hasBonePos) c.aimPoint = mouse_head_point(*mouse, target, tp);
+                        if (c.aimPoint) aimPos = *c.aimPoint;
+                    }
                 }
 
                 std::uint32_t w = clone_effective_weapon(c, hasGetCurWpn, hasHeldWpn);
@@ -7788,7 +7953,8 @@ void run(void*) {
                 if (hasAimWalkTask) {
                     const Vec3 move{camFx * in.moveFwd + camRx * in.moveRight,
                                     camFy * in.moveFwd + camRy * in.moveRight, 0.0f};
-                    c.footAimTask.update(c.actor, cpos, aimPos, move, target, w, instantAim, tNow, 3500);
+                    c.footAimTask.update(c.actor, cpos, aimPos, move, target, w, instantAim, tNow, 3500,
+                                         keyboardClone && in.sprint ? 2.0f : 1.0f);
                     if (valid(c.footAimTask.actor)) {
                         c.meleeTaskIssued = false;
                         aim_replaced_walk();
@@ -7857,24 +8023,15 @@ void run(void*) {
                     : targetPace;
 
                 if (keyboardClone) c.push.update({cpos.x, cpos.y}, {dx, dy}, tNow);
-                if (keyboardClone && hasStraightWalkTask) {
-                    // Go exactly where the keys point. The path task below reroutes around
-                    // obstacles, and its short goal makes the engine slow down to arrive.
-                    if (refresh_straight_walk(c, heading, targetPace, tNow)) {
-                        A::TASK_GO_STRAIGHT_TO_COORD(c.actor, cpos.x + dx * kStraightWalkReach, cpos.y + dy * kStraightWalkReach,
-                                                    cpos.z, targetPace, 0, -1, 0, heading, 0.5f, 0);
-                        c.lastWalkTaskMs = tNow;
-                        c.lastTaskHdgRad = heading;
-                        c.lastWalkPace = targetPace;
-                    }
-                    if (hasDesHeading) A::SET_PED_DESIRED_HEADING(c.actor, heading);
-                    if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, c.smoothedPace);
-                } else if (mode == MoveMode::Anim && hasWalkTask) {
+                if (mode == MoveMode::Anim && hasWalkTask) {
                     if (refresh_walk_task(c, heading, targetPace, tNow)) {
                         // Keep the navmesh target close (4.5 m) so it stays on the local navmesh
                         // near walls/curbs/vehicles instead of projecting inside obstacles.
-                        const Vec3 dest{cpos.x + dx * 4.5f, cpos.y + dy * 4.5f, cpos.z};
-                        const bool reverse = c.wasMoving && c.lastTaskHdgRad >= 0.0f &&
+                        const float reach = keyboardClone ? keyboard_walk_reach(targetPace, c.push.blocked(tNow)) : 4.5f;
+                        const Vec3 dest{cpos.x + dx * reach, cpos.y + dy * reach, cpos.z};
+                        // The straight task turns the character without walking until the next refresh.
+                        // Keys turn sharply all the time, so they never use it.
+                        const bool reverse = !keyboardClone && c.wasMoving && c.lastTaskHdgRad >= 0.0f &&
                             angle_diff_rad(heading, c.lastTaskHdgRad) > 1.2f;
                         if (reverse && hasStraightWalkTask) {
                             A::TASK_GO_STRAIGHT_TO_COORD(c.actor, dest.x, dest.y, dest.z, targetPace,
@@ -7961,9 +8118,10 @@ void run(void*) {
             }
 
             if (hasScreenCoord && !menu.IsOpen()) {
-                const auto append_lock_reticle = [&](Ref target, shvi::ui::Color color, const char* tag) {
+                const auto append_lock_reticle = [&](Ref target, shvi::ui::Color color, const char* tag,
+                                                     const std::optional<Vec3>& exact = std::nullopt) {
                     if (!valid(target) || !A::DOES_ENTITY_EXIST(target)) return;
-                    const Vec3 tp = target_aim_point(target);
+                    const Vec3 tp = exact ? *exact : target_aim_point(target);
                     if (!finite(tp)) return;
                     float sx = 0.0f, sy = 0.0f;
                     if (A::GET_SCREEN_COORD_FROM_WORLD_COORD(tp, shvi_p2u(&sx), shvi_p2u(&sy)) &&
@@ -7977,9 +8135,8 @@ void run(void*) {
                 }
                 for (const auto& c : clones) {
                     if (cursor && mouseSlot == c.slotId && c.slotId < 3) {
-                        auto color = kPlayerColors[c.slotId + 1];
-                        if (!c.wasAiming) color.a = 120;
-                        coop_menu::Menu::AppendReticle(reticles, cursor->x, cursor->y, color, "");
+                        append_mouse_crosshair(reticles, c, *cursor, kPlayerColors[c.slotId + 1],
+                                               ammoDisplay && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
                     }
                     if (tNow < c.noticeUntilMs && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                         const Vec3 at = A::GET_ENTITY_COORDS(c.actor, true);
@@ -7991,7 +8148,7 @@ void run(void*) {
                         }
                     }
                     if (c.wasAiming && valid(c.lastAimLock) && c.slotId < 3) {
-                        append_lock_reticle(c.lastAimLock, kPlayerColors[c.slotId + 1], coop_menu::slot_tag(c.slotId));
+                        append_lock_reticle(c.lastAimLock, kPlayerColors[c.slotId + 1], coop_menu::slot_tag(c.slotId), c.aimPoint);
                     }
                     if (c.underCloseAttack && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {
                         const Vec3 cp = A::GET_ENTITY_COORDS(c.actor, true);
@@ -8006,6 +8163,9 @@ void run(void*) {
                         }
                     }
                 }
+            }
+            if (keyboardPlays && gameFocused && keyboardInput.helpHeld && !menu.IsOpen()) {
+                append_key_help(reticles, cloneKeys.bindings, kPlayerColors[(mouseSlot ? *mouseSlot : 0) + 1]);
             }
             if (!reticles.empty()) shvi::ui::Submit(menuRenderer, reticles);
         }
@@ -8027,4 +8187,9 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
     api->log("story_probe: loaded (actor lifecycle, co-op ABI 1.8)");
     if (g_demoEnabled) api->log("story_probe: main input transfer enabled for testing");
     return api->script_register(SHVI_THIS_MODULE, run, nullptr);
+}
+
+// The host frees this module on reload: leave no hook or cursor clip behind.
+extern "C" SHVI_PLUGIN_EXPORT void shvi_plugin_unload(void) {
+    coop_input::ReleaseMouse();
 }

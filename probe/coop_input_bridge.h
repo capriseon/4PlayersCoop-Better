@@ -40,4 +40,11 @@ std::optional<Cursor> ReadCursor();
 // Keep the cursor in the game window, so a click cannot land on another one.
 void ConfineCursor(bool confine);
 
+// While captured, wheel notches go to the keyboard player and not to P1's controls.
+void CaptureWheel(bool capture);
+// Whole notches since the last call. Positive is away from the user.
+int TakeWheel();
+// Must run before the plugin unloads.
+void ReleaseMouse();
+
 } // namespace coop_input
