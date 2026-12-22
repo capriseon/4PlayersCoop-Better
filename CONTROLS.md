@@ -93,6 +93,7 @@ It pauses for the menu, the phone, cutscenes and when P1 is down. The choices ar
 
 - **P2's role**: Ghost (faster, a little less health), Heavy (much more health, slower), Sniper (closer zoom), Driver (faster cars).
 - **Job score**: mark at least two people. When the last one is down or tied up, both see a grade, the time, who did what and who carried. Being noticed, noise, damage and a very slow pace cost points.
+- **Bodies count (test)**: during a job you are told when a guard can see somebody you took out. After about four seconds in view he counts as found and costs points. Dragged at least three metres away and never seen, he counts as hidden and earns a few. This only changes the score. What guards do about a body is up to the game.
 - **Slow moments**: time slows down when you are first noticed and when the last marked one falls.
 - **P2's bag (test)**: P2 puts loot in his bag with E. When you stand together, the things are put at P1's feet, and P1 takes them the game's own way. They are P1's then, and can be sold as usual. Pickups go in the bag too while P1 is driving or far away. P2 can take what the game marks as something to carry, and every kind of thing he saw P1 take. The kinds are kept in `coop_loot.txt`.
 - **Drag bodies**, **Hostages (test)**: see the keys below. With a body P2 only walks. People with their hands up run after about 12 seconds in which neither of you watches them. Tied ones stay.

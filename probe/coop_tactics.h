@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, Count };
+                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, CleanScene, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -57,6 +57,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"guards_mind_p2", "Guards mind P2 (test)", "People who guard a place lose patience when P2 hangs around with a gun, and go for him when he points it at them", Place::Teamwork},
     {"more_detail", "More detail for both (test)", "Objects, cars, trees and textures keep their detail further out while the screen is split. Costs some speed and video memory", Place::Split},
     {"swap_seats", "Swap seats while driving (test)", "E next to P1 asks for the wheel. It is P2's when P1 lets go of the gas. E again gives it back. Needs a free back seat", Place::Teamwork},
+    {"clean_scene", "Bodies count (test)", "The job score minds bodies that a guard gets to see. Drag them out of sight for a few points more", Place::Crew},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

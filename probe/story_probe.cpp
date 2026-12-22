@@ -11,6 +11,7 @@
 #include "coop_house.h"
 #include "coop_notice.h"
 #include "coop_wheel.h"
+#include "coop_clean.h"
 #include "coop_style.h"
 #include "coop_driving.h"
 #include "coop_fight.h"
@@ -4119,6 +4120,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_presence.inl"
 #include "coop_house.inl"
 #include "coop_contract.inl"
+#include "coop_clean.inl"
 #include "coop_feel.inl"
 #include "coop_notice.inl"
 
@@ -4158,7 +4160,8 @@ void append_teammate_tag(shvi::ui::DrawList& out, coop_locate::Spot at, float di
 void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, const std::array<int, 2>& won, const coop_split::Rect& place, float strength) {
     namespace look = coop_style;
     const look::Painter paint{out, std::min(1.0f, strength)};
-    constexpr float width = 0.300f, height = 0.176f;
+    constexpr float width = 0.300f;
+    const float height = 0.176f + (r.bodies ? 0.0205f : 0.0f);
     const float left = place.x + (place.w - width) * 0.5f, top = place.y + std::max(0.04f, place.h * 0.29f), middle = left + width * 0.5f;
     paint.round(left - 0.0008f, top - 0.0014f, width + 0.0016f, height + 0.0028f, 0.0180f, {255, 255, 255, 40}, {255, 255, 255, 12}, 6);
     paint.round(left, top, width, height, 0.0166f, {40, 22, 50, 238}, {13, 10, 21, 238}, 6);
@@ -4184,6 +4187,11 @@ void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, c
     row(0, "Down", r.sides[0].kills, r.sides[1].kills);
     row(1, "Quietly", r.sides[0].quiet, r.sides[1].quiet);
     row(2, "Headshots", r.sides[0].heads, r.sides[1].heads);
+    if (r.bodies) { // Of both together.
+        const std::string how = r.found ? std::to_string(r.found) + " found" : r.hidden ? std::to_string(r.hidden) + " hidden" : "None found";
+        paint.words("Bodies", names, top + 0.1415f, 0.26f, look::soft);
+        paint.words(how, (one + two) * 0.5f, top + 0.1415f, 0.28f, r.found ? look::bad : look::good, look::font::Bold, look::Align::Center);
+    }
     if (r.tied) std::snprintf(words, sizeof(words), "%d tied up   |   ", r.tied);
     else words[0] = 0;
     const std::string verdict = r.carried < 0 ? "Even teamwork" : std::string(r.carried ? "P2" : "P1") + " carried";
@@ -6708,6 +6716,11 @@ void run(void*) {
     guards.load(coopIni);
     guards.natives = {has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"), has("GET_RELATIONSHIP_BETWEEN_PEDS"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                       hasPedInCombat, hasIsDead, hasCombatPed, has("TASK_TURN_PED_TO_FACE_ENTITY"), has("IS_PED_USING_ANY_SCENARIO"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasMissionCheck, hasHumanPed};
+    CleanScene cleanScene;
+    cleanScene.load(coopIni);
+    cleanScene.natives = {hasIsDead, has("GET_PED_SOURCE_OF_DEATH"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward, hasPedInCombat, has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"),
+                          has("DOES_ENTITY_HAVE_DRAWABLE"), hasHumanPed};
+    if (cleanScene.steps.crashed(lastTrial)) set_status("Counting bodies was new when the game closed, so it is now off");
     WheelSwap wheelSwap;
     wheelSwap.load(coopIni);
     wheelSwap.natives = {has("GET_PED_IN_VEHICLE_SEAT"), has("SET_PED_INTO_VEHICLE"), has("TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT"), has("GET_ENTITY_SPEED"), has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS"),
@@ -10149,6 +10162,8 @@ void run(void*) {
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
             HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            cleanScene.update(extra(Extra::CleanScene), raid.startedMs != 0, f, marks, clones, crew, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
+            if (!cleanScene.toast.empty()) toast = {std::exchange(cleanScene.toast, {}), tNow + 3500, true};
             const ContractFrame deal{f, extra(Extra::Contracts), menu.IsOpen(), trial.active(), at.wanted, marks, raid, ping};
             contracts.update(deal, clones, crew, house, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
             house.update(at, clones, crew, [&](const char* setting) { trial.begin(setting, tNow); });

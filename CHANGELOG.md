@@ -33,6 +33,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
 - Safe house (test): make a place your own. At home together you rest, ammo fills up, the car is fixed, the police give up after a while, and P2 gets his guns and his looks back. A board shows how your jobs went. It is remembered between sessions.
+- Bodies count for the job score (test): found by a guard costs points, dragged out of sight earns some.
 - Swap seats while driving (test): next to P1, P2 asks for the wheel with E and gets it when P1 lets go of the gas. E gives it back.
 - Contracts (test): a place you know and a way to do it, for a small bonus on top of the haul: both take some out, unnoticed, nobody else hurt, P2 carries the goods home, bring a car from there home. Every one you finish makes the next one harder. The board at home shows what came in and who carried it.
 - People notice P2 (test): they stumble or complain when he runs into them, walk off from the gun in his hands or somebody he brought down, and turn around when he follows them. Drivers brake for him, and police who see him bring somebody down go after him.
