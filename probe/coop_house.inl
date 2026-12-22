@@ -89,7 +89,7 @@ struct HouseNatives {
 
 struct HouseFrame {
     const CrewFrame& crew;
-    bool on = false; // Switched on.
+    bool on = false, season = false; // Switched on.
     bool menuOpen = false, trialActive = false;
     int wanted = 0;
 };
@@ -157,6 +157,14 @@ public:
         if (!std::exchange(started_, true)) startedMs_ = now;
         const auto first = [&](const char* name) { return steps.ready(name, f.trialActive, begin); };
         follow_job(crew);
+        season_ = f.season;
+        const auto news = book.season.update({book.carried, book.races, book.tracks.wins, book.ledger.cars}, f.season);
+        if (news.any()) {
+            changed();
+            const std::string words = coop_season::words(book.season, news);
+            say(words);
+            if (seasonLines_++ < 40) shvi::api()->log(("story_probe: season: " + words).c_str());
+        }
         if (f.on) live(f, clones, first);
         else homeBlip_.remove(), visit_ = {}, low_ = {}, nap_ = {};
         const auto o = order_;
@@ -167,7 +175,10 @@ public:
         if (!f.menuOpen) next_words(now); // Behind the menu nobody would see it.
     }
 
-    coop_house::Shown shown() const { return {on_, book.home.has_value(), visit_.home}; }
+    coop_house::Shown shown() const {
+        const auto& s = book.season;
+        return {on_, book.home.has_value(), visit_.home, season_ ? "Season " + std::to_string(s.number) + "   " + s.score() + "   First to " + std::to_string(coop_season::Season::kGoal) : std::string()};
+    }
 
     // --- Drawing --------------------------------------------------------------------------------------------------
     // Where home is, in the picture of the one who stands at `from`. Inside screen_coord's current view.
@@ -522,10 +533,21 @@ private:
         } else {
             rows.push_back({"Jobs", "None yet. Mark two or more people"});
         }
+        if (season_) {
+            rows.push_back({"Season " + std::to_string(book.season.number) + ", first to " + std::to_string(coop_season::Season::kGoal), book.season.score(), look::orange});
+            if (book.season.won[0] || book.season.won[1]) {
+                std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.season.won[0], book.season.won[1]);
+                rows.push_back({"Seasons won", words});
+            }
+        }
         std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.carried[0], book.carried[1]);
         rows.push_back({"Who carried", words});
         std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.races[0], book.races[1]);
         rows.push_back({"Races", words});
+        if (book.tracks.wins[0] || book.tracks.wins[1]) {
+            std::snprintf(words, sizeof(words), "P1  %d : %d  P2", book.tracks.wins[0], book.tracks.wins[1]);
+            rows.push_back({"Track races", words});
+        }
         rows.push_back({"P2's guns", std::to_string(book.guns.size())});
         const auto& l = book.ledger;
         if (l.goods) rows.push_back({"P2 carried home", std::to_string(l.goods) + (l.goods == 1 ? " thing" : " things")});
@@ -558,6 +580,8 @@ private:
     std::filesystem::path file_;
     Order order_ = Order::None;
     std::vector<std::pair<std::string, bool>> said_;
+    bool season_ = false;
+    int seasonLines_ = 0;
     std::uint64_t saidMs_ = 0;
     coop_house::Visit visit_;
     coop_house::LieLow low_;

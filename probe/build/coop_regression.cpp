@@ -4080,6 +4080,7 @@ int main(int argc, char** argv) {
     test_decoy();
     test_long_walk();
     test_tracks();
+    test_season();
     test_friendly_fire_menu();
     test_phone_camera();
     test_controller_shortcuts();

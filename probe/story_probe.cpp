@@ -10231,7 +10231,7 @@ void run(void*) {
                 }
             }
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
-            HouseFrame at{f, extra(Extra::SafeHouse), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
+            HouseFrame at{f, extra(Extra::SafeHouse), extra(Extra::Season), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
             cleanScene.update(extra(Extra::CleanScene), raid.startedMs != 0, f, marks, clones, crew, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
             if (!cleanScene.toast.empty()) toast = {std::exchange(cleanScene.toast, {}), tNow + 3500, true};
             {

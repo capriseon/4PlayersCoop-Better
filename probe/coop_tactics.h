@@ -16,7 +16,7 @@ inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
-                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, CleanScene, Breach, Decoy, Tracks, Count };
+                   Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -61,6 +61,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"breach", "Breach doors together (test)", "Stand at a door, one each if you like, and press Y. On GO the doors fly open", Place::Teamwork},
     {"car_decoy", "Cars as a distraction (test)", "J at a parked car: its alarm goes off, or P2 starts the engine when he stands beside it. Somebody comes to look", Place::Teamwork},
     {"race_tracks", "Race tracks", "Drive a way once and mark its gates, then race it against each other or the clock. F8, Crew, Race tracks", Place::Crew},
+    {"season", "Season", "Jobs carried, races, tracks and cars brought home add up. First to 15 points wins, and the loser drives", Place::Crew},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
