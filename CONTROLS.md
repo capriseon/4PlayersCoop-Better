@@ -10,7 +10,7 @@ P1 is the native Story Mode protagonist. P2, P3 and P4 are co-op characters with
 - **F6**, **Ctrl+6**, or **LB/L1 + R3** toggle Dynamic Camera. It starts automatically when the first clone spawns.
 - **Shift+F6**: toggle VODKA's cursor lock.
 - **F11**: take turns at a game P1 plays, such as pool. The whole screen is one picture, and the controller, the mouse and the keyboard all control P1. Press it again to split up.
-- **F9**: in split screen, show P1's whole picture in his half, or go back.
+- **F3**: in split screen, show P1's whole picture in his half, or go back.
 - **F10**: open VODKA's in-game settings (graphics, controls, vehicle auto-centering).
 - **Pause (`Esc` / `P` / `Start` / `Options`)**: only **P1** (on P1's assigned device) and **Keyboard** (`Esc` or `P`, regardless of which player owns the keyboard) can pause the game. P2–P4 controllers cannot trigger pause.
 - VODKA's custom first-person FOV override is automatically inactive while 4PlayersCoop is loaded.
@@ -64,6 +64,7 @@ The game still draws one view per frame, so the two take turns. Each half update
 
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
 - **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It covers Ray Reconstruction as well, which may clean up grainy shadows and reflections now that each player has their own.
+- **Separate lighting (test)**: the game builds reflections and bounced light up over several frames, and the frame before is the other player's. With this on, every frame starts afresh, and Ray Reconstruction smooths it with a history per player. Without Ray Reconstruction it can look grainy.
 - **P2 hair fix (test)**: detailed hair floats beside people in P2's half, because the game places it by P1's camera. **Way 4** hands it P2's place until the next update. That is known to work, but the sound wanders between the players. **Way 3**, **Way 2** and **Way 1** give the place back after 94, 84 and 72 percent of the time to the next update. Keep the first one with good hair and clean sound. **Sound check (test)** writes down for two seconds, with Way 4 on, which part of the game makes the sound wander. The result is in the log. It starts about ten seconds after the first split of a session.
 - **P2 sees everyone (test)**: also draws the people P1 is not looking at. P1's own direction is kept while he aims or shoots. Turn it off if P1's camera or steering acts up.
 - **Full detail around P2 (test)**: people, cars and textures near P2 keep their detail while P1 is somewhere else.
@@ -75,7 +76,7 @@ The game still draws one view per frame, so the two take turns. Each half update
 - **Clean display**: on by default. Health and ammo show when they change, while aiming, and when health is low. P2's crosshair is a dot until he aims, and red edges show that he is hurt.
 - **Split in the same car**: on by default. Both keep their own picture while riding together, P1 with the game's own camera and aim. P2 aims with the crosshair in any seat.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
-- **P1's prompts**: when you hold L2/LT without a gun, stand by someone you can talk to, sit down, use something or do an activity such as the gym, P1's half shows the whole picture by itself, smaller, with all of the game's buttons and meters. It goes back a moment later, and at once when guns come out. **F9** switches it on and off by hand. **Always** and **Only by hand** are in the menu.
+- **P1's prompts**: when you hold L2/LT without a gun, stand by someone you can talk to, sit down, use something or do an activity such as the gym, P1's half shows the whole picture by itself, smaller, with all of the game's buttons and meters. It goes back a moment later, and at once when guns come out. **F3** switches it on and off by hand. **Always** and **Only by hand** are in the menu.
 
 It pauses for the menu, the phone, cutscenes and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_same_car`, `split_dlss`, `split_p2_world` and `stop_frame_warp` in `coop.ini`.
 

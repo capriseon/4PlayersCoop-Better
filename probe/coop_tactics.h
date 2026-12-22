@@ -15,7 +15,7 @@ namespace coop_tactics {
 inline constexpr float kPi = 3.14159265f;
 
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
-enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, Count };
+enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 struct Switch {
     const char* setting;
@@ -33,6 +33,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"team_messages", "Team messages", "Says when you are noticed and when everybody you marked is down", false},
     {"p2_whistle", "P2 whistle (test)", "J brings the nearest person who has not noticed you over to P2", false},
     {"p2_heal", "P2-P4 heal slowly", "Out of trouble, health comes back up to half", false},
+    {"split_own_light", "Separate lighting (test)", "Reflections and bounced light no longer build on the other player's picture. Needs Ray Reconstruction to stay smooth", true},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

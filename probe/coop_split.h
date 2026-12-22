@@ -480,6 +480,8 @@ bool StopFrameWarp(Log log, bool on);
 void Sharpen(bool on);
 // Hair and detail in P2's frames by P2's camera instead of P1's.
 void PlaceWorld(coop_scene::Mode mode);
+// Reflections and bounced light start afresh in every frame instead of building on the other player's.
+void OwnLighting(bool on);
 // People only P2 looks at are made ready for his frames too.
 void SeeEveryone(bool on);
 bool NextIsP2();

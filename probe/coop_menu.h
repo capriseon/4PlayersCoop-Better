@@ -357,7 +357,7 @@ public:
             .Hint("With Way 4 on, writes down for two seconds which part of the game makes the sound wander. Send the log afterwards");
         Button(split, "P1's prompts", {Operation::CyclePrompts})
             .Tag(coop_prompts::labels[static_cast<std::size_t>(view.prompts)], view.prompts == coop_prompts::Mode::ByHand ? kTagMuted : kTagOn)
-            .Hint("P1's half shows the whole picture, smaller, when the game has buttons for him: talking, sitting, the gym. F9 or holding LB/L1 does it by hand");
+            .Hint("P1's half shows the whole picture, smaller, when the game has buttons for him: talking, sitting, the gym. F3 or holding LB/L1 does it by hand");
         const auto extras = [&](auto& page, bool splitPage) {
             for (std::size_t i = 0; i < coop_tactics::kExtras; ++i) {
                 const auto& item = coop_tactics::switches[i];

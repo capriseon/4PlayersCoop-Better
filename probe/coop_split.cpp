@@ -5,6 +5,7 @@
 #include "coop_dlss.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
+#include "coop_light.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -1536,7 +1537,30 @@ void SwapPictures() {
     swapAsked = true;
 }
 
+void OwnLighting(bool on) {
+    static std::mutex mutex;
+    static bool now = false, unusable = false;
+    std::lock_guard lock(mutex);
+    if (on == now || (on && unusable) || (on && status.load() != Status::Live)) return;
+    for (const auto& patch : coop_light::patches)
+        if (!readable(image + patch.rva, patch.size)) {
+            unusable = true;
+            return;
+        }
+    if (on) log("split screen: first use of fresh light in every frame");
+    const auto result = coop_light::set(image, on);
+    if (result == coop_light::Result::Done) {
+        now = on;
+        log("split screen: every frame %s", on ? "starts its reflections and bounced light afresh" : "builds on the light of the one before again");
+    } else if (on) {
+        unusable = true;
+        log(result == coop_light::Result::Already ? "split screen: the light already starts afresh" : result == coop_light::Result::Different
+            ? "split screen: the light cannot start afresh in this game" : "split screen: Windows did not allow changing how the light builds up");
+    }
+}
+
 void Stop() {
+    OwnLighting(false);
     engage(false);
     alternate = false;
     showDecoy = false;

@@ -588,7 +588,7 @@ std::atomic<bool> g_reqStealSkin2{false};
 std::atomic<bool> g_reqStealSkin3{false};
 bool g_keyboardRegistered = false;
 
-constexpr std::uint32_t kVkF8 = 0x77u, kVkF9 = 0x78u, kVkF11 = 0x7Au;
+constexpr std::uint32_t kVkF8 = 0x77u, kVkF3 = 0x72u, kVkF11 = 0x7Au;
 
 struct CoopHotkey {
     std::uint32_t key;
@@ -604,7 +604,7 @@ CoopHotkey g_hotkeys[]{
     {'3', g_reqDelete, true},
     {'6', g_reqToggleCam, true},
     {kVkF8, g_reqToggleMenu, false},
-    {kVkF9, g_reqP1Prompts, false},
+    {kVkF3, g_reqP1Prompts, false},
     {kVkF11, g_reqTogether, false},
     {'7', g_reqCycleDev1, true},
     {'8', g_reqCycleDev2, true},
@@ -5845,7 +5845,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool seeTried = false, detailTried = false, detailOn = false;
+        bool seeTried = false, lightTried = false, detailTried = false, detailOn = false;
         std::uint64_t p1BusyUntilMs = 0;
         coop_actions::Carried carried{}, p1Carried{};
         coop_actions::FreeLook freeLook{};
@@ -6333,7 +6333,7 @@ void run(void*) {
     if (lastTrial == coop_prompts::setting) {
         split.prompts = coop_prompts::Mode::ByHand;
         save_coop_setting(coopIni, coop_prompts::setting, coop_prompts::keys[static_cast<std::size_t>(split.prompts)]);
-        set_status("P1's automatic prompts were starting when the game closed. F9 still shows the whole picture");
+        set_status("P1's automatic prompts were starting when the game closed. F3 still shows the whole picture");
         api->log("story_probe: the game closed while P1's automatic prompts were starting; they are now by hand");
     }
     bool workoutsOk = lastTrial != "p2_workout";
@@ -7237,6 +7237,7 @@ void run(void*) {
                         detail.recount();
                         split.seeTried |= index == coop_tactics::at(Extra::SeeEveryone); // Picked by hand: at once.
                         split.detailTried |= index == coop_tactics::at(Extra::KeepDetail);
+                        split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         if (!save_coop_setting(coopIni, coop_tactics::switches[index].setting, extras[index] ? "on" : "off"))
                             set_status("Setting changed, save failed");
                         break;
@@ -8731,9 +8732,11 @@ void run(void*) {
                     tried = true;
                     trial.begin(coop_tactics::switches[coop_tactics::at(which)].setting, tNow);
                 };
-                turn_on(split.seeTried, Extra::SeeEveryone, 2);
-                turn_on(split.detailTried, Extra::KeepDetail, 3);
-                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && tNow - split.liveSinceMs >= 4 * (TrialMark::kSurvivedMs + 500)) {
+                turn_on(split.lightTried, Extra::OwnLight, 2);
+                turn_on(split.seeTried, Extra::SeeEveryone, 3);
+                turn_on(split.detailTried, Extra::KeepDetail, 4);
+                coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
+                if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && tNow - split.liveSinceMs >= 5 * (TrialMark::kSurvivedMs + 500)) {
                     split.promptsTried = true;
                     trial.begin(coop_prompts::setting, tNow);
                 }
