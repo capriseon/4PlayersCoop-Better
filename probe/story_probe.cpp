@@ -3108,7 +3108,7 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
                       Ref player, const std::vector<CloneSlot>& clones, bool hasIsDead,
                       bool friendlyFireEnabled, bool humansOnly, bool hasSight) {
     // Fraction of the screen height. A camera behind the shoulder can point precisely.
-    const float kCursorRadius = g_frameView ? 0.055f : 0.11f;
+    const float kCursorRadius = g_frameView ? 0.05f : 0.11f;
     constexpr float kLineDegrees = 8.0f;
     Ref best{};
     float bestScore = 1e9f;
@@ -3123,7 +3123,14 @@ Ref find_mouse_target(const MouseAim& mouse, Ref currentLock, Ref self, Vec3 sel
         coop_keyboard::Point screen;
         if (!screen_coord(Vec3{at.x, at.y, at.z + 0.25f}, shvi_p2u(&screen.x), shvi_p2u(&screen.y)) ||
             !dispatched()) continue;
-        const float fromCursor = std::hypot((screen.x - mouse.cursor.x) * mouse.cursor.aspect, screen.y - mouse.cursor.y);
+        float fromCursor = std::hypot((screen.x - mouse.cursor.x) * mouse.cursor.aspect, screen.y - mouse.cursor.y);
+        if (g_frameView) { // Up close the crosshair can rest anywhere on the body.
+            for (const float height : {-0.7f, -0.35f, 0.0f, 0.65f}) {
+                coop_keyboard::Point part;
+                if (g_frameView->project({at.x, at.y, at.z + height}, part.x, part.y))
+                    fromCursor = std::min(fromCursor, std::hypot((part.x - mouse.cursor.x) * mouse.cursor.aspect, part.y - mouse.cursor.y));
+            }
+        }
         const float dot = clampf((ox * mouse.dx + oy * mouse.dy) / distance, -1.0f, 1.0f);
         const float degrees = std::acos(dot) * (180.0f / kPi);
         // People under the cursor always beat people along the line to it.
