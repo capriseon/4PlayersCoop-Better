@@ -16,6 +16,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Hold Shift to jog while aiming, T to catch up with P1, and H to see the key list.
 - Fists and melee weapons hit with the left mouse button. Tap Ctrl or Z to crouch.
 - **Find teammates** menu: tags pointing to players out of view, blips on the game's minimap, and an optional x-ray outline through walls.
+- Experimental split screen for P1 and one keyboard player, always or only when far apart. Off by default.
 - A downed keyboard player holds E to get up.
 - P1 with Dynamic Camera: hold A/Cross to jog while aiming, click L3 to switch between head and body, see hit and kill marks, and lock on to people in clear view first.
 - P1 look aim: shots follow the camera and gently take whoever is near the crosshair. Click R3 while aiming to switch between it and lock-on.
@@ -24,10 +25,11 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 
 ### Fixed
 
+- Creating a teammate no longer asks the game about a weapon that does not exist, and the minimap blip waits until they have loaded. If the game closes while blips are starting, they are off the next time.
 - Jumps launch in the direction of the held keys, and movement no longer interrupts a jump or climb.
 - Sprinting no longer aims for a spot so close that the character slows down to a jog. Either Shift key works.
 - Sharp turns on the keyboard no longer stall.
-- Keyboard movement goes straight where the keys point when the game allows it, and otherwise stops instead of walking around an obstacle.
+- Keyboard movement stops at an obstacle instead of walking around it. An optional direct walk without pathfinding is under **Weapons & pickups**, and switches itself off if the game teleports the character.
 - Changing weapon checks what the character really holds, asks again if needed, and says so when a weapon is not available.
 - Changing weapon no longer interrupts getting into a vehicle.
 - Typing in another window no longer moves a keyboard player, and Alt+Tab no longer switches weapons.

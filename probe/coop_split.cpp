@@ -178,6 +178,8 @@ void on_build_frame() {
             now.widening = widening(shared.layout);
         }
         now.p2 = p2 && usable(now.view);
+        static std::atomic<bool> tried{false};
+        if (now.p2 && !tried.exchange(true)) log("split screen: first use of P2's own frame");
     }
     auto* before = plan;
     plan = now.p2 || now.widening > 1.0f ? &now : nullptr;
@@ -349,6 +351,8 @@ bool install_hooks(std::string& why) {
             return false;
         }
     }
+    // Written ahead of each step, so a crash log names the last thing tried.
+    log("split screen: first use of the engine hooks");
     if (!gate.make()) {
         why = "Could not hook the game's camera";
         return false;
@@ -893,6 +897,7 @@ void present(const shvi_present_info* info, void*) {
         gfx.reset();
     }
     if (!gfx) {
+        log("split screen: first use of the graphics setup");
         gfx = make_graphics(device, queue);
         if (!gfx) {
             fail("the graphics setup failed");
@@ -943,6 +948,7 @@ void present(const shvi_present_info* info, void*) {
         log("split screen: frames told apart (%s)", session.tracker.clear() ? "clearly" : "a guess: use Swap pictures if they are the wrong way round");
     } else if (session.step == Step::Learning && session.tracker.learned() && session.present - session.since >= 7) {
         begin_step(Step::Splitting);
+        log("split screen: first split picture is next");
         session.haveP2 = false;
     }
     if (session.step == Step::Learning || session.step == Step::Splitting) {

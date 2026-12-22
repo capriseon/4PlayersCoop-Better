@@ -698,6 +698,61 @@ std::string_view coop_ini_value(std::string_view ini, std::string_view key) {
     return value;
 }
 
+// Marks a feature on disk while it is new to this session. A mark still there at the next
+// start means the game went down with it, so the caller can leave that feature off.
+class TrialMark {
+public:
+    static constexpr std::uint64_t kSurvivedMs = 8000;
+
+    explicit TrialMark(std::filesystem::path path) : path_(std::move(path)) {}
+    ~TrialMark() { clear(); }
+    TrialMark(const TrialMark&) = delete;
+    TrialMark& operator=(const TrialMark&) = delete;
+
+    // The feature that was starting when the game last went down, if any.
+    std::string take_last() {
+        std::string name;
+        {
+            std::ifstream file(path_);
+            std::getline(file, name);
+        }
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+        return name;
+    }
+
+    void begin(const char* name, std::uint64_t now) {
+        std::ofstream file(path_, std::ios::trunc);
+        file << name << '\n';
+        file.flush();
+        untilMs_ = now + kSurvivedMs;
+    }
+
+    void update(std::uint64_t now) {
+        if (untilMs_ && now >= untilMs_) clear();
+    }
+
+    void clear() {
+        if (!std::exchange(untilMs_, 0)) return;
+        std::error_code error;
+        std::filesystem::remove(path_, error);
+    }
+
+private:
+    std::filesystem::path path_;
+    std::uint64_t untilMs_ = 0;
+};
+
+// One log line ahead of the first use of an engine call, so a crash log names the last thing tried.
+void log_first_use(const char* what) {
+    static std::vector<std::string_view> seen;
+    if (std::find(seen.begin(), seen.end(), std::string_view(what)) != seen.end()) return;
+    seen.emplace_back(what);
+    char line[96];
+    std::snprintf(line, sizeof(line), "story_probe: first use of %s", what);
+    shvi::api()->log(line);
+}
+
 coop_health::Mode load_health_bars(const std::filesystem::path& path) {
     std::ifstream file(path);
     const std::string ini((std::istreambuf_iterator<char>(file)), {});
@@ -2320,6 +2375,13 @@ std::vector<std::uint32_t> collect_ped_weapons(Ref ped, bool hasHasWeapon, bool 
     return weapons;
 }
 
+// Some builds answer yes for every weapon. Nobody carries all of them.
+bool weapon_check_lies(Ref ped) {
+    return std::all_of(std::begin(kKnownCloneWeapons), std::end(kKnownCloneWeapons), [&](const auto& entry) {
+        return A::HAS_PED_GOT_WEAPON(ped, entry.hash, 0, false) && dispatched();
+    });
+}
+
 void grant_ammo_to_ped(Ref ped, std::uint32_t weaponHash, bool hasSetAmmoByType, bool hasRecAmmo, bool hasRefill) {
     if (!valid(ped) || !A::DOES_ENTITY_EXIST(ped)) return;
     if (hasSetAmmoByType && hasRecAmmo && is_firearm_weapon(weaponHash)) {
@@ -3282,6 +3344,7 @@ void start_traversal(CloneSlot& c, Vec3 pos, float dx, float dy, bool steering, 
     if (steering && hasHeading) A::SET_ENTITY_HEADING(c.actor, wrap_rad(std::atan2(-dx, dy)));
     const bool blocked = natives.climb && (c.push.blocked(now) ||
         (natives.probe && probe_wall(c.actor, pos, dx, dy, sprinting ? 2.2f : 1.4f)));
+    log_first_use(blocked ? "climbing" : "jumping");
     if (blocked) A::TASK_CLIMB(c.actor, false);
     else if (natives.jump) A::TASK_JUMP(c.actor, false);
     else return;
@@ -3302,6 +3365,7 @@ void enter_cover(CloneSlot& c, Vec3 pos, const TraversalNatives& natives) {
         return;
     }
     // Stay until told otherwise, and allow peeking.
+    log_first_use("taking cover");
     A::TASK_PUT_PED_DIRECTLY_INTO_COVER(c.actor, c.coverPos, -1, true, 0.0f, false, false, 0, false, false, false);
 }
 
@@ -3435,6 +3499,7 @@ void apply_crouch(CloneSlot& c, coop_keyboard::Crouch::Method method, bool movin
     static const std::uint32_t idle = joaat("motionstate_crouch_idle"), walk = joaat("motionstate_crouch_walk"),
         run = joaat("motionstate_crouch_run");
     const auto state = !moving ? idle : sprinting ? run : walk;
+    if (method != Method::None) log_first_use(method == Method::MotionState ? "crouch 0" : method == Method::MotionTask ? "crouch 1" : "crouch 2");
     if (method == Method::MotionState) A::FORCE_PED_MOTION_STATE(c.actor, state, true, 0, false);
     else if (method == Method::MotionTask) A::TASK_FORCE_MOTION_STATE(c.actor, state, false);
     else if (method == Method::Duck) A::TASK_DUCK(c.actor, -1);
@@ -3467,6 +3532,7 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         const Vec3 at = A::GET_ENTITY_COORDS(target, true);
         if (natives.heading && finite(at)) A::SET_ENTITY_HEADING(c.actor, wrap_rad(std::atan2(-(at.x - pos.x), at.y - pos.y)));
         if (!same(target, b.target)) {
+            log_first_use("fist fighting");
             A::TASK_COMBAT_PED(c.actor, target, 0, 0, 0, 0);
             c.footAimTask.forget(c.actor);
             c.wasMoving = false;
@@ -3495,20 +3561,17 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
 }
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
-void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace, float heading) {
+void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref player, Vec3 dest, float pace) {
     using Mode = coop_keyboard::WalkTrial::Mode;
     if (mode == Mode::Relative) {
         // Straight to a fixed offset from P1, the one direct task whose arguments are fully known.
         const Vec3 offset = A::GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS(player, dest);
         if (dispatched() && finite(offset)) {
-            A::TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY(c.actor, player, offset, pace, -1, -1);
+            log_first_use("direct walking");
+            // This is the time before the engine teleports the character to the goal. -1 does it at once.
+            constexpr int kTimeBeforeWarpMs = 20000;
+            A::TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY(c.actor, player, offset, pace, kTimeBeforeWarpMs, kTimeBeforeWarpMs);
         }
-    } else if (mode == Mode::Packed) {
-        // This build passes vectors in two cells, which the SDK's wrapper for this one does not.
-        const auto xy = shvi_f2u(dest.x) | (shvi_f2u(dest.y) << 32);
-        shvi::invoke<void>(shvi_engine_hash("TASK_GO_STRAIGHT_TO_COORD"), c.actor.lo, c.actor.hi, xy, shvi_f2u(dest.z),
-                           shvi_f2u(pace), std::int32_t{-1}, shvi_f2u(heading), shvi_f2u(0.5f),
-                           std::uint64_t{0}, std::uint64_t{0}, std::uint64_t{0}, std::uint64_t{0});
     } else {
         A::TASK_GO_TO_COORD_ANY_MEANS(c.actor, dest, pace, Ref{}, false, 0, 0.0f);
     }
@@ -3552,6 +3615,7 @@ struct TeammateBlip {
         handle = 0;
         if (refusals >= 4) return;
         static const std::uint32_t style = joaat("blip_style_companion");
+        log_first_use("the minimap blip");
         const auto made = A::BLIP_ADD_FOR_COORDS(style, position);
         if (dispatched() && made && A::DOES_BLIP_EXIST(made)) {
             handle = made;
@@ -5007,7 +5071,7 @@ void run(void*) {
     bool lookAimSetting = coop_setting_is(coopIni, "p1_look_aim", "on");
     std::uint64_t aimModeNoticeUntilMs = 0;
     auto teammateTags = coop_locate::parse(load_coop_setting(coopIni, coop_locate::tags_setting));
-    bool teammateBlips = !coop_setting_is(coopIni, coop_locate::blips_setting, "off");
+    bool teammateBlips = coop_setting_is(coopIni, coop_locate::blips_setting, "on");
     bool teammateXray = coop_setting_is(coopIni, coop_locate::xray_setting, "on");
     std::array<TeammateBlip, kMaxClones> blips{};
     struct SplitScreen {
@@ -5243,6 +5307,16 @@ void run(void*) {
         }
     };
 
+    // The first frames of a new teammate leave a trail in the log, one line ahead of each step.
+    int traceLines = 0;
+    const auto trace = [&](const char* step) {
+        if (traceLines <= 0) return;
+        --traceLines;
+        char line[96];
+        std::snprintf(line, sizeof(line), "story_probe: new teammate frame: %s", step);
+        api->log(line);
+    };
+
     CoopCamera coopCam;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
 
@@ -5407,9 +5481,12 @@ void run(void*) {
     const BrawlNatives brawlNatives{hasCombatPed, hasEntityHealth, hasApplyDmg, hasApplyForce, hasHeading, hasClearTask};
     const bool hasCrouch = has("FORCE_PED_MOTION_STATE") && has("TASK_FORCE_MOTION_STATE") && has("TASK_DUCK");
     coop_keyboard::WalkTrial walkTrial;
-    if (!has("TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY") || !has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS"))
-        walkTrial.mode = coop_keyboard::WalkTrial::Mode::Path;
+    const bool canWalkDirect = has("TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY") &&
+        has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
+    if (canWalkDirect && coop_setting_is(coopIni, coop_keyboard::direct_walk_setting, "on"))
+        walkTrial.mode = coop_keyboard::WalkTrial::Mode::Relative;
     coop_keyboard::DetourGuard detour;
+    coop_keyboard::WarpGuard warp;
     bool walkLogged = false, crouchLogged = false;
     std::optional<bool> weaponCheckLies;
     coop_keyboard::HoldKey getUp;
@@ -5417,9 +5494,19 @@ void run(void*) {
     const bool hasSight = has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY");
     const bool hasSightTo = has("HAS_ENTITY_CLEAR_LOS_TO_COORD");
     g_playerPrefersSight = hasSight;
+    TrialMark trial(coopIni.parent_path() / "coop_trial.txt");
+    if (const auto last = trial.take_last(); last == "teammate_blips") {
+        teammateBlips = false;
+        save_coop_setting(coopIni, coop_locate::blips_setting, "off");
+        set_status("Minimap blips were starting when the game closed, so they are now off");
+        api->log("story_probe: the game closed while minimap blips were starting; they are now off");
+    }
+    std::array<std::uint64_t, kMaxClones> blipReadyMs{};
+    bool blipsTried = false;
     const bool hasBlips = has("BLIP_ADD_FOR_COORDS") && has("SET_BLIP_COORDS") && has("DOES_BLIP_EXIST") && has("REMOVE_BLIP");
     // Downed teammates keep their blip, and it goes with them when they leave.
     const auto update_blips = [&](Ref playerVehicle, std::uint64_t now) {
+        trial.update(now);
         if (!hasBlips) return;
         for (std::size_t slot = 0; slot < blips.size(); ++slot) {
             const auto clone = find_active_clone(clones, slot);
@@ -5428,7 +5515,12 @@ void run(void*) {
             const bool present = teammateBlips && valid(actor) && A::DOES_ENTITY_EXIST(actor);
             // Riding with P1 puts it right on top of the player's own marker.
             const bool together = present && valid(playerVehicle) && same(A::GET_VEHICLE_PED_IS_USING(actor, false), playerVehicle);
-            blips[slot].update(present && !together, present ? A::GET_ENTITY_COORDS(actor, false) : Vec3{}, now);
+            // Let a new teammate finish loading before the map hears about them.
+            if (!present) blipReadyMs[slot] = 0;
+            else if (!blipReadyMs[slot]) blipReadyMs[slot] = now + 5000;
+            const bool ready = present && !together && now >= blipReadyMs[slot];
+            if (ready && !std::exchange(blipsTried, true)) trial.begin("teammate_blips", now);
+            blips[slot].update(ready, ready ? A::GET_ENTITY_COORDS(actor, false) : Vec3{}, now);
         }
     };
     bool sprintBoostLogged = false;
@@ -5959,6 +6051,7 @@ void run(void*) {
                 view.ammoDisplay = ammoDisplay;
                 view.infiniteAmmo = infiniteAmmo;
                 view.mouseAim = mouseAimSetting;
+                view.directWalk = walkTrial.mode == coop_keyboard::WalkTrial::Mode::Relative;
                 view.lookAim = lookAimSetting;
                 view.teammateTags = teammateTags;
                 view.teammateBlips = teammateBlips;
@@ -6132,6 +6225,7 @@ void run(void*) {
                     case coop_menu::Operation::ToggleTeammateBlips:
                         teammateBlips = !teammateBlips;
                         for (auto& blip : blips) blip.refusals = 0;
+                        blipsTried = false;
                         if (!save_coop_setting(coopIni, coop_locate::blips_setting, teammateBlips ? "on" : "off"))
                             set_status("Minimap blips changed, save failed");
                         break;
@@ -6176,6 +6270,18 @@ void run(void*) {
                         if (!save_coop_setting(coopIni, "p1_look_aim", lookAimSetting ? "on" : "off"))
                             set_status("Look aim changed, save failed");
                         break;
+                    case coop_menu::Operation::ToggleDirectWalk: {
+                        using Mode = coop_keyboard::WalkTrial::Mode;
+                        const bool turnOn = canWalkDirect && walkTrial.mode == Mode::Path;
+                        walkTrial = {};
+                        walkTrial.mode = turnOn ? Mode::Relative : Mode::Path;
+                        walkLogged = false;
+                        warp.reset();
+                        detour.reset();
+                        if (!save_coop_setting(coopIni, coop_keyboard::direct_walk_setting, turnOn ? "on" : "off"))
+                            set_status("Direct walk changed, save failed");
+                        break;
+                    }
                     case coop_menu::Operation::ToggleMouseAim:
                         mouseAimSetting = !mouseAimSetting;
                         if (!save_coop_setting(coopIni, coop_keyboard::mouse_aim_setting, mouseAimSetting ? "on" : "off"))
@@ -6808,6 +6914,7 @@ void run(void*) {
                     arm_clone(slot, hasGiveWpnCol);
                     const bool hadClones = !clones.empty();
                     clones.push_back(slot);
+                    traceLines = 12; // Three frames of four steps.
                     coopCam.update_clone_session(hadClones, true);
                     char logBuf[128];
                     std::snprintf(logBuf, sizeof(logBuf), "story_probe: %s READY (device=%s)",
@@ -7077,6 +7184,7 @@ void run(void*) {
             c.cover = {};
             c.push.reset();
             clear_clone_veh_target(c);
+            warp.reset();
             return true;
         };
         const bool manualBring = g_reqBring.exchange(false);
@@ -7470,6 +7578,7 @@ void run(void*) {
             end_split();
         } else if (!split.running) {
             std::string why;
+            log_first_use("split screen");
             if (coop_split::Start(api, [](const char* line) { shvi::api()->log(line); }, why)) {
                 split.running = split.used = true;
                 split.camera.start(A::GET_GAMEPLAY_CAM_ROT(2).z);
@@ -7610,6 +7719,7 @@ void run(void*) {
             release_coop_view();
         }
         chasePublished = chaseView.has_value();
+        trace("camera");
         if (useDynamicCamera && !coopCam.active && tNow >= coopCam.nextAttemptMs) {
             if (coopCam.hasPose) {
                 coopCam.resume();
@@ -7940,6 +8050,7 @@ void run(void*) {
             A::DISABLE_PLAYER_FIRING(static_cast<std::uint64_t>(A::GET_PLAYER_INDEX()), true);
         }
 
+        trace("teammates");
         if (hasEntityHealth) update_hit_marker(protCombat.hitMarker, protCombat.aimLock, protCombat.lastShotMs, hasIsDead, tNow);
         update_blips(playerInVeh ? playerVehicle : Ref{}, tNow);
         const bool gameFocused = coop_input::GameHasFocus();
@@ -8031,9 +8142,10 @@ void run(void*) {
             float headHeight = 0.0f;
             if (keyboardClone) {
                 if (hasEntityHealth) update_hit_marker(c.hitMarker, c.lastAimLock, c.lastShotMs, hasIsDead, tNow);
-                if (!weaponCheckLies && hasHasWeapon) {
-                    // A yes for a weapon that does not exist means the answer cannot be trusted.
-                    weaponCheckLies = A::HAS_PED_GOT_WEAPON(c.actor, 0x0BADF00Du, 0, false);
+                const bool weaponKey = in.weaponCyclePressed || in.lastWeaponPressed ||
+                    in.weaponSlot != coop_keyboard::WeaponSlot::None;
+                if (weaponKey && !weaponCheckLies && hasHasWeapon) {
+                    weaponCheckLies = weapon_check_lies(c.actor);
                     api->log(*weaponCheckLies ? "story_probe: HAS_PED_GOT_WEAPON says yes to everything, ignoring it"
                                               : "story_probe: HAS_PED_GOT_WEAPON looks reliable");
                 }
@@ -8648,6 +8760,7 @@ void run(void*) {
 
                 if (update_traversal_and_cover(c, in, cpos, faceDx, faceDy, steering, traversalNatives, hasClearTask, tNow, headHeight)) {
                     detour.reset();
+                    warp.reset();
                     walkTrial.stop();
                     if (!c.cover.manual) continue;
                 }
@@ -8844,6 +8957,21 @@ void run(void*) {
                                       walkTrial.mode != before ? "is next, the last one did not move" : "works");
                         api->log(line);
                     }
+                    if (walkTrial.mode == Mode::Path) {
+                        warp.reset();
+                    } else if (warp.update(at, tNow)) {
+                        // Undo the jump and go back to the walking that is known to work.
+                        teleport_ped_safe(c.actor, {warp.last.x, warp.last.y, cpos.z});
+                        if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                        walkTrial = {};
+                        warp.reset();
+                        detour.reset();
+                        c.lastTaskHdgRad = -10.0f;
+                        save_coop_setting(coopIni, coop_keyboard::direct_walk_setting, "off");
+                        show_notice(c, "Direct walk off", tNow);
+                        api->log("story_probe: direct walking teleported the character; switched it off");
+                        continue;
+                    }
                     // A goal relative to P1 would drive off with P1's car.
                     const auto walkMode = playerInVeh && walkTrial.current() == Mode::Relative ? Mode::Path : walkTrial.current();
                     if (walkMode == Mode::Path && detour.update(at, direction, tNow)) {
@@ -8858,7 +8986,7 @@ void run(void*) {
                     reissue |= refresh_walk_task(c, heading, targetPace, tNow);
                     if (reissue) {
                         const float reach = walkMode == Mode::Path ? keyboard_walk_reach(targetPace, c.push.blocked(tNow)) : 14.0f;
-                        issue_keyboard_walk(c, walkMode, player, {cpos.x + dx * reach, cpos.y + dy * reach, cpos.z}, targetPace, heading);
+                        issue_keyboard_walk(c, walkMode, player, {cpos.x + dx * reach, cpos.y + dy * reach, cpos.z}, targetPace);
                         c.lastWalkTaskMs = tNow;
                         c.lastTaskHdgRad = heading;
                         c.lastWalkPace = targetPace;
@@ -8896,6 +9024,7 @@ void run(void*) {
                 c.push.reset();
                 if (keyboardClone) {
                     detour.reset();
+                    warp.reset();
                     walkTrial.stop();
                 }
                 c.lastTaskHdgRad = -10.0f;
@@ -8912,6 +9041,7 @@ void run(void*) {
         g_frameView.reset();
 
         // Keep overhead player badges visible while the co-op menu is open.
+        trace("overlay");
         if (menuAvailable) {
             reticles.clear();
             indicators.refresh(player, playerInVeh, clones, cloneInVehList,
@@ -9155,6 +9285,7 @@ void run(void*) {
                 append_key_help(reticles, cloneKeys.bindings, kPlayerColors[(mouseSlot ? *mouseSlot : 0) + 1]);
             }
             if (!reticles.empty()) shvi::ui::Submit(menuRenderer, reticles);
+            trace("done");
         }
     }
 }

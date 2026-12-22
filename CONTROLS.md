@@ -41,10 +41,26 @@ Assignments are saved to `coop-input.cfg` inside your VODKA `data` directory. A 
 Open **F8 → Find teammates**:
 
 - **Screen tags**: a tag at the edge of the screen points to a teammate and shows the distance. Choose **Off screen** (default), **Always** or **Off**.
-- **Minimap blips**: P2–P4 appear on the game's own map and minimap. On by default. A downed teammate stays marked.
+- **Minimap blips**: P2–P4 appear on the game's own map and minimap. Off by default while a crash report is open. A downed teammate stays marked. If the game closes while they are starting, they switch themselves off.
 - **X-ray**: draws teammates through walls, faint in plain sight and bright when something is in the way. Off by default.
 
 The choices are saved as `teammate_tags`, `teammate_blips` and `teammate_xray` in `coop.ini`.
+
+## Split Screen (experimental)
+
+**F8 → Split screen (test)**. Off by default. It works with P1 on a controller and exactly one other player, on keyboard and mouse.
+
+- **Split screen**: Off, **When apart** (the shared camera while together, split from about 24 m, joined again at about 15 m) or **Always**.
+- **Layout**: left and right, top and bottom, or the whole picture of each player, which is smaller but cuts nothing off.
+- **Minimap**: keeps the corner with the minimap on P1's side.
+- **P2 mouse speed**: how fast P2's camera turns.
+- **Swap pictures**: use it if the players see each other's picture.
+
+P1 plays with the game's normal camera and aim. P2 gets a camera behind the shoulder: the mouse turns it, the crosshair stays in the middle of his half, and WASD follows the view.
+
+The game still draws one view per frame, so the two take turns. Each half updates at half the game's frame rate, and the picture is less sharp because upscalers rely on the previous frame. **Turn off Frame generation and Frame Warp in VODKA first.** They show frames that belong to neither player, and split screen stops itself when it notices them.
+
+It pauses for the menu, the phone, cutscenes, a shared vehicle and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap` and `split_mouse_speed` in `coop.ini`.
 
 ## P1 Native Controls
 
@@ -100,6 +116,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Catch up with P1, or get in P1's car | Hold T on foot |
 | Show the key list on screen | Hold H |
 | Pause game (host fallback) | Esc or P |
+
+**Direct walk (test).** Under **Weapons & pickups → Direct keyboard walk (test)**. The character walks without pathfinding. Off by default, and it switches itself off if the game teleports the character.
 
 **Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Turn it off under **Weapons & pickups → Keyboard mouse aim**, or with `mouse_aim = off` in `runtime/shvi/coop.ini`, to use the automatic lock on the mouse buttons too.
 

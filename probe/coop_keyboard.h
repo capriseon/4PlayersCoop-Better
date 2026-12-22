@@ -13,6 +13,7 @@
 namespace coop_keyboard {
 
 inline constexpr char mouse_aim_setting[] = "mouse_aim";
+inline constexpr char direct_walk_setting[] = "keyboard_direct_walk";
 
 // Every action has a default key and a "key_..." line in coop.ini. Two actions may share a
 // key when they never apply at the same time, like cover and previous target.
@@ -302,9 +303,10 @@ struct HoldKey {
 // The path task always works, but takes its own route around things. Direct tasks are tried
 // first, and one that does not move the character is dropped for the rest of the session.
 struct WalkTrial {
-    enum class Mode { Relative, Packed, Path };
+    enum class Mode { Relative, Path };
 
-    Mode mode = Mode::Relative;
+    // The path task is the one known to walk properly in the game.
+    Mode mode = Mode::Path;
     bool proven = false, fallback = false, judged = false;
     Point from{}, direction{};
     std::uint64_t sinceMs = 0;
@@ -338,7 +340,7 @@ struct WalkTrial {
         // The way was clear after all, so the direct task was at fault. If the path
         // task gets nowhere either, it was a wall and proves nothing.
         if (straight) {
-            mode = mode == Mode::Relative ? Mode::Packed : Mode::Path;
+            mode = Mode::Path;
             judged = true;
         }
         return false;
@@ -353,6 +355,27 @@ private:
 };
 
 // Stops the path task from walking somewhere the keys do not point.
+// Notices a walking task that moves the character by jumping instead of walking.
+struct WarpGuard {
+    Point last{};
+    std::uint64_t sampledMs = 0;
+
+    void reset() { sampledMs = 0; }
+
+    // True when the distance since the last call is further than anyone can run.
+    bool update(Point position, std::uint64_t now) {
+        const auto elapsed = now - sampledMs;
+        const bool usable = sampledMs && elapsed <= 250;
+        const float moved = std::hypot(position.x - last.x, position.y - last.y);
+        const bool jumped = usable && moved > 1.0f + 0.012f * static_cast<float>(elapsed);
+        if (!jumped) {
+            last = position;
+            sampledMs = now;
+        }
+        return jumped;
+    }
+};
+
 struct DetourGuard {
     Point last{}, direction{};
     std::uint64_t turnedMs = 0, sampledMs = 0, holdUntilMs = 0;
