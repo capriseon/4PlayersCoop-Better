@@ -18,6 +18,7 @@ public:
     } natives;
     FirstSteps steps;
 
+    int sent = 0; // Officers sent after P2.
     void load(const std::filesystem::path& ini) { steps.load(ini, {"notice_bump", "notice_walk", "notice_turn", "notice_voice", "notice_brake", "notice_police"}); }
 
     template <typename Begin>
@@ -161,7 +162,7 @@ private:
         if (!already && !withP1 && !first("notice_police")) return;
         if (officers_.size() >= 12) officers_.erase(officers_.begin());
         officers_.push_back({p, f.now});
-        if (!already && !withP1) A::TASK_COMBAT_PED(p, p2, 0, 0, 0, 0);
+        if (!already && !withP1) A::TASK_COMBAT_PED(p, p2, 0, 0, 0, 0), ++sent;
         if (policeLines_++ >= 12) return;
         char line[160];
         std::snprintf(line, sizeof(line), "story_probe: an officer near what P2 did: %s. Wanted level %d before, %d now", already ? "already after P2" : withP1 ? "already after P1" : "sent after P2",

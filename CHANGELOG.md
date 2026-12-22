@@ -34,6 +34,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Crew page: a grade after a job, slow moments, P2's bag, dragging bodies, human shields, tying people up, races, roles for P2 and chaos (off by default).
 - People with their hands up run when nobody watches them.
 - Safe house (test): make a place your own. At home together you rest, ammo fills up, the car is fixed, the police give up after a while, and P2 gets his guns and his looks back. A board shows how your jobs went. It is remembered between sessions.
+- The log notes whose crimes bring the stars and whom the police go after, for a wanted level of each player's own later. It only watches. `wanted_log = off` in `coop.ini` stops it.
 - Season: jobs carried, races, tracks and cars brought home add up to one long head to head, first to 15.
 - Race tracks: mark a way once, race it against each other or the clock, and keep the best time of each of you.
 - Cars as a distraction (test): J at a parked car sets off its alarm, or starts its engine when P2 stands beside it, and somebody comes to look.

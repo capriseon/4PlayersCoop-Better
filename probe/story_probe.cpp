@@ -13,6 +13,7 @@
 #include "coop_quality.h"
 #include "coop_wheel.h"
 #include "coop_clean.h"
+#include "coop_wanted.h"
 #include "coop_breach.h"
 #include "coop_decoy.h"
 #include "coop_style.h"
@@ -4134,6 +4135,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_track.inl"
 #include "coop_contract.inl"
 #include "coop_clean.inl"
+#include "coop_wanted.inl"
 #include "coop_breach.inl"
 #include "coop_decoy.inl"
 #include "coop_feel.inl"
@@ -6804,6 +6806,11 @@ void run(void*) {
     cleanScene.natives = {hasIsDead, has("GET_PED_SOURCE_OF_DEATH"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward, hasPedInCombat, has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("IS_PED_ARMED"),
                           has("DOES_ENTITY_HAVE_DRAWABLE"), hasHumanPed};
     if (cleanScene.steps.crashed(lastTrial)) set_status("Counting bodies was new when the game closed, so it is now off");
+    WantedWatch wantedWatch;
+    wantedWatch.load(coopIni);
+    wantedWatch.natives = {hasWantedLevel, has("GET_WANTED_SCORE"), has("IS_PED_A_PLAYER"), hasIsDead, has("GET_PED_SOURCE_OF_DEATH"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasPedInCombat,
+                           has("GET_PED_RELATIONSHIP_GROUP_HASH"), has("DOES_ENTITY_HAVE_DRAWABLE"), hasHumanPed, has("IS_PED_SHOOTING"), hasGetVehUsing && has("GET_PED_IN_VEHICLE_SEAT")};
+    wantedWatch.steps.crashed(lastTrial); // Only for the log, so nothing on screen.
     WheelSwap wheelSwap;
     wheelSwap.load(coopIni);
     wheelSwap.natives = {has("GET_PED_IN_VEHICLE_SEAT"), has("SET_PED_INTO_VEHICLE"), has("TASK_SHUFFLE_TO_NEXT_VEHICLE_SEAT"), has("GET_ENTITY_SPEED"), has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS"),
@@ -10310,6 +10317,7 @@ void run(void*) {
             if (!crew.toast.empty()) toast = {std::exchange(crew.toast, {}), tNow + 3500, crew.toastBad};
             HouseFrame at{f, extra(Extra::SafeHouse), extra(Extra::Season), menu.IsOpen(), trial.active(), hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0};
             cleanScene.update(extra(Extra::CleanScene), raid.startedMs != 0, f, marks, clones, crew, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
+            wantedWatch.update(f, split.live, at.wanted, tNow < suppressCrimeUntil, bystanders.sent, clones, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
             if (!cleanScene.toast.empty()) toast = {std::exchange(cleanScene.toast, {}), tNow + 3500, true};
             {
                 const bool counts = countdown.running(tNow);
