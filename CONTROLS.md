@@ -61,7 +61,8 @@ P1 plays with the game's normal camera and aim. P2 gets a camera behind the shou
 The game still draws one view per frame, so the two take turns. Each half updates at half the game's frame rate, so set VODKA's frame rate cap to 60. **Turn off Motion blur in VODKA**: it takes the switch between the two cameras for movement and smears both pictures. **Turn off Frame generation too.** It shows frames that belong to neither player, and split screen stops itself when it notices them. The mod keeps Frame Warp off by itself (**Keep Frame Warp off**).
 
 - **P2 auto aim**: off by default, so P2's shots go exactly where the crosshair is. P1 aims with the game's own controls: choose **Free Aim** under **Settings → Gameplay → Targeting** in the game to turn off its help.
-- **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail.
+- **Separate DLSS (test)**: gives each player's picture its own DLSS history, which removes most of the smearing. Fast people and cars can still leave a faint trail. It works with normal DLSS only, so leave Ray Reconstruction off.
+- Known problems, because the game keeps one set of data for both cameras: hair can float in P2's half, shadows look grainy, and brightness is shared, so one player indoors makes the other's half too bright. In F10, lower hair and ray-traced shadow settings help.
 - Each half shows its own player's health and ammo, and the wanted level. While P1 holds LB/L1 for the weapon wheel, P1's half shows the whole picture, smaller. The game's own messages at the edges are cut off in the first two layouts. **Whole picture** keeps them.
 
 It pauses for the menu, the phone, cutscenes, a shared vehicle and when P1 is down. The choices are saved as `split_screen`, `split_layout`, `split_minimap`, `split_mouse_speed`, `split_auto_aim`, `split_dlss` and `stop_frame_warp` in `coop.ini`.
