@@ -4193,6 +4193,8 @@ void test_getting_up() {
     Fall both;
     both.fall();
     expect(both.update(-1.0f, 50, 5000) == Do::Dies, "Nobody is left to come.");
+}
+
 void test_tackle() {
     using coop_tackle::Tackle;
     using Step = Tackle::Step;
@@ -4322,6 +4324,8 @@ void test_watched_calls() {
     const auto line = words(s, {5, 6, 7, 8}, {});
     expect(line.find("REPORT_CRIME 2, 64 bytes, P1 at 8:") != std::string::npos && line.find("1C=1.000") != std::string::npos && line.find("20=FFFFFFFF") != std::string::npos && line.find("P2") == std::string::npos,
            "The line says who is where.");
+}
+
 void test_three_pictures() {
     using namespace coop_triple;
     // What each half shows, in thirds of the way from a player's last picture to his new one, over two frames of the game.
