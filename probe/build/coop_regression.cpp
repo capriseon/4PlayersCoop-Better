@@ -1629,7 +1629,7 @@ void test_keyboard_traversal() {
     mock.tasks.clear();
     CloneInput q{};
     q.coverPressed = true;
-    g_engineCoverFails = false;
+    g_engineCoverFails = g_engineCoverWorks = 0;
     expect(tick(q, {0, 0, 1}, 0, 1, false, 40000) && c.cover.active && mock.tasks == Tasks{"cover"} &&
            std::fabs(mock.coverAt.y - 0.65f) < 0.001f && c.cover.into.y > 0.99f, "Q goes to the wall in front.");
     expect(tick(idle, {0, 0.6f, 1}, 0, 1, false, 40100) && tick(idle, {0, 0.6f, 1}, 0, 1, true, 41000) && c.cover.active,
@@ -1649,7 +1649,19 @@ void test_keyboard_traversal() {
     CloneInput jump{};
     jump.jumpPressed = true;
     expect(c.cover.active && !tick(jump, {0, 0.6f, 1}, 0, 1, false, 47000) && !c.cover.active, "Space leaves cover and jumps.");
-    tick(q, {0, 0, 1}, 0, 1, false, 48000);
+    // Along the wall.
+    tick(q, {0, 0, 1}, 0, 1, false, 47500);
+    const auto covers = std::count(mock.tasks.begin(), mock.tasks.end(), "cover");
+    expect(tick(idle, {0, 0.6f, 1}, 1, 0, true, 47600) && c.cover.active && c.cover.sliding && c.cover.manual && c.cover.slide.x > 0.9f && c.crouch.on, "Keys along the wall go along it, low.");
+    expect(tick(idle, {1.2f, 0.6f, 1}, 1, 0, true, 47700) && c.cover.active && std::fabs(c.coverPos.x - 1.2f) < 0.01f, "And the cover comes along.");
+    expect(tick(idle, {1.2f, 0.6f, 1}, 1, 0, false, 47800) && !c.cover.sliding && tick(idle, {1.2f, 0.6f, 1}, 1, 0, false, 48200) && !c.cover.manual &&
+           std::count(mock.tasks.begin(), mock.tasks.end(), "cover") == covers + 1, "Standing still again it is the game's own cover.");
+    mock.probesHit = false;
+    expect(tick(idle, {1.2f, 0.6f, 1}, 1, 0, true, 48400) && c.cover.atEdge && !c.cover.sliding && c.cover.active, "Where the wall ends he stops.");
+    mock.probesHit = true;
+    tick(q, {1.2f, 0.6f, 1}, 0, 1, false, 48900);
+    expect(!c.cover.active, "Q leaves.");
+    tick(q, {0, 0, 1}, 0, 1, false, 48950);
     expect(c.cover.active && !tick(idle, {60, 0, 1}, 0, 1, false, 49000) && !c.cover.active, "Being moved away drops cover.");
     expect(!tick(q, {0, -30, 1}, 0, 1, false, 50000) && !c.cover.active && c.notice == "No cover here",
            "Open ground says so instead of freezing the character.");
@@ -1830,9 +1842,11 @@ void test_keyboard_fallbacks() {
     };
     expect(cover(q, 70000) && !c.cover.manual && cover(idle, 70700) && !c.cover.manual && cover(idle, 70900) &&
            c.cover.manual && c.crouch.on, "Ignored cover turns into crouching at the wall.");
-    expect(cover(q, 72000) && !c.cover.active && !c.crouch.on && cover(q, 73000) && c.cover.manual,
-           "Q leaves it, and next time it starts at once.");
-    g_engineCoverFails = false;
+    expect(cover(q, 72000) && !c.cover.active && !c.crouch.on && cover(q, 73000) && !c.cover.manual,
+           "Q leaves it, and the next wall gets its chance again.");
+    g_engineCoverFails = 3, g_engineCoverWorks = 0;
+    expect(cover(q, 74000) && !c.cover.active && cover(q, 75000) && c.cover.manual, "Only when it never works is the game no longer asked.");
+    g_engineCoverFails = g_engineCoverWorks = 0;
     keyboardMock = nullptr;
 }
 
@@ -2263,6 +2277,7 @@ using Way = coop_scene::Mode;
         for (int i = 0; i < 60; ++i) calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear);
         const float before = calm.pitch;
         calm.kick(2.0f, 0.0f);
+        for (int i = 0; i < 6; ++i) calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear);
         const float up = calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear).forward.z;
         for (int i = 0; i < 90; ++i) calm.place({0, 0, 0}, false, true, 0.016f, 1.0f, 1.78f, clear);
         expect(up > std::sin(before) + 0.02f && calm.pitch > before && calm.pitch < before + 1.0f / kDegrees, "Recoil lifts the view and mostly settles again.");
@@ -4421,7 +4436,7 @@ int main(int argc, char** argv) {
            "A terminal creation failure must only retry creation.");
     shvi::ui::DrawList reticleList;
     coop_menu::Menu::AppendReticle(reticleList, 0.5f, 0.5f, {80, 235, 255, 235}, "P1");
-    expect(reticleList.size() == 5, "Reticle helper must emit 4 crosshair ticks and 1 label.");
+    expect(reticleList.size() == 7, "Three marks, a dark edge around each, and a label.");
     expect(std::string(weapon_display_name(0x298D4E30u)) == "Duke 556 (Carbine)" &&
            std::string(weapon_display_name(joaat("WEAPON_UNARMED"))) == "Unarmed",
            "Weapon display names must resolve real GTA VI weapons and unarmed.");
@@ -4490,5 +4505,8 @@ int main(int argc, char** argv) {
     test_things();
     test_steady_light();
     test_side_by_side();
+    test_p2_feel();
+    test_turns_that_slip();
+    test_one_punch();
     std::puts("All co-op regression checks passed.");
 }

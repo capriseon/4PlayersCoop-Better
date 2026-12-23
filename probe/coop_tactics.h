@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -66,6 +66,8 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"season", "Season", "Jobs carried, races, tracks and cars brought home add up. First to 15 points wins, and the loser drives", Place::Crew},
     {"hit_parts", "Hits count where they land (test)", "P2 shoots a leg: he goes down and limps. An arm: he loses his gun. The head: that was it", Place::Teamwork},
     {"steady_light", "Steady light (test)", "Shadows in corners and bounced light go on from the same player's last frame instead of starting over, so they no longer flicker", Place::Split},
+    {"p2_gun_sound", "P2's gun has punch", "Adds the low end and the tail that the game leaves out of anybody's shots but P1's", Place::Teamwork},
+    {"p2_quick_feet", "P2 starts and stops like P1 (test)", "He is on his way sooner and stands sooner after you let go of the keys", Place::Teamwork},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
@@ -217,7 +219,7 @@ struct Lure {
 // How close aiming looks, by the kind of gun, in degrees up and down.
 enum class Gun { Other, Rifle, Sniper };
 inline float aim_fov(Gun gun, float normal) { return gun == Gun::Sniper ? 20.0f : gun == Gun::Rifle ? 38.0f : normal; }
-inline float aim_distance(Gun gun) { return gun == Gun::Sniper ? 1.35f : 1.9f; }
+inline float aim_distance(Gun gun) { return gun == Gun::Sniper ? 1.35f : 1.97f; }
 
 // How far detail has to reach for something near P2 when the game measures from P1.
 inline int detail_reach(float toP1, float toP2, int now) {

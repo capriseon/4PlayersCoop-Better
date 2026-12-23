@@ -36,12 +36,12 @@ struct Recoil {
 };
 constexpr Recoil recoil(Gun g) {
     switch (g) {
-        case Gun::Pistol: return {0.95f, 0.30f, 0.45f, 0.9f, 0.10f, 0.030f};
-        case Gun::Smg: return {0.36f, 0.20f, 0.30f, 0.5f, 0.09f, 0.016f};
+        case Gun::Pistol: return {1.35f, 0.26f, 0.45f, 2.0f, 0.10f, 0.030f};
+        case Gun::Smg: return {0.42f, 0.20f, 0.30f, 0.8f, 0.09f, 0.016f};
         case Gun::Shotgun: return {2.60f, 0.70f, 1.30f, 2.6f, 0.36f, 0.090f};
         case Gun::Sniper: return {3.00f, 0.60f, 1.00f, 3.0f, 0.34f, 0.100f};
         case Gun::Heavy: return {0.55f, 0.34f, 0.50f, 0.8f, 0.17f, 0.030f};
-        default: return {0.50f, 0.24f, 0.40f, 0.7f, 0.12f, 0.024f};
+        default: return {0.58f, 0.24f, 0.40f, 1.0f, 0.12f, 0.024f};
     }
 }
 

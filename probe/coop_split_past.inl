@@ -45,8 +45,16 @@ struct Note {
 };
 struct Pair {
     std::array<const void*, 2> at{};              // Written by P1's frames, by P2's. Twice the same when it is one picture.
-    std::array<Com<ID3D12Resource>, 2> kept;      // Each player's last one.
-    std::array<std::uint64_t, 2> fullAt{};
+    Com<ID3D12Resource> kept;                     // The last one of whoever did not draw the latest frame.
+    int whose = -1;
+    std::uint64_t keptAt = 0, usedAt = 0;
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+};
+// To trade the picture just written for the one that was kept, a third is needed. One of each kind does for all pairs.
+struct Spare {
+    Shape shape;
+    Com<ID3D12Resource> at;
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     std::uint64_t usedAt = 0;
 };
 std::atomic<bool> wanted{false}, watching{false};
@@ -63,6 +71,10 @@ std::mutex mutex;
 std::unordered_map<const void*, std::vector<Note>> open; // By list, until it is sent.
 Finder finder;
 std::vector<Pair> pairs;
+std::vector<Spare> spares;
+int noRoom = 0; // Pictures that did not fit, in the latest frame.
+int slipped = 0, twoAtOnce = 0, empties = 0, lost = 0, tellings = 0;
+std::uint64_t toldAt = 0;
 bool off = false, saidStep = false, deaf = false;
 std::uint32_t outWidth = 1920, outHeight = 1080;
 // Shadow maps and the like are square and belong to the world. Some are only drawn again every few frames, around the
@@ -250,9 +262,11 @@ void detach() {
 
 void forget(Graphics& g) {
     for (auto& pair : pairs)
-        for (auto& kept : pair.kept)
-            if (kept.get()) g.retired.emplace_back(g.fenceLast + 1, std::move(kept));
+        if (pair.kept.get()) g.retired.emplace_back(g.fenceLast + 1, std::move(pair.kept));
+    for (auto& spare : spares)
+        if (spare.at.get()) g.retired.emplace_back(g.fenceLast + 1, std::move(spare.at));
     pairs.clear();
+    spares.clear();
     bytes = 0;
 }
 
@@ -299,6 +313,14 @@ void turn(void* list7, ID3D12Resource* picture, UINT32 from, UINT32 to) {
     nextBarrier(list7, 1, &group);
 }
 
+void ready(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, D3D12_RESOURCE_STATES& state, D3D12_RESOURCE_STATES want) {
+    if (state == want) return;
+    D3D12_RESOURCE_BARRIER b{};
+    b.Transition = {picture, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, state, want};
+    list->ResourceBarrier(1, &b);
+    state = want;
+}
+
 // A frame of `eye`'s is about to be shown: everything it drew has been sent, and nothing of the next one has.
 void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t width, std::uint32_t height) {
     ++presents;
@@ -343,7 +365,8 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         open.clear();
         calm = most = 0;
     }
-    finder.end(eye);
+    const auto turned = finder.end(eye);
+    slipped += turned == Finder::Turn::Slipped, twoAtOnce += turned == Finder::Turn::Two, empties += turned == Finder::Turn::Nothing;
     if (scaledFor >= 0) {
         (scaledFor == eye ? inStep : outOfStep) += 1;
         scaledPart += sent ? static_cast<double>(scaledAt) / sent : 0.0;
@@ -386,16 +409,19 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
                 p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.steady ? " kept" : p.partner ? " paired" : "", p.shown ? " shown" : p.whole ? "" : " in parts");
         }
     }
-    // When many of them stop matching at once, a turn was skipped. The camera then has to go back as well.
-    calm = found && found * 4 >= most * 3 ? calm + 1 : 0;
-    most = calm ? std::max(most, found) : 0;
+    // Some come and go with what is on the screen: water, smoke, a blurred background. Most of them gone at once is
+    // something else, and the camera then has to go back as well.
+    calm = found && found * 2 >= most ? calm + 1 : 0;
+    most = calm ? std::max(found, most - (presents % 8 == 0 ? 1 : 0)) : 0;
     // Without the upscaler there is nothing to tell by, and the order is taken as it seems.
     const bool aligned = inStep + outOfStep < 15 || inStep > outOfStep * 4;
     if (!aligned && !std::exchange(saidStep, true)) log("split screen: separate shadows wait, a frame is not over when it is shown (%d, %d)", inStep, outOfStep);
     if (cameraTrust.load() < -60 && GetTickCount64() >= cameraAgainMs.load()) cameraTrust = 0;
     const bool work = aligned && calm > 20 && cameraTrust.load() > -60;
     if (work && !ownCamera.exchange(true)) log("split screen: first use of each player's own last frame (%d pictures)", found);
-    if (!work) ownCamera = false;
+    if (!work && ownCamera.exchange(false)) {
+        if (++lost <= 40) log("split screen: each player's own last frame has to be found again (%d pictures, calm %d, %d in step and %d not, trust %d)", found, calm, inStep, outOfStep, cameraTrust.load());
+    }
     if (ownCamera.load()) {
         void* list7 = nullptr;
         if (SUCCEEDED(list->QueryInterface(kList7, &list7)) && list7) {
@@ -406,50 +432,84 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
                 g.queue->Wait(q.fence.get(), q.last);
                 q.behind = true;
             }
+            noRoom = 0;
             for (auto& p : finder.pictures()) {
                 if (!p.written || !reachable(p.layout) || (!p.steady && (p.side != eye || !p.partner))) continue;
                 const std::array<const void*, 2> at{p.steady ? p.at : eye ? p.partner : p.at, p.steady ? p.at : eye ? p.at : p.partner};
-                auto pair = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& x) { return x.at == at; });
+                auto pair = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& x) { return x.at == at || (x.at[0] == at[1] && x.at[1] == at[0]); });
                 if (pair == pairs.end()) {
                     Pair made;
                     made.at = at;
-                    if (pairs.size() >= 128 || !make_kept(g.device.get(), p, made.kept[0]) || !make_kept(g.device.get(), p, made.kept[1])) continue;
+                    if (pairs.size() >= 128 || !make_kept(g.device.get(), p, made.kept)) {
+                        ++noRoom;
+                        continue;
+                    }
                     pairs.push_back(std::move(made));
                     pair = std::prev(pairs.end());
                 }
-                pair->usedAt = presents;
+                pair->at = at; // They change owners when a turn slips.
+                auto spare = std::find_if(spares.begin(), spares.end(), [&](const Spare& x) { return x.shape == p.shape; });
+                if (spare == spares.end()) {
+                    Spare made;
+                    made.shape = p.shape;
+                    if (!make_kept(g.device.get(), p, made.at)) {
+                        ++noRoom;
+                        continue;
+                    }
+                    spares.push_back(std::move(made));
+                    spare = std::prev(spares.end());
+                }
+                pair->usedAt = spare->usedAt = presents;
                 auto* picture = static_cast<ID3D12Resource*>(const_cast<void*>(p.at));
-                const auto mine = static_cast<std::size_t>(eye), other = static_cast<std::size_t>(1 - eye);
                 turn(list7, picture, p.layout, kLayoutCopySource);
-                list->CopyResource(pair->kept[mine].get(), picture);
-                pair->fullAt[mine] = presents;
-                if (over && pair->fullAt[other] && presents - pair->fullAt[other] <= 3) {
+                ready(list, spare->at.get(), spare->state, D3D12_RESOURCE_STATE_COPY_DEST);
+                list->CopyResource(spare->at.get(), picture);
+                if (over && pair->whose == 1 - eye && presents - pair->keptAt <= 3) {
                     turn(list7, picture, kLayoutCopySource, kLayoutCopyDest);
-                    list->CopyResource(picture, pair->kept[other].get());
+                    ready(list, pair->kept.get(), pair->state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    list->CopyResource(picture, pair->kept.get());
                     turn(list7, picture, kLayoutCopyDest, p.layout);
                 } else {
                     turn(list7, picture, kLayoutCopySource, p.layout);
                 }
+                std::swap(pair->kept, spare->at);
+                std::swap(pair->state, spare->state);
+                pair->whose = eye;
+                pair->keptAt = presents;
                 copiesOut = true;
                 ++copied;
             }
             static_cast<IUnknown*>(list7)->Release();
             handed = over;
         }
-        if (++ran == 600) log("split screen: each player's own last frame: %d pictures handed over in %d frames, %llu MB, %zu other queues", copied, ran, bytes >> 20, queues.size());
+        if (++ran == 600) log("split screen: each player's own last frame: %d pictures handed over in %d frames, %llu MB, %zu other queues, %d did not fit", copied, ran, bytes >> 20, queues.size(), noRoom);
     }
+    if (presents - toldAt >= 3600) {
+        if (toldAt && ++tellings <= 40)
+            log("split screen: turns: %d slipped, %d came as two at once, %d empty, found again %d times; %zu pictures, %llu MB, %d did not fit", slipped, twoAtOnce, empties, lost, pairs.size(), bytes >> 20, noRoom);
+        toldAt = presents;
+    }
+    const auto let_go = [&](Com<ID3D12Resource>& kept) {
+        if (!kept.get()) return;
+        auto desc = kept->GetDesc();
+        bytes -= std::min<std::uint64_t>(bytes, g.device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes);
+        g.retired.emplace_back(g.fenceLast + 1, std::move(kept));
+    };
     for (auto it = pairs.begin(); it != pairs.end();) {
         if (presents - it->usedAt < 30) {
             ++it;
             continue;
         }
-        for (auto& kept : it->kept) {
-            if (!kept.get()) continue;
-            auto desc = kept->GetDesc();
-            bytes -= std::min<std::uint64_t>(bytes, g.device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes);
-            g.retired.emplace_back(g.fenceLast + 1, std::move(kept));
-        }
+        let_go(it->kept);
         it = pairs.erase(it);
+    }
+    for (auto it = spares.begin(); it != spares.end();) {
+        if (presents - it->usedAt < 30) {
+            ++it;
+            continue;
+        }
+        let_go(it->at);
+        it = spares.erase(it);
     }
     finder.begin();
     if (open.size() > 4096) open.clear(); // Lists that were never sent.

@@ -22,8 +22,19 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-// This time only what asks where the viewer is, a little around each place.
-inline constexpr std::array<Piece, 0> wanted{};
+// This time how the game is asked to throw one punch, to block, to grab somebody and to get behind a wall. Their arguments
+// come in a block of memory whose layout nobody has written down.
+inline constexpr std::array<Piece, 9> wanted{{
+    {0x44C7610, 2},  // TASK_MELEE
+    {0x44C7DD0, 2},  // TASK_PUT_PED_DIRECTLY_INTO_MELEE
+    {0x44C67F0, 2},  // TASK_GRAPPLE
+    {0x4BD9C20, 2},  // _SET_PED_MELEE_ACTION
+    {0x4BF9EF0, 2},  // TASK_ENTER_COVER
+    {0x44C7CF0, 2},  // TASK_PUT_PED_DIRECTLY_INTO_COVER
+    {0x4BD1300, 1},  // IS_PED_PERFORMING_MELEE_ACTION
+    {0x4BD06E0, 1},  // IS_PED_GOING_INTO_COVER
+    {0x4BCFC10, 1},  // IS_PED_AIMING_FROM_COVER
+}};
 // And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
 // that go to it.
 struct Sought {
@@ -31,9 +42,7 @@ struct Sought {
     bool calls;     // `what` is a function.
     int most;       // How many of the functions that use it go to the log as code. The rest only by address.
 };
-inline constexpr std::array<Sought, 1> sought{{
-    {0x4F2B0E0, true, 300},
-}};
+inline constexpr std::array<Sought, 0> sought{};
 
 inline std::string base64(const std::uint8_t* data, std::size_t size) {
     static constexpr char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -67,7 +76,7 @@ public:
         for (const auto& p : wanted) waiting_.push_back(p);
         // Where the code is: everything the game's own table of functions speaks of.
         Entry one{}, last{};
-        if (entries_ && peek(table_, &one, sizeof(one)) && peek(table_ + (entries_ - 1) * sizeof(Entry), &last, sizeof(last)) && one.begin < last.end && last.end < nt.OptionalHeader.SizeOfImage)
+        if (!sought.empty() && entries_ && peek(table_, &one, sizeof(one)) && peek(table_ + (entries_ - 1) * sizeof(Entry), &last, sizeof(last)) && one.begin < last.end && last.end < nt.OptionalHeader.SizeOfImage)
             searchAt_ = one.begin, searchEnd_ = last.end;
     }
     void first(Piece p) { waiting_.push_front(p); }

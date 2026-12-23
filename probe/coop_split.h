@@ -196,12 +196,14 @@ struct View {
 // P2's own third-person camera, turned with the mouse.
 struct FollowCamera {
     static constexpr float kRadiansPerPixel = 0.0022f;
-    static constexpr float kAimFov = 46.0f;
+    static constexpr float kAimFov = 43.5f; // P1's own, measured next to each other.
     static constexpr float kMinPitch = -1.15f, kMaxPitch = 0.95f;
 
     float yaw = 0.0f, pitch = -0.12f;
     float distance = 0.0f, shoulder = 0.45f, fov = 55.0f, lift = 0.62f;
-    float kickUp = 0.0f, kickSide = 0.0f;
+    float kickStays = 0.0f; // What of the shots is not taken back.
+    static constexpr float kKick = 10.0f; // P1's camera is furthest up a tenth of a second after the shot, not at once.
+    coop_feel::Spring kickUp, kickSide;
     // The lens, how far back, which side and how high. All of them springs with the same pull, so that going in to aim
     // starts softly and is one movement.
     coop_feel::Spring zoom, back, across, up;
@@ -210,7 +212,7 @@ struct FollowCamera {
     float speed = 0.0f; // Of the vehicle, in metres per second. Going fast widens the view.
     float idle = 0.0f; // Seconds since the mouse last moved.
     float slower = 1.0f; // The mouse, while aiming.
-    float aimFov = kAimFov, aimDistance = 1.9f; // By weapon: a sniper rifle looks closer.
+    float aimFov = kAimFov, aimDistance = 1.97f; // By weapon: a sniper rifle looks closer.
     float side = 1.0f;     // Which shoulder. -1 is the left one.
     float drop = 0.0f;     // Lower while crouching.
     float normal = 55.0f;  // The lens when nothing special goes on.
@@ -238,8 +240,9 @@ struct FollowCamera {
 
     // A shot pushes the view up and a little to the side. It comes most of the way back by itself.
     void kick(float degrees, float sideways) {
-        kickUp += degrees / kDegrees;
-        kickSide += sideways / kDegrees;
+        kickUp.push(degrees * 0.85f * kKick * 2.7183f / kDegrees); // As far up as asked for.
+        kickSide.push(sideways * kKick * 2.7183f / kDegrees);
+        kickStays += degrees * 0.22f / kDegrees;
     }
 
     // While driving, swing back behind the vehicle once the mouse rests.
@@ -256,12 +259,12 @@ struct FollowCamera {
         // A truck needs more room than a car, or its roof is all there is to see.
         const float bigger = std::clamp((length - kCarLength) * 0.7f + (height - kCarHeight) * 1.8f, -1.6f, 7.0f);
         const float over = std::clamp(roof, 0.45f, 2.6f) - kCarRoof;
-        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 3.3f;
-        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.55f : 0.45f) * side;
+        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 2.8f;
+        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.49f : 0.46f) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
         const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        const float pull = aiming ? (vehicle ? 10.0f : 14.0f) : 10.5f; // Going in is a little faster than coming out.
-        const float wantLift = vehicle ? (aiming ? 1.5f : 1.15f) + over : 0.62f - drop; // Over the roof to aim.
+        const float pull = aiming ? (vehicle ? 10.0f : 11.0f) : 8.2f; // As P1's does, going in and coming out.
+        const float wantLift = vehicle ? (aiming ? 1.5f : 1.15f) + over : (aiming ? 0.52f : 0.62f) - drop; // Over the roof to aim.
         lift = placed ? up.step(wantLift, 11.0f, 1.0f, dt) : (up = {wantLift, 0.0f}).at;
         const Point3 target{at.x, at.y, at.z + lift};
         const float jump = std::hypot(target.x - anchor.x, target.y - anchor.y);
@@ -278,14 +281,14 @@ struct FollowCamera {
         anchor.y = target.y;
         anchor.z += (target.z - anchor.z) * (1.0f - std::exp(-16.0f * dt));
         shoulder = across.step(wantShoulder, pull, 1.0f, dt);
-        fov = std::clamp(zoom.step(wantFov, pull, aiming ? 0.88f : 1.0f, dt), 10.0f, 110.0f);
+        fov = std::clamp(zoom.step(wantFov, pull, 1.0f, dt), 10.0f, 110.0f);
         const float reach = std::max(back.step(wantDistance, pull, 1.0f, dt), 0.35f);
 
         const float recover = 1.0f - std::exp(-11.0f * dt);
-        pitch = std::clamp(pitch + kickUp * recover * 0.25f, kMinPitch, kMaxPitch); // A quarter stays: hold it down yourself.
-        kickUp -= kickUp * recover;
-        kickSide -= kickSide * recover;
-        View view = View::from_angles(anchor, yaw + kickSide + extra.yaw + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + kickUp + extra.pitch, kMinPitch, kMaxPitch),
+        pitch = std::clamp(pitch + kickStays * recover, kMinPitch, kMaxPitch); // Hold it down yourself.
+        kickStays -= kickStays * recover;
+        const float upwards = kickUp.step(0.0f, kKick, 1.0f, dt), sidewards = kickSide.step(0.0f, kKick, 1.0f, dt);
+        View view = View::from_angles(anchor, yaw + sidewards + extra.yaw + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + upwards + extra.pitch, kMinPitch, kMaxPitch),
                                       widen(std::clamp(fov + extra.lens, 10.0f, 110.0f), widening), aspect);
         const auto spot = [&](float back) {
             return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
@@ -616,6 +619,8 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 void OwnLighting(bool on);
 // But not while each player has his own last frame to go on from (coop_steady_light.h).
 void SteadyLight(bool on);
+// The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
+bool GunPunch(coop_feel::Gun gun, float loud, float pan);
 // Where the game's code is loaded. 0 before the first split.
 std::uintptr_t GameImage();
 // Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.

@@ -90,7 +90,34 @@ public:
     }
 
     // A frame of `player`'s is complete.
-    void end(int player) {
+    // Now and then the turns slip: a frame is drawn and never shown, or a player gets two in a row. Then the two pictures
+    // of a pair change owners, or both are written at once. That is plain to see, and nothing has to be learned again.
+    enum class Turn { Fine, Slipped, Two, Nothing };
+    Turn end(int player) {
+        int pairsOf = 0, right = 0, wrong = 0;
+        for (const auto& p : pictures_) {
+            if (!p.partner || p.side < 0) continue;
+            ++pairsOf;
+            if (p.written) (p.side == (player & 1) ? right : wrong) += 1;
+        }
+        pairsOf /= 2;
+        Turn turn = Turn::Fine;
+        if (pairsOf >= 4) {
+            const bool most = right * 4 >= pairsOf * 3, other = wrong * 4 >= pairsOf * 3;
+            turn = most && other ? Turn::Two : other && right * 4 <= pairsOf ? Turn::Slipped : !right && !wrong ? Turn::Nothing : Turn::Fine;
+        }
+        if (turn == Turn::Two || turn == Turn::Nothing) { // Tells nothing about whose they are.
+            count_ = 0;
+            return turn;
+        }
+        if (turn == Turn::Slipped) {
+            constexpr std::uint32_t all = (1u << kWindow) - 1;
+            for (auto& p : pictures_) {
+                if (!p.partner || p.side < 0) continue;
+                p.side = 1 - p.side;
+                p.writes = (p.side ? players_ : ~players_) & all;
+            }
+        }
         players_ = players_ << 1 | static_cast<std::uint32_t>(player & 1);
         ++frames_;
         count_ = 0;
@@ -114,6 +141,7 @@ public:
         pictures_.erase(std::remove_if(pictures_.begin(), pictures_.end(), [](const Picture& p) { return p.unwritten > 3; }), pictures_.end());
         changed |= pictures_.size() != before;
         if (changed) pair_up();
+        return turn;
     }
     // After `end` and whatever was done with the frame's pictures.
     void begin() {

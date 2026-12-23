@@ -236,6 +236,21 @@ struct Cover {
     float startDistance = 0.0f;
     Point into{};      // Unit direction from the character to the wall.
     std::uint64_t enteredMs = 0, awaySinceMs = 0;
+    // Along the wall, crouched. The game's own cover does not go anywhere, so it rests meanwhile.
+    bool sliding = false, slid = false, atEdge = false;
+    Point slide{};             // Which way he goes.
+    int lean = 0;              // Out to the side to shoot, while he aims: -1 left, 1 right.
+    std::uint64_t restMs = 0, probeMs = 0, leanMs = 0;
+
+    // To the right of somebody who faces the wall.
+    Point side() const { return {into.y, -into.x}; }
+    // Keys that point along the wall: -1 to the left, 1 to the right.
+    int along(Point move) const {
+        const float length = std::hypot(move.x, move.y);
+        if (length < 0.15f) return 0;
+        const float part = (move.x * side().x + move.y * side().y) / length;
+        return part > 0.62f ? 1 : part < -0.62f ? -1 : 0;
+    }
 
     void enter(Point wall, std::uint64_t now) {
         *this = {};
@@ -244,15 +259,50 @@ struct Cover {
         enteredMs = now;
     }
 
-    // Holding a key toward the wall stays in cover. Any other direction leaves it.
+    // Keys away from the wall leave it.
     bool wants_out(Point move, std::uint64_t now) {
         const float length = std::hypot(move.x, move.y);
-        if (length < 0.15f || (move.x * into.x + move.y * into.y) / length > 0.5f) {
+        if (length < 0.15f || (move.x * into.x + move.y * into.y) / length > -0.45f) {
             awaySinceMs = 0;
             return false;
         }
         if (!awaySinceMs) awaySinceMs = now;
         return now - awaySinceMs >= 150 && now - enteredMs >= 400;
+    }
+};
+
+// The first and the last steps. P1 is on his way a fifth of a second after the stick moves, and stands after half a
+// metre. A character with an order to walk took twice as long for the one and three times as far for the other. This
+// says how fast he should go in those moments; at any other time he is left alone.
+struct Footwork {
+    static constexpr std::uint64_t kStartMs = 320, kStopMs = 520;
+    std::uint64_t startMs = 0, stopMs = 0;
+    float speed0 = 0.0f, dx = 0.0f, dy = 0.0f;
+
+    void starts(std::uint64_t now) { startMs = now, stopMs = 0; }
+    // `vx`, `vy`: how he moves right now.
+    void stops(float vx, float vy, std::uint64_t now) {
+        startMs = 0;
+        const float v = std::hypot(vx, vy);
+        if (!(v > 0.9f) || v > 9.0f) return;
+        stopMs = now, speed0 = v, dx = vx / v, dy = vy / v;
+    }
+    void forget() { *this = {}; }
+    // Metres per second to help him along with, 0 for nothing. `now_` is how fast he is, `most` how fast he may be.
+    float start(float is, float most, std::uint64_t now) {
+        if (!startMs) return 0.0f;
+        const auto t = now - startMs;
+        if (t >= kStartMs) return startMs = 0, 0.0f;
+        const float want = std::min(0.8f + 5.0f * static_cast<float>(t) / 1000.0f, most);
+        return is < want ? want : 0.0f;
+    }
+    // At most this fast. Negative: he may do as he likes.
+    float stop(float is, std::uint64_t now) {
+        if (!stopMs) return -1.0f;
+        const auto t = now - stopMs;
+        if (t >= kStopMs) return stopMs = 0, -1.0f;
+        const float want = speed0 * std::exp(-static_cast<float>(t) / 145.0f);
+        return is > want + 0.15f ? want : -1.0f;
     }
 };
 
