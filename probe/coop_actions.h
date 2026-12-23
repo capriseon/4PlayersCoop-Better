@@ -71,14 +71,15 @@ struct Tackle {
 // The game keeps the world solid and moving around P1. Far from him a teammate stops dead unless the
 // mod asks for the ground around that teammate as well.
 struct FarAway {
-    static constexpr float kFar = 90.0f, kNear = 70.0f, kPull = 120.0f; // Metres. Pull: when T works from inside a car.
+    static constexpr float kFar = 30.0f, kNear = 22.0f, kPull = 120.0f; // Metres. Pull: when T works from inside a car.
     bool far = false;
     std::uint64_t stuckSinceMs = 0, askedMs = 0, wokenMs = 0;
     int logged = 0; // The last 100 m that went into the log.
 
-    bool update(float distance) {
+    // From 30 m on the game lets people and cars around P2 fall asleep (seen on 23 December), a car even sooner.
+    bool update(float distance, bool drives = false) {
         if (!std::isfinite(distance)) return far;
-        far = distance > (far ? kNear : kFar);
+        far = distance > (far ? kNear : kFar) * (drives ? 0.5f : 1.0f);
         if (!far) *this = {};
         return far;
     }

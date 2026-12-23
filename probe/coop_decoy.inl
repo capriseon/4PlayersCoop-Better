@@ -105,7 +105,7 @@ private:
     }
     // The car beside him, or the one he looks at.
     Ref find(const Frame& f, bool alarms, bool engines, float& away) const {
-        std::array<Ref, 128> cars{};
+        std::array<Ref, 256> cars{};
         const int n = std::clamp(shvi::world_get_all(SHVI_ENTITY_VEHICLE, cars.data(), static_cast<int>(cars.size())), 0, static_cast<int>(cars.size()));
         Ref best{};
         float rank = 1e9f;

@@ -18,6 +18,7 @@ struct ContractFrame {
 class Contracts {
     friend class Guards; // Both ask who belongs to a gang.
     friend class CleanScene;
+    friend class Crimes;
     friend class WantedWatch;
 public:
     ContractNatives natives{};
@@ -152,7 +153,7 @@ private:
     void people(const ContractFrame& f, const std::vector<CloneSlot>& clones, House& house) {
         const auto& c = f.crew;
         const Ref p2 = c.p2 ? c.p2->actor : Ref{};
-        std::array<Ref, 160> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         std::vector<coop_contract::Spot> guards;
         int looks = 0, guns = 0;

@@ -3,8 +3,8 @@
 // whoever is armed defends himself. Only people who can notice it, and only while he really points a gun at them.
 class Presence {
 public:
-    static constexpr float kReach = 22.0f;
-    static constexpr std::uint64_t kStareMs = 450, kLetGoMs = 900, kForgetMs = 20000;
+    static constexpr float kReach = 28.0f;
+    static constexpr std::uint64_t kStareMs = 300, kLetGoMs = 900, kForgetMs = 20000;
     struct Natives {
         bool handsUp = false, flee = false, fight = false, fleeing = false, combat = false, sight = false, forward = false, human = false, mission = false, scenario = false, clear = false;
         bool any() const { return handsUp || flee || fight; }
@@ -13,7 +13,8 @@ public:
     // P2 points at `at` from `from`. `aimed` is who is right under the crosshair, if anybody.
     template <typename Begin>
     void aim(bool pointing, Ref p2, Vec3 from, float fx, float fy, Ref aimed, Ref player, const std::vector<CloneSlot>& clones,
-             const Holdups& holdups, bool hasIsDead, std::uint64_t now, const Begin& begin) {
+             const Holdups& holdups, bool hasIsDead, bool riding, std::uint64_t now, const Begin& begin) {
+        riding_ = riding;
         if (now < nextMs_ || !natives.any() || !finite(from)) return;
         nextMs_ = now + 150;
         for (auto& p : people_) p.seen = false;
@@ -53,6 +54,8 @@ public:
         if (!witnesses_.empty()) heardMs_ = now + 2000;
     }
 
+    bool threatened = false; // Since the last look: somebody had P2's gun in his face.
+
 private:
     enum class Done { Nothing, HandsUp, Runs, Fights };
     struct Person {
@@ -85,11 +88,12 @@ private:
             p.done = Done::Runs; // Busy with something of his own.
             return;
         }
-        if (natives.sight && !A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(p.who, p2, true, true)) {
+        if (natives.sight && !riding_ && !A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(p.who, p2, true, true)) {
             p.sinceMs = now;
             return;
         }
         (void)from;
+        threatened = true;
         begin();
         if (!holdups.scared(p.who, p2, player)) {
             p.done = Done::Fights;
@@ -141,4 +145,5 @@ private:
     std::vector<Ref> witnesses_;
     std::uint64_t nextMs_ = 0, heardMs_ = 0;
     int lines_ = 0, shotLines_ = 0;
+    bool riding_ = false; // His own car stands between the two.
 };

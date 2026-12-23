@@ -11,6 +11,7 @@
 #include "coop_crew.h"
 #include "coop_house.h"
 #include "coop_notice.h"
+#include "coop_crime.h"
 #include "coop_hits.h"
 #include "coop_quality.h"
 #include "coop_wheel.h"
@@ -430,6 +431,7 @@ struct CloneSlot {
     int lastDriveAction = -1;
     float currentSteerBias = 0.0f;
     coop_driving::Wheel wheel{};
+    coop_driving::Stall stall{};
     coop_driving::SteerStudy steerStudy{};
     float carBase = 2.8f, lastCarHeading = 0.0f, carTurning = NAN, gasSeconds = 0.0f;
     std::uint64_t carHeadingMs = 0, steerSaidMs = 0;
@@ -3312,7 +3314,7 @@ bool is_valid_combat_target(Ref target, Ref self, Vec3 selfPos, float maxRange,
 }
 
 std::vector<Ref> combat_candidates(Ref player, const std::vector<CloneSlot>& clones, bool friendlyFireEnabled) {
-    std::vector<Ref> peds(128);
+    std::vector<Ref> peds(384); // All of them. The first 128 are mostly around P1, and whoever stood near a P2 far away was left out.
     const int count = shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size()));
     peds.resize(std::clamp(count, 0, static_cast<int>(peds.size())));
     if (friendlyFireEnabled) {
@@ -4354,6 +4356,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_decoy.inl"
 #include "coop_feel.inl"
 #include "coop_notice.inl"
+#include "coop_crime.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref anchor, Vec3 dest, float pace) {
@@ -4430,6 +4433,15 @@ void append_job_card(shvi::ui::DrawList& out, const coop_crew::Job::Result& r, c
 }
 
 // Marked enemies, through walls: yellow until they notice someone, then red.
+// Whoever is on the phone with the police because of P2.
+void append_caller(shvi::ui::DrawList& out, Ref who, std::uint64_t now) {
+    if (!valid(who) || !A::DOES_ENTITY_EXIST(who)) return;
+    const Vec3 at = A::GET_ENTITY_COORDS(who, true);
+    float sx = 0.0f, sy = 0.0f;
+    if (!finite(at) || !screen_coord(Vec3{at.x, at.y, at.z + 1.2f}, shvi_p2u(&sx), shvi_p2u(&sy)) || !dispatched() || !(sx > 0.02f && sx < 0.98f && sy > 0.05f && sy < 0.97f)) return;
+    coop_style::Painter{out, 0.75f + 0.25f * std::sin(static_cast<float>(now % 6283) * 0.006f)}.pill("Calling the police", sx, sy - 0.02f, 0.25f, coop_style::bad);
+}
+
 void append_marks(shvi::ui::DrawList& out, const coop_marks::Board& board, float summaryTop = 0.045f) {
     using namespace shvi::ui;
     if (board.marks().empty()) return;
@@ -5611,6 +5623,33 @@ struct DetailKeeper {
         if (loaded(p2)) looks(p2, on ? 12.0f : 1.0f);
         if (!on) looksMs = UINT64_MAX;
     }
+    // The same for the people next to P2, a few at a time and the nearest first: his half is the one that is always far
+    // from where the game looks.
+    std::uint64_t peopleMs = 0;
+    int peopleTold = 0;
+    void people(Vec3 at, bool hasIsDead, std::uint64_t now) {
+        if (!natives.looks || !natives.drawable || now < peopleMs || !finite(at)) return;
+        peopleMs = now + 1000;
+        std::vector<std::pair<float, Ref>> near;
+        for (const Ref who : around) {
+            if (!valid(who) || !A::DOES_ENTITY_EXIST(who)) continue;
+            const Vec3 there = A::GET_ENTITY_COORDS(who, true);
+            if (finite(there) && dist_sq(there, at) < 40.0f * 40.0f) near.push_back({dist_sq(there, at), who});
+        }
+        std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        int done = 0;
+        for (const auto& [away, who] : near) {
+            if (done >= 12) break;
+            if ((hasIsDead && A::IS_ENTITY_DEAD(who)) || !A::DOES_ENTITY_HAVE_DRAWABLE(who)) continue;
+            looks(who, 6.0f);
+            ++done;
+        }
+        if (done && peopleTold++ < 3) {
+            char line[96];
+            std::snprintf(line, sizeof(line), "story_probe: %d of %zu people near P2 keep their detail further", done, near.size());
+            shvi::api()->log(line);
+        }
+    }
     std::uint64_t nextMs = 0;
     bool areaSet = false, told = false;
     std::vector<Ref> around; // People near P2.
@@ -5633,7 +5672,7 @@ struct DetailKeeper {
         around.clear();
         int changed = 0, first = 0, wanted = 0;
         const auto care = [&](std::uint32_t kind, float radius) {
-            std::array<Ref, 128> things{};
+            std::array<Ref, 384> things{};
             const int count = std::clamp(shvi::world_get_all(kind, things.data(), static_cast<int>(things.size())), 0, static_cast<int>(things.size()));
             for (int i = 0; i < count; ++i) {
                 const Ref thing = things[i];
@@ -6571,7 +6610,7 @@ void run(void*) {
     const bool hasVehTempAction = has("TASK_VEHICLE_TEMP_ACTION");
     const bool hasSteerBias     = has("SET_VEHICLE_STEER_BIAS");
     const bool hasVehicleControlFloat = has("_0x67ECBD982B3D09A5");
-    [[maybe_unused]] const bool hasVehFwdSpeed   = has("SET_VEHICLE_FORWARD_SPEED");
+    const bool hasVehFwdSpeed   = has("SET_VEHICLE_FORWARD_SPEED");
     const bool hasGetSeat       = has("GET_PED_IN_VEHICLE_SEAT");
     const bool hasSeatFree      = has("IS_VEHICLE_SEAT_FREE");
     const bool hasMaxPass       = has("GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS");
@@ -6721,8 +6760,15 @@ void run(void*) {
     CoopCamera coopCam;
     coopCam.supported = hasCamCoord && hasGameplayView && api->native_exists(kPublishCoopView);
 
+    FirstSteps farSteps;
+    farSteps.load(coopIni, {"faces_people", "far_focus"});
+    const bool hasFocus = has("SET_FOCUS_POS_AND_VEL") && has("CLEAR_FOCUS");
+    bool focusSet = false;
+    std::uint64_t focusMs = 0, focusOffMs = 0, p1NoGroundMs = 0;
+    int focusTold = 0;
     const auto end_split = [&] {
         g_frameView.reset();
+        if (std::exchange(focusSet, false)) A::CLEAR_FOCUS();
         split.live = false;
         if (!std::exchange(split.running, false)) return;
         coop_split::Sharpen(false);
@@ -7037,6 +7083,12 @@ void run(void*) {
     presence.natives = {has("TASK_HANDS_UP"), has("TASK_FLEE_PED"), hasCombatPed, hasFleeing, hasPedInCombat, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), hasForward,
                         hasHumanPed, hasMissionCheck, has("IS_PED_USING_ANY_SCENARIO"), hasClearTask};
     bool noticedTried = false;
+    Crimes crimes;
+    crimes.load(coopIni);
+    crimes.natives = {has("VI_RAISE_PLAYER_WANTED_LEVEL"), hasWantedLevel, has("TASK_FLEE_PED"), hasFleeing, hasPedInCombat, hasCombatPed, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("GET_PED_RELATIONSHIP_GROUP_HASH"),
+                      has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed};
+    if (farSteps.crashed(lastTrial)) set_status("Something for when you are far apart was new when the game closed, so it is now off");
+    if (crimes.steps.crashed(lastTrial)) set_status("People reporting P2 was new when the game closed, so that part is now off");
     Bystanders bystanders;
     bystanders.load(coopIni);
     if (bystanders.steps.crashed(lastTrial)) set_status("One way of noticing P2 was new when the game closed, so that one is now off");
@@ -7086,10 +7138,11 @@ void run(void*) {
     if (guards.steps.crashed(lastTrial)) set_status("Guards minding P2 was new when the game closed, so it is now off");
     const bool hasForceHd = has("SET_FORCE_HD_VEHICLE");
     std::uint64_t heardShotMs = 0;
+    int stallLines = 0;
     const bool hasMaxHealth = has("GET_ENTITY_MAX_HEALTH"), hasOffset = has("GET_OFFSET_FROM_ENTITY_GIVEN_WORLD_COORDS");
     const bool hasLoadGround = has("SET_ENTITY_LOAD_COLLISION_FLAG"), hasMoreGround = has("REQUEST_ADDITIONAL_COLLISION_AT_COORD"),
         hasGround = has("REQUEST_COLLISION_AT_COORD"), hasGroundCheck = has("HAS_COLLISION_LOADED_AROUND_ENTITY"),
-        hasWaitCheck = has("IS_ENTITY_WAITING_FOR_WORLD_COLLISION"), hasWake = has("ACTIVATE_PHYSICS"),
+        hasWaitCheck = has("IS_ENTITY_WAITING_FOR_WORLD_COLLISION"), hasWake = has("ACTIVATE_PHYSICS"), hasNoDummy = has("SET_DISABLE_SUPERDUMMY"), hasFreeze = has("FREEZE_ENTITY_POSITION"), hasDriveable = has("IS_VEHICLE_DRIVEABLE"),
         hasCarLod = has("SET_VEHICLE_LOD_MULTIPLIER"), hasGroundCar = has("SET_VEHICLE_ON_GROUND_PROPERLY");
     detail.natives = {has("SET_HD_AREA") && has("CLEAR_HD_AREA"), hasLodDist && has("GET_ENTITY_LOD_DIST"), hasCarLod, has("IS_ENTITY_ON_SCREEN"),
                       has("_0x438EF01B6A17C8D7"), has("DOES_ENTITY_HAVE_DRAWABLE")};
@@ -7112,7 +7165,7 @@ void run(void*) {
     const bool sideReloads = has("IS_PED_RELOADING");
     struct CarSide { coop_driving::CarStudy study; Ref car{}; float said = 0.0f; };
     std::array<CarSide, 2> carSides{};
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "19");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "20");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -7178,7 +7231,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "19");
+        save_coop_setting(coopIni, "code_notes", "20");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -9714,6 +9767,27 @@ void run(void*) {
                 const bool faces = split.facesTried && extra(Extra::Faces);
                 if (faces) detail.looksMs = detail.looksMs == UINT64_MAX ? 0 : detail.looksMs;
                 if (split.facesTried) detail.both(faces, player, c.actor, tNow);
+                const auto first = [&](const char* name) { return farSteps.ready(name, trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); };
+                if (faces && split.detailTried && finite(ppos) && dist_sq(ppos, at) > 14.0f * 14.0f && first("faces_people")) detail.people(at, hasIsDead, tNow);
+                // The ground is only kept around P1. Between the two of them it reaches both for longer.
+                if (hasFocus && finite(ppos) && finite(at) && tNow >= focusMs) {
+                    focusMs = tNow + 300;
+                    const float apart = std::sqrt(dist_sq(ppos, at));
+                    const bool p1Ground = !hasGroundCheck || A::HAS_COLLISION_LOADED_AROUND_ENTITY(playerInVeh && valid(playerVehicle) ? playerVehicle : player);
+                    if (p1Ground) p1NoGroundMs = 0;
+                    else if (!p1NoGroundMs) p1NoGroundMs = tNow;
+                    if (focusSet && p1NoGroundMs && tNow - p1NoGroundMs > 600) {
+                        focusOffMs = tNow + 20000;
+                        api->log("story_probe: far apart: P1 lost his ground, back to him alone for a while");
+                    }
+                    if (extra(Extra::FarWorld) && apart > (focusSet ? 100.0f : 120.0f) && tNow >= focusOffMs && first("far_focus")) {
+                        const float part = std::min(80.0f, (apart - 90.0f) * 0.8f) / apart;
+                        A::SET_FOCUS_POS_AND_VEL(Vec3{ppos.x + (at.x - ppos.x) * part, ppos.y + (at.y - ppos.y) * part, ppos.z + (at.z - ppos.z) * part}, Vec3{});
+                        if (!std::exchange(focusSet, true) && focusTold++ < 6) api->log("story_probe: far apart: the world is kept between the two of them");
+                    } else if (std::exchange(focusSet, false)) {
+                        A::CLEAR_FOCUS();
+                    }
+                }
                 coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
                 coop_split::SteadyLight(extra(Extra::SteadyLight));
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
@@ -10506,7 +10580,7 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "19");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "20");
             }
             // The same for their cars: whoever sits at the wheel.
             for (std::size_t who = 0; who < 2; ++who) {
@@ -10696,12 +10770,21 @@ void run(void*) {
             if (takes) keyboardInput.interactPressed = false;
             if (f.p2 && extra(Extra::Noticed)) {
                 const auto& c = *f.p2;
-                const bool pointing = c.wasAiming && !c.fists && !f.p2Riding && is_firearm_weapon(c.lastEquippedWeapon) && !crew.burdened() && gameFocused && !navigating;
-                presence.aim(pointing, c.actor, f.p2At, f.dx, f.dy, c.lastAimLock, player, clones, holdups, hasIsDead, tNow, [&] {
+                const bool pointing = c.wasAiming && !c.fists && is_firearm_weapon(c.lastEquippedWeapon) && !crew.burdened() && gameFocused && !navigating;
+                presence.aim(pointing, c.actor, f.p2At, f.dx, f.dy, c.lastAimLock, player, clones, holdups, hasIsDead, f.p2Riding, tNow, [&] {
                     if (!std::exchange(noticedTried, true)) trial.begin(coop_tactics::switches[coop_tactics::at(Extra::Noticed)].setting, tNow);
                     log_first_use("people noticing P2's gun");
                 });
                 if (c.lastShotMs != std::exchange(heardShotMs, c.lastShotMs) && heardShotMs) presence.shot(c.actor, f.p2At, player, clones, tNow);
+                if (std::exchange(presence.threatened, false)) crimes.crime(coop_crime::Kind::Threat, tNow);
+            }
+            {
+                const bool pointing = f.p2 && f.p2->wasAiming && !f.p2->fists && is_firearm_weapon(f.p2->lastEquippedWeapon);
+                if (std::exchange(bystanders.killed, false)) crimes.crime(coop_crime::Kind::Kill, tNow);
+                const Crimes::Frame seen{f.p2, player, f.p2At, extra(Extra::Crimes), split.live && split.carried.riding(pointing) && !f.p2Riding, pointing, trial.active(),
+                                         hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
+                crimes.update(seen, clones, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (!crimes.toast.empty()) toast = {std::exchange(crimes.toast, {}), tNow + 3500, crimes.toastBad};
             }
             {
                 const bool pointing = f.p2 && f.p2->wasAiming, armed = f.p2 && !f.p2->fists && is_firearm_weapon(f.p2->lastEquippedWeapon);
@@ -10962,7 +11045,7 @@ void run(void*) {
             if (finite(cpos) && finite(ppos)) {
                 const float distance = std::sqrt(dist_sq(cpos, ppos));
                 const Ref car = inVeh && hasGetVehUsing ? A::GET_VEHICLE_PED_IS_USING(c.actor, false) : Ref{};
-                if (c.away.update(distance)) {
+                if (c.away.update(distance, valid(car))) {
                     const Ref body = valid(car) ? car : c.actor;
                     if (!same(c.farCar, body)) {
                         c.farCar = body;
@@ -10970,6 +11053,7 @@ void run(void*) {
                         if (hasLoadGround) A::SET_ENTITY_LOAD_COLLISION_FLAG(body, true);
                         if (valid(car) && hasLodDist) A::SET_ENTITY_LOD_DIST(car, 1000);
                         if (valid(car) && hasCarLod) A::SET_VEHICLE_LOD_MULTIPLIER(car, 4.0f);
+                        if (valid(car) && hasNoDummy) A::SET_DISABLE_SUPERDUMMY(car, true);
                     }
                     Vec3 going = hasForward ? A::GET_ENTITY_FORWARD_VECTOR(body) : Vec3{};
                     const float pace = hasEntitySpeed ? A::GET_ENTITY_SPEED(body) : 0.0f;
@@ -10990,7 +11074,7 @@ void run(void*) {
                                       distance, !hasGroundCheck ? "unknown" : ground ? "there" : "missing", hasWaitCheck && A::IS_ENTITY_WAITING_FOR_WORLD_COLLISION(body));
                         api->log(line);
                     }
-                    if (stuck >= 2500 && keyboardClone && tNow >= c.noticeUntilMs) {
+                    if (stuck >= 2500 && distance > 90.0f && keyboardClone && tNow >= c.noticeUntilMs) {
                         show_notice(c, "Too far from P1. Hold " + coop_keyboard::key_name(cloneKeys.bindings[coop_keyboard::Action::CatchUp]) + " to catch up", tNow);
                     }
                     if (const int hundreds = static_cast<int>(distance / 100.0f); hundreds > c.away.logged) {
@@ -11588,6 +11672,8 @@ void run(void*) {
                         c.wasMoving = false;
                         c.wasAiming = false;
                         c.lastTaskHdgRad = -10.0f;
+                        if (*seat == kDriverSeat && npcDriverInSeat) crimes.taking(vehicle, A::GET_PED_IN_VEHICLE_SEAT(vehicle, kDriverSeat), tNow);
+                        if (hasNoDummy) A::SET_DISABLE_SUPERDUMMY(vehicle, true); // Or he would walk up to a car that is only a picture.
                         if (*seat == kDriverSeat && valid(guardedDriver) && !same(guardedDriver, c.actor)) {
                             exclusiveDriver.claim_driver(vehicle, c.actor);
                         }
@@ -11720,6 +11806,8 @@ void run(void*) {
                             c.lastDriveAction = -1;
                             c.driveSpeed = {};
                             c.currentSteerBias = 0.0f;
+                            c.stall = {};
+                            if (hasNoDummy) A::SET_DISABLE_SUPERDUMMY(veh, true); // Far from P1 the game puts cars to sleep.
                         }
                         c.prevPassengerAccel = false;
                         c.shuffleUntilMs = 0;
@@ -11822,6 +11910,32 @@ void run(void*) {
                         }
                         c.fastest = std::max(c.fastest, std::fabs(fwdSpeed));
                         if (in.throttle > 0.15f) c.gasSeconds += dt;
+                        // Somebody put into a parked car never turned its key, and far from P1 the car itself is asleep.
+                        {
+                            using Do = coop_driving::Stall::Do;
+                            const bool pedal = (in.throttle > 0.15f || in.brake > 0.15f) && action != 6;
+                            const auto what = c.stall.update(pedal, hasEntitySpeed ? A::GET_ENTITY_SPEED(veh) : std::fabs(fwdSpeed), tNow);
+                            if (what != Do::Nothing) {
+                                const Vec3 here = A::GET_ENTITY_COORDS(veh, true);
+                                const float off = finite(here) && finite(ppos) ? std::sqrt(dist_sq(here, ppos)) : 0.0f;
+                                const bool ground = off < 60.0f || !hasGroundCheck || A::HAS_COLLISION_LOADED_AROUND_ENTITY(veh); // Next to P1 there always is some.
+                                log_first_use("waking a car that does not go");
+                                if (hasEngineOn) A::SET_VEHICLE_ENGINE_ON(veh, true, true, false);
+                                if (what >= Do::Wake && hasNoDummy) A::SET_DISABLE_SUPERDUMMY(veh, true);
+                                if (what >= Do::Wake && ground && hasFreeze) A::FREEZE_ENTITY_POSITION(veh, false);
+                                if (what >= Do::Wake && ground && hasWake) A::ACTIVATE_PHYSICS(veh);
+                                if (what == Do::Push && ground && hasVehFwdSpeed) A::SET_VEHICLE_FORWARD_SPEED(veh, in.throttle > 0.15f ? 2.5f : -2.0f, false);
+                                if (stallLines++ < 24) {
+                                    char line[200];
+                                    std::snprintf(line, sizeof(line), "story_probe: P2's car does not go, %s: %.1f s on the pedal, %.0f m from P1, ground %s, driveable %d, doors %d", what == Do::Engine ? "engine on" : what == Do::Wake ? "woken" : "pushed",
+                                                  static_cast<float>(c.stall.spent(tNow)) * 0.001f, off, ground ? "there" : "missing",
+                                                  hasDriveable ? A::IS_VEHICLE_DRIVEABLE(veh, false, false) : -1, hasVehicleLockStatus ? A::GET_VEHICLE_DOOR_LOCK_STATUS(veh) : -1);
+                                    api->log(line);
+                                }
+                            } else if (c.stall.went(tNow) && stallLines++ < 24) {
+                                api->log("story_probe: P2's car goes now");
+                            }
+                        }
                         if (!same(c.boostedCar, veh)) {
                             c.boostedCar = veh;
                             c.fastest = c.gasSeconds = 0.0f;
@@ -12708,6 +12822,7 @@ void run(void*) {
                     if (!wholeP1) in_pane(0, [&](const coop_split::Pane& pane) {
                         const auto& slot = indicators.slots[c.slotId + 1];
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, color, coop_menu::kPlayerTags[c.slotId + 1], slot.gauge);
+                        append_caller(reticles, crimes.caller(), tNow);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * 0.045f);
                         append_ping(reticles, ping, ppos, tNow);
                         house.draw_world(reticles, ppos, false);
@@ -12737,6 +12852,7 @@ void run(void*) {
                         house.draw_world(reticles, here, c.wasAiming);
                         contracts.draw_world(reticles, here, c.wasAiming);
                         tracks.draw_world(reticles, 1, here, c.wasAiming);
+                        append_caller(reticles, crimes.caller(), tNow);
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);

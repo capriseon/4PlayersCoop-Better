@@ -259,7 +259,7 @@ public:
         if (chaos.event == Event::Storm && natives.storm && chaos.pulse(1400 + static_cast<std::uint64_t>(std::rand() % 1800), f.now)) A::FORCE_LIGHTNING_FLASH();
         if (chaos.event == Event::Fast && natives.rate && valid(f.player) && !f.p1Riding) A::SET_PED_MOVE_RATE_OVERRIDE(f.player, 1.45f);
         if (chaos.event == Event::JumpingCars && natives.force && chaos.pulse(2600, f.now)) {
-            std::array<Ref, 96> cars{};
+            std::array<Ref, 256> cars{};
             const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_VEHICLE, cars.data(), static_cast<int>(cars.size())), static_cast<int>(cars.size()));
             int left = 14;
             for (int i = 0; i < n && left; ++i) {
@@ -345,7 +345,7 @@ private:
     }
 
     Ref nearest_body(const CrewFrame& f, const std::vector<CloneSlot>& clones) const {
-        std::array<Ref, 128> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         Ref nearest{};
         float best = 2.0f * 2.0f;

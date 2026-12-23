@@ -28,7 +28,7 @@ public:
         if (f.now - lastMs_ < 400) return;
         lastMs_ = f.now;
         const Ref p2 = f.p2 ? f.p2->actor : Ref{};
-        std::array<Ref, 160> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         struct Eye {
             Ref who;
