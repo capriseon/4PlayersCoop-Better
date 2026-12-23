@@ -30,6 +30,32 @@ constexpr int given_back(int lost, bool dodged, bool guarded) {
     return dodged ? lost : guarded ? (lost * 3 + 3) / 4 : 0;
 }
 
+// One click, one punch. The game's own mind throws them, and once it has started it goes on until somebody is down; it
+// also hits back when he is hit. This says when it has to stop.
+struct Leash {
+    static constexpr std::uint64_t kLongestMs = 750;  // Of a punch, once it shows.
+    static constexpr std::uint64_t kAgainMs = 230;    // Between two orders to stop.
+    std::uint64_t calledMs = 0, sinceMs = 0;
+    int calls = 0;
+
+    // The punch he asked for is over. `swings`: the game shows one right now.
+    static bool punch_over(std::uint64_t clickMs, std::uint64_t shownMs, bool swings, std::uint64_t now) {
+        if (now - clickMs < 260) return false;
+        return shownMs ? now - shownMs >= kLongestMs || (!swings && now - shownMs >= 200) : now - clickMs >= 1300;
+    }
+    // Nobody asked for a fight, and he is in one. True when he has to be told to stop, now.
+    bool call(bool fights, std::uint64_t now) {
+        if (!fights) return false;
+        if (!calls) sinceMs = now;
+        if (calls && now - calledMs < kAgainMs) return false;
+        ++calls;
+        calledMs = now;
+        return true;
+    }
+    // Once he has been quiet for a moment: how long it took, for the log.
+    bool settled(bool fights, std::uint64_t now) const { return calls && !fights && now - calledMs > 400; }
+};
+
 // Which of the game's melee flags somebody has, as they change. For the log: it tells what a swing, a block and a
 // dodge of the game's own look like.
 class FlagWatch {

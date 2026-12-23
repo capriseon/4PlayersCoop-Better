@@ -1,6 +1,7 @@
 #include "trainer.hpp"
 #include "coop_camera_view.h"
 #include "coop_split.h"
+#include "coop_boom.h"
 #include "coop_dlss.h"
 #include "coop_menu.h"
 #include "coop_input_bridge.h"
@@ -448,7 +449,7 @@ struct CloneSlot {
     std::uint64_t lastJumpMs = 0;
     std::uint64_t lastBreakFreeMs = 0;
     std::uint64_t lastAiLockMs = 0;
-    bool underCloseAttack = false;
+    bool underCloseAttack = false, fistFight = false;
     bool prevDriverDpadLeft = false, prevDriverDpadRight = false;
     // Combat & weapon state
     int weaponIdx = -1; // -1 = unarmed
@@ -528,12 +529,23 @@ struct CloneSlot {
         std::uint64_t startedMs = 0, nextMs = 0;
         int tries = 0;
     } equip{};
+    coop_keyboard::Footwork feet{};
+    struct Swim { // In deep water.
+        bool on = false;
+        std::uint64_t lookMs = 0, wrongSinceMs = 0, forcedMs = 0, moveUntilMs = 0;
+        float way = 0.0f; // Down or up.
+        int tries = 0;
+    } swim{};
+    bool triggerHeld = false;
+    std::uint64_t clickUntilMs = 0; // A click that came before the gun was ready counts a moment longer.
+    std::uint64_t aimedMs = 0;      // Since when he aims, for the crosshair.
     bool fists = false; // Chosen on purpose: aiming and firing must not draw a gun.
     struct Brawl {
         Ref target{};
         std::uint64_t untilMs = 0, swungMs = 0;
         int health = 0;
         bool landed = false;
+        std::uint64_t shownMs = 0; // When the game began to show the punch.
     } brawl{};
     struct Fight { // Somebody goes for him with his hands.
         Ref foe{};
@@ -541,6 +553,7 @@ struct CloneSlot {
         bool guards = false, hurt = false;
         std::uint64_t lookMs = 0, hintMs = 0;
         int health = 0, hints = 0;
+        coop_fight::Leash leash{};
     } fight{};
     bool wantsPickedUpGun = false; // Draw the next new weapon the team gets.
     coop_keyboard::Crouch crouch{};
@@ -2861,6 +2874,22 @@ void update_equip(CloneSlot& c, const EquipNatives& natives, std::uint64_t now) 
         arm_clone(c, true, e.loadout); // Streams in over the next tries.
         return;
     }
+    // The game did not hand out that one. Another set with the same kind of gun, and then the plain one from its missions.
+    if (e.tries == 5 && !wantsFists && natives.give) {
+        std::uint32_t other = e.slot == coop_keyboard::WeaponSlot::Rifle ? 0x17F4910Cu : 0; // LO_MISSION_DEFAULT_CARBINE
+        for (const auto& set : kCloneLoadouts)
+            if (set.loadoutHash != e.loadout && weapon_slot(set.fallbackWeaponHash, natives.group) == e.slot) {
+                other = set.loadoutHash;
+                break;
+            }
+        if (other) {
+            char line[120];
+            std::snprintf(line, sizeof(line), "story_probe: %s equip: %08X did not bring a %s, trying %08X", coop_menu::slot_tag(c.slotId), e.loadout, coop_keyboard::slot_name(e.slot), other);
+            shvi::api()->log(line);
+            arm_clone(c, true, other);
+            return;
+        }
+    }
     if (!natives.set) return;
     const auto owned = owned_in_slot(c.actor, e.slot, natives);
     const auto weapon = e.tries > 1 && owned ? owned : wantsFists ? (owned ? owned : joaat("WEAPON_UNARMED")) : e.target;
@@ -3561,10 +3590,15 @@ void append_hit_marks(shvi::ui::DrawList& out, float x, float y, float aspect,
 }
 
 void append_mouse_crosshair(shvi::ui::DrawList& out, const CloneSlot& c, const coop_input::Cursor& cursor,
-                            shvi::ui::Color color, const std::string& ammo, std::uint64_t now, float open = 0.0f) {
-    if (!c.wasAiming) color.a = 120;
-    else if (valid(c.lastAimLock)) color = {255, 88, 76, 245};
-    coop_menu::Menu::AppendReticle(out, cursor.x, cursor.y, color, ammo.c_str(), open);
+                            const std::string& ammo, std::uint64_t now, float open = 0.0f) {
+    if (!c.wasAiming) {
+        coop_menu::Menu::AppendDot(out, cursor.x, cursor.y, cursor.aspect);
+    } else {
+        // Closes in while the gun comes up, and turns red on somebody.
+        const float up = c.aimedMs && now >= c.aimedMs ? std::min(static_cast<float>(now - c.aimedMs) / 200.0f, 1.0f) : 1.0f;
+        const shvi::ui::Color color = valid(c.lastAimLock) ? shvi::ui::Color{255, 74, 66, 250} : shvi::ui::Color{250, 250, 252, 240};
+        coop_menu::Menu::AppendReticle(out, cursor.x, cursor.y, color, ammo.c_str(), std::min(open + (1.0f - up) * (1.0f - up) * 0.8f, 1.2f), cursor.aspect, 0.25f + 0.75f * up);
+    }
     append_hit_marks(out, cursor.x, cursor.y, cursor.aspect, c.hitMarker, now);
 }
 
@@ -3722,8 +3756,10 @@ void start_traversal(CloneSlot& c, Vec3 pos, float dx, float dy, bool steering, 
     c.push.reset();
 }
 
-// Set once the engine has ignored a cover request: crouch behind things from then on.
-bool g_engineCoverFails = false;
+// The game does not take every wall. He then crouches there on his own, but the next wall gets its chance again. Only
+// when it hardly ever works is it no longer asked.
+int g_engineCoverFails = 0, g_engineCoverWorks = 0;
+bool engine_cover_hopeless() { return g_engineCoverFails >= 3 && g_engineCoverFails > g_engineCoverWorks * 2; }
 
 void enter_cover(CloneSlot& c, Vec3 pos, const TraversalNatives& natives) {
     if (c.cover.manual) {
@@ -3766,7 +3802,7 @@ bool start_cover(CloneSlot& c, Vec3 pos, float dx, float dy, const TraversalNati
     c.coverPos = wall ? Vec3{wall->point.x + wall->normal.x * 0.35f, wall->point.y + wall->normal.y * 0.35f, pos.z - 0.95f}
                       : Vec3{pos.x + dx * 0.4f, pos.y + dy * 0.4f, pos.z - 0.95f};
     c.cover.enter(wall ? coop_keyboard::Point{-wall->normal.x, -wall->normal.y} : coop_keyboard::Point{dx, dy}, now);
-    c.cover.manual = g_engineCoverFails;
+    c.cover.manual = engine_cover_hopeless();
     c.cover.startDistance = std::hypot(pos.x - c.coverPos.x, pos.y - c.coverPos.y);
     enter_cover(c, pos, natives);
     char line[128];
@@ -3820,12 +3856,14 @@ bool update_traversal_and_cover(CloneSlot& c, const CloneInput& in, Vec3 pos, fl
             (c.cover.startDistance > 0.5f && distance < c.cover.startDistance * 0.5f) ||
             (headHeight != 0.0f && headHeight < 0.5f);
         if (!c.cover.verified && now - c.cover.enteredMs >= 800) {
-            g_engineCoverFails = c.cover.manual = true;
-            shvi::api()->log("story_probe: the engine did not take cover, crouching there instead");
+            ++g_engineCoverFails;
+            c.cover.manual = true;
+            if (static int lines = 0; ++lines <= 12) shvi::api()->log("story_probe: the engine did not take cover, crouching there instead");
             c.crouch.set(true, headHeight, now);
             enter_cover(c, pos, natives);
         } else if (c.cover.verified) {
-            shvi::api()->log("story_probe: the engine took cover");
+            ++g_engineCoverWorks;
+            if (static int lines = 0; ++lines <= 12) shvi::api()->log("story_probe: the engine took cover");
         }
     }
 
@@ -3840,6 +3878,7 @@ bool update_traversal_and_cover(CloneSlot& c, const CloneInput& in, Vec3 pos, fl
         drop_tasks();
         return !in.jumpPressed;
     }
+    if (c.cover.peeking) c.cover.lean = 0, c.cover.leanMs = 0;
     if (std::exchange(c.cover.peeking, false)) {
         if (std::hypot(pos.x - c.coverPos.x, pos.y - c.coverPos.y) > 2.5f) {
             leave_cover();
@@ -3850,8 +3889,77 @@ bool update_traversal_and_cover(CloneSlot& c, const CloneInput& in, Vec3 pos, fl
         drop_tasks();
         enter_cover(c, pos, natives);
         if (c.cover.manual) c.crouch.set(true, headHeight, now);
+        return true;
+    }
+    // Keys along the wall: he goes that way, low, for as long as there is a wall.
+    const int way = steering && natives.probe ? c.cover.along({dx, dy}) : 0;
+    if (way) {
+        const auto side = c.cover.side();
+        const coop_keyboard::Point go{side.x * static_cast<float>(way), side.y * static_cast<float>(way)};
+        if (now - c.cover.probeMs >= 90) {
+            c.cover.probeMs = now;
+            const auto ahead = probe_obstacle(c.actor, {pos.x + go.x * 0.5f, pos.y + go.y * 0.5f, pos.z - 0.45f}, c.cover.into.x, c.cover.into.y, 1.5f);
+            if (!ahead && !c.cover.atEdge) show_notice(c, "The end of the wall. Aim to lean out", now);
+            c.cover.atEdge = !ahead;
+            // Around a bend, but not around a corner.
+            if (ahead && -(ahead->normal.x * c.cover.into.x + ahead->normal.y * c.cover.into.y) > 0.7f) c.cover.into = {-ahead->normal.x, -ahead->normal.y};
+        }
+        c.cover.sliding = !c.cover.atEdge;
+        if (c.cover.sliding) {
+            log_first_use("moving along a wall");
+            if (!c.cover.manual) {
+                c.cover.manual = c.cover.slid = true;
+                drop_tasks();
+                c.crouch.set(true, headHeight, now);
+            }
+            // A little towards the wall, so that he does not drift off it.
+            c.cover.slide = {go.x + c.cover.into.x * 0.12f, go.y + c.cover.into.y * 0.12f};
+            c.coverPos = {pos.x, pos.y, pos.z - 0.95f};
+        }
+        c.cover.restMs = now;
+    } else {
+        c.cover.sliding = false;
+        if (!steering) c.cover.atEdge = false;
+        // He has stopped: the game's own cover again, if it was that before.
+        if (c.cover.slid && c.cover.manual && now - c.cover.restMs >= 350) {
+            c.cover.slid = false;
+            const auto wall = probe_wall(c.actor, pos, c.cover.into.x, c.cover.into.y, 1.5f);
+            if (wall && !engine_cover_hopeless()) {
+                c.coverPos = {wall->point.x + wall->normal.x * 0.35f, wall->point.y + wall->normal.y * 0.35f, pos.z - 0.95f};
+                c.cover.manual = c.cover.verified = false;
+                c.cover.enteredMs = now;
+                c.cover.startDistance = std::hypot(pos.x - c.coverPos.x, pos.y - c.coverPos.y);
+                c.crouch.set(false, 0.0f, now);
+                drop_tasks();
+                enter_cover(c, pos, natives);
+            }
+        }
     }
     return true;
+}
+
+// Aiming from behind something: he stands up over it, or steps out beside it. Gives back which way to step, or nothing.
+std::optional<coop_keyboard::Point> lean_out(CloneSlot& c, Vec3 pos, float aimDx, float aimDy, std::uint64_t now) {
+    auto& cover = c.cover;
+    const auto side = cover.side();
+    const auto blocked = [&](float x, float y) { return probe_obstacle(c.actor, {x, y, pos.z + 0.6f}, aimDx, aimDy, 1.7f).has_value(); };
+    if (!cover.leanMs) {
+        cover.leanMs = now;
+        if (blocked(pos.x, pos.y)) {
+            const int first = aimDx * side.x + aimDy * side.y >= 0.0f ? 1 : -1;
+            for (const int way : {first, -first}) {
+                const float x = side.x * static_cast<float>(way), y = side.y * static_cast<float>(way);
+                if (probe_obstacle(c.actor, {pos.x, pos.y, pos.z + 0.1f}, x, y, 0.95f) || blocked(pos.x + x * 0.8f, pos.y + y * 0.8f)) continue;
+                cover.lean = way;
+                log_first_use("leaning out of cover");
+                break;
+            }
+        }
+    }
+    if (!cover.lean) return {};
+    const float out = ((pos.x - c.coverPos.x) * side.x + (pos.y - c.coverPos.y) * side.y) * static_cast<float>(cover.lean);
+    if (out > 0.75f || now - cover.leanMs > 1500) return {};
+    return coop_keyboard::Point{side.x * static_cast<float>(cover.lean), side.y * static_cast<float>(cover.lean)};
 }
 
 std::optional<Vec3> head_position(Ref ped) {
@@ -3875,6 +3983,7 @@ void apply_crouch(CloneSlot& c, coop_keyboard::Crouch::Method method, bool movin
 
 struct BrawlNatives {
     bool combat = false, health = false, damage = false, force = false, heading = false, clear = false;
+    bool push = false, shown = false;
 };
 
 // Left mouse with empty hands or a melee weapon. The engine plays the fight; a swing that is in reach but
@@ -3884,6 +3993,8 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
                   const BrawlNatives& natives, std::uint32_t blade, std::uint64_t now) {
     auto& b = c.brawl;
     const auto say = [&](const char* what) {
+        static int lines = 0;
+        if (++lines > 60) return;
         char line[80];
         std::snprintf(line, sizeof(line), "story_probe: %s fight: %s", coop_menu::slot_tag(c.slotId), what);
         shvi::api()->log(line);
@@ -3912,10 +4023,16 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
             c.footAimTask.forget(c.actor);
             c.wasMoving = false;
         }
-        b = {target, now + 1500, now, natives.health ? A::GET_ENTITY_HEALTH(target) : 0, false};
+        b = {target, now + 1500, now, natives.health ? A::GET_ENTITY_HEALTH(target) : 0, false, 0};
     }
     if (!valid(b.target)) return false;
     // Let a swing play out before its task goes, also when it was the last one needed.
+    // One click is one punch: his own mind would go on until one of them is down.
+    const bool swings = natives.shown && (A::IS_PED_PERFORMING_MELEE_ACTION(c.actor, 1, 0) || A::IS_PED_PERFORMING_MELEE_ACTION(c.actor, 0x1000, 0)) && dispatched();
+    if (natives.shown && b.landed && coop_fight::Leash::punch_over(b.swungMs, b.shownMs, swings, now)) {
+        stop("that was the punch");
+        return false;
+    }
     const bool played = now - b.swungMs >= 700, gone = !A::DOES_ENTITY_EXIST(b.target);
     const bool down = !gone && hasIsDead && A::IS_ENTITY_DEAD(b.target);
     if (now >= b.untilMs || gone || (played && (down || (steering && !swing)))) {
@@ -3923,9 +4040,24 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         return false;
     }
     if (down) return true;
-    if (!b.landed && now - b.swungMs >= 280) {
+    const Vec3 at = A::GET_ENTITY_COORDS(b.target, true);
+    // The game takes its time before it shows the punch. The hit waits for it, but not forever.
+    if (!b.shownMs && !b.landed && swings) {
+        b.shownMs = now;
+        static int lines = 0;
+        if (++lines <= 30) {
+            char line[96];
+            std::snprintf(line, sizeof(line), "story_probe: P2's punch shows %llu ms after the click", static_cast<unsigned long long>(now - b.swungMs));
+            shvi::api()->log(line);
+        }
+    }
+    // The last step up to him, as P1 is pulled towards whoever he hits.
+    if (natives.push && now - b.swungMs < 240 && finite(at)) {
+        const float ox = at.x - pos.x, oy = at.y - pos.y, distance = std::hypot(ox, oy);
+        if (distance > 1.15f && distance < 3.2f) A::SET_ENTITY_VELOCITY(c.actor, Vec3{ox / distance * 5.0f, oy / distance * 5.0f, 0.0f});
+    }
+    if (!b.landed && now - b.swungMs >= 280 && (!natives.shown || (b.shownMs ? now - b.shownMs >= 200 : now - b.swungMs >= 620))) {
         b.landed = true;
-        const Vec3 at = A::GET_ENTITY_COORDS(b.target, true);
         const float ox = at.x - pos.x, oy = at.y - pos.y, distance = std::hypot(ox, oy);
         if (finite(at) && distance <= 2.0f && natives.health && A::GET_ENTITY_HEALTH(b.target) >= b.health) {
             if (natives.damage) A::APPLY_DAMAGE_TO_PED(b.target, blade ? 40 : 18, 0, c.actor, false, blade ? blade : joaat("WEAPON_UNARMED"));
@@ -5047,7 +5179,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         else if (grp == joaat("GROUP_RIFLE")) { intervalMs = 130; }
         else if (grp == joaat("GROUP_SHOTGUN")) { intervalMs = 850; pellets = 6; spread = 0.05f; }
         else if (grp == joaat("GROUP_SNIPER")) { intervalMs = 1200; }
-        else if (grp == joaat("GROUP_PISTOL")) { intervalMs = 300; }
+        else if (grp == joaat("GROUP_PISTOL")) { intervalMs = now < c.clickUntilMs ? 160 : 300; } // As fast as he clicks.
     }
     if (now - c.lastShotMs < intervalMs) return;
 
@@ -5092,6 +5224,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
         }
         A::_SHOOT_TRIGGER_AT_COORDS(c.actor, aimPos, true, 0.f, 0, 0.f);
         c.lastShotMs = now;
+        c.clickUntilMs = 0;
         if (!dispatched()) {
             shvi::api()->log("story_probe: ammo trigger dispatch failed");
             return;
@@ -5107,6 +5240,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
     if (!emit_clone_ray(c.actor, weaponHash, ray)) return;
     c.magazine.fired();
     c.lastShotMs = now;
+    c.clickUntilMs = 0;
     // Restore only an actual debit. Never grant a stockpile, touch P1 or
     // enable the engine's infinite-clip flag (which disables reloads).
     if (before.type) {
@@ -6359,6 +6493,7 @@ void run(void*) {
     const bool hasBlockAI       = has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS");
     const bool hasAccuracy      = has("SET_PED_ACCURACY");
     const bool hasWaterTime     = has("SET_PED_MAX_TIME_IN_WATER");
+    const bool hasBreath        = has("SET_PED_MAX_TIME_UNDERWATER");
     const bool hasPlayerImpact  = has("SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT");
     const bool hasLodDist       = has("SET_ENTITY_LOD_DIST");
     const bool hasGestures      = has("SET_PED_CAN_PLAY_GESTURE_ANIMS");
@@ -6574,6 +6709,7 @@ void run(void*) {
         // The lines above keep the NPC's own mind out of it. These lift what an NPC cannot do as well as a player.
         if (hasAccuracy) A::SET_PED_ACCURACY(ped, 100);
         if (hasWaterTime) A::SET_PED_MAX_TIME_IN_WATER(ped, 100000.0f);
+        if (hasBreath) A::SET_PED_MAX_TIME_UNDERWATER(ped, 45.0f); // Anybody but P1 drowns after a few seconds.
         if (hasPlayerImpact) A::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT(ped, false);
         // The game picks detail by the distance to P1. Teammates keep theirs from further away.
         if (hasLodDist) A::SET_ENTITY_LOD_DIST(ped, 600);
@@ -6707,7 +6843,8 @@ void run(void*) {
         }
     }
     const EquipNatives equipNatives{hasGiveWpnCol, hasSetWeapon, hasGetCurWpn, hasWpnGroup, has("_GET_BEST_PED_WEAPON_IN_GROUP")};
-    const BrawlNatives brawlNatives{hasCombatPed, hasEntityHealth, hasApplyDmg, hasApplyForce, hasHeading, hasClearTask};
+    const BrawlNatives brawlNatives{hasCombatPed, hasEntityHealth, hasApplyDmg, hasApplyForce, hasHeading, hasClearTask,
+                                    has("SET_ENTITY_VELOCITY"), has("IS_PED_PERFORMING_MELEE_ACTION")};
     const bool hasCrouch = has("FORCE_PED_MOTION_STATE") && has("TASK_FORCE_MOTION_STATE") && has("TASK_DUCK");
     coop_keyboard::WalkTrial walkTrial;
     const bool canWalkDirect = has("TASK_GO_STRAIGHT_TO_COORD_RELATIVE_TO_ENTITY") &&
@@ -6761,7 +6898,7 @@ void run(void*) {
         set_status("P1's automatic prompts were starting when the game closed. F3 still shows the whole picture");
         api->log("story_probe: the game closed while P1's automatic prompts were starting; they are now by hand");
     }
-    bool soundCheckDue = !coop_setting_is(coopIni, "sound_check_8", "done");
+    bool soundCheckDue = !coop_setting_is(coopIni, "detail_check_1", "done");
     if (lastTrial == "sound_check") api->log("story_probe: the game closed during the sound check; it will not start by itself again");
     bool workoutsOk = lastTrial != "p2_workout";
     if (!workoutsOk) api->log("story_probe: the game closed while P2 started an exercise; those are off for now");
@@ -6915,7 +7052,7 @@ void run(void*) {
     std::uint64_t sidesMs = 0;
     int sidesSaid = 0;
     const bool sideReloads = has("IS_PED_RELOADING");
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "15");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "16");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6939,6 +7076,16 @@ void run(void*) {
     std::uint64_t meleeLookMs = 0, p1FightMs = 0;
     int meleeLines = 0, p1FightLines = 0;
     const bool hasPushAlong = has("SET_ENTITY_VELOCITY");
+    const bool hasSwimCheck = has("IS_PED_SWIMMING") && has("IS_PED_SWIMMING_UNDER_WATER") && has("IS_ENTITY_IN_WATER") && has("GET_ENTITY_SUBMERGED_LEVEL");
+    const bool hasMotionState = has("FORCE_PED_MOTION_STATE");
+    const bool hasActionMode = has("SET_PED_USING_ACTION_MODE") && has("IS_PED_USING_ACTION_MODE");
+    std::uint64_t easeMs = 0;
+    const float gunPunch = [&] {
+        const auto want = load_coop_setting(coopIni, coop_boom::setting);
+        for (std::size_t i = 0; i < coop_boom::keys.size(); ++i)
+            if (want == coop_boom::keys[i]) return coop_boom::loudness[i];
+        return coop_boom::loudness[2];
+    }();
     const bool hasHeadingGet = has("GET_ENTITY_HEADING");
     std::uint64_t statusMs = 0, bodyWaitMs = 0, walkedAfterMs = 0;
     Ref measuredCar{};
@@ -6971,7 +7118,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "15");
+        save_coop_setting(coopIni, "code_notes", "16");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -9310,6 +9457,9 @@ void run(void*) {
                 const float push = group == joaat("GROUP_SHOTGUN") ? 2.6f : group == joaat("GROUP_SNIPER") ? 3.0f :
                     group == joaat("GROUP_PISTOL") ? 0.9f : group == joaat("GROUP_SMG") ? 0.35f : 0.5f;
                 const auto felt = extra(Extra::GunFeel) ? gunFeel.shot(c, group, tNow) : std::nullopt;
+                // Not under a silencer: that one is meant to be quiet.
+                const bool quiet = c.activeLoadout == 0xC9EF4BC7u && c.lastEquippedWeapon == 0x5875B5DCu;
+                if (split.live && extra(Extra::GunPunch) && !quiet && group) coop_split::GunPunch(GunFeel::kind(group), gunPunch * coop_boom::at_distance(finite(ppos) ? std::sqrt(dist_sq(ppos, clonePositions[0])) : 0.0f), 0.0f);
                 if (felt) split.camera.kick(felt->up, felt->side);
                 else split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
             }
@@ -9397,13 +9547,13 @@ void run(void*) {
                 // By itself, once ever: the two apart on foot with Way 4, everything started, nobody busy.
                 if (soundCheckDue) {
                     const bool calm = split.world == coop_scene::Mode::Deep && split.worldTried && split.detailTried && !cloneInVehList[0] && !playerInVeh &&
-                        !c.wasAiming && tNow >= split.p1BusyUntilMs && split.liveMs > 60000 && tNow - split.liveSinceMs > 5000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 14.0f * 14.0f;
+                        !c.wasAiming && tNow >= split.p1BusyUntilMs && split.liveMs > 60000 && tNow - split.liveSinceMs > 5000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 28.0f * 28.0f;
                     if (!calm) split.calmSinceMs = 0;
                     else if (!split.calmSinceMs) split.calmSinceMs = tNow;
                     else if (tNow - split.calmSinceMs > 3000) {
                         soundCheckDue = false;
                         trial.begin("sound_check", tNow);
-                        save_coop_setting(coopIni, "sound_check_8", "done");
+                        save_coop_setting(coopIni, "detail_check_1", "done");
                         split.watchAtMs = tNow;
                     }
                 }
@@ -9414,7 +9564,7 @@ void run(void*) {
                     } else {
                         api->log("story_probe: first use of the sound check");
                         const bool looking = coop_split::WatchReaders();
-                        toast = {looking ? "Sound check: two seconds. The result is in the log" : "Sound check cannot start here", tNow + 5000, !looking};
+                        toast = {looking ? "Measuring something for the log: two seconds" : "Sound check cannot start here", tNow + 5000, !looking};
                     }
                 }
                 // The same for these two, one after the other.
@@ -10260,7 +10410,7 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "15");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "16");
             }
             // P1 and P2 side by side, in numbers (coop_side_by_side.h).
             for (std::size_t who = 0; who < 2; ++who) {
@@ -10862,7 +11012,7 @@ void run(void*) {
             c.clearedIdleAi = idleAi;
 
             // Detect close-range animal / melee attack or ragdoll so the clone can break free with Square/X/B/E
-            c.underCloseAttack = false;
+            c.underCloseAttack = c.fistFight = false;
             if (!inVeh && finite(cpos)) {
                 const bool cloneRagdoll = hasIsRagdoll && A::IS_PED_RAGDOLL(c.actor);
                 const bool cloneInMelee = hasInMelee && A::IS_PED_IN_MELEE_COMBAT(c.actor);
@@ -10875,6 +11025,7 @@ void run(void*) {
                 // His own fight is not something to break free from.
                 c.underCloseAttack = !ownFight && (cloneRagdoll || cloneInMelee ||
                     (valid(closeAttacker) && hasHumanPed && !A::IS_PED_HUMAN(closeAttacker)));
+                c.fistFight = cloneInMelee && !cloneRagdoll && !(valid(closeAttacker) && hasHumanPed && !A::IS_PED_HUMAN(closeAttacker));
                 if (keyboardClone) {
                     auto& f = c.fight;
                     if (tNow - f.lookMs >= 150) {
@@ -10928,6 +11079,29 @@ void run(void*) {
                         continue;
                     }
                     if (!close) f.guards = false;
+                    // He only fights when P2 clicks.
+                    if (hasMeleeFlags && hasClearTask && !cloneRagdoll && !ownFight && !in.fire) {
+                        const bool swings = (A::IS_PED_PERFORMING_MELEE_ACTION(c.actor, 1, 0) || A::IS_PED_PERFORMING_MELEE_ACTION(c.actor, 0x1000, 0)) && dispatched();
+                        const bool angry = hasPedInCombat && (A::IS_PED_IN_COMBAT(c.actor, player) || (valid(f.foe) && A::IS_PED_IN_COMBAT(c.actor, f.foe)));
+                        if (f.leash.call(swings || angry, tNow)) {
+                            log_first_use("stopping a fight nobody asked for");
+                            A::CLEAR_PED_TASKS(c.actor, false, false);
+                            if (hasStand && std::hypot(in.moveFwd, in.moveRight) < 0.08f) A::TASK_STAND_STILL(c.actor, 600);
+                            c.footAimTask.forget(c.actor);
+                            c.wasMoving = false;
+                            c.lastTaskHdgRad = -10.0f;
+                        } else if (f.leash.settled(swings || angry, tNow)) {
+                            static int lines = 0;
+                            if (++lines <= 30) {
+                                char line[120];
+                                std::snprintf(line, sizeof(line), "story_probe: P2 fought without being asked, quiet after %llu ms and %d orders", static_cast<unsigned long long>(f.leash.calledMs - f.leash.sinceMs), f.leash.calls);
+                                api->log(line);
+                            }
+                            f.leash = {};
+                        }
+                    } else {
+                        f.leash = {};
+                    }
                 }
                 const bool breakFreeRequested = clone_break_free_requested(in, c.underCloseAttack, valid(closeAttacker), keyboardClone);
                 if (breakFreeRequested && (tNow - c.lastBreakFreeMs >= 450)) {
@@ -10995,7 +11169,7 @@ void run(void*) {
                 }
                 // Side by side with P1: whoever is hurt gets something to eat.
                 if (keyboardClone && !in.aim && !in.fire && !protDeadNow && !playerInVeh && finite(ppos) && dist_sq(cpos, ppos) < 1.7f * 1.7f &&
-                    c.snacks.can_share(tNow)) {
+                    !c.fistFight && !valid(c.fight.foe) && !(hasInMelee && A::IS_PED_IN_MELEE_COMBAT(player)) && c.snacks.can_share(tNow)) {
                     const auto mine = hunger_of(c.actor, hasMaxHealth), his = hunger_of(player, hasMaxHealth);
                     if (mine.needs() || (his.needs() && c.snacks.left)) {
                         if (in.interactPressed) {
@@ -11651,6 +11825,42 @@ void run(void*) {
                 if (keyboardClone) show_notice(c, weapon_display_name(c.lastEquippedWeapon), tNow);
             }
 
+            // In deep water he swims. Once he ran along the bottom of the sea: crouching puts him in a pose for land, and
+            // with it on he does not swim any more.
+            if (keyboardClone && hasSwimCheck && finite(cpos)) {
+                auto& swim = c.swim;
+                if (tNow - swim.lookMs >= 120) {
+                    swim.lookMs = tNow;
+                    const bool swims = A::IS_PED_SWIMMING(c.actor) || A::IS_PED_SWIMMING_UNDER_WATER(c.actor);
+                    const float under = A::IS_ENTITY_IN_WATER(c.actor) ? A::GET_ENTITY_SUBMERGED_LEVEL(c.actor) : 0.0f;
+                    swim.on = swims || under > 0.8f;
+                    if (swims || !(under > 0.92f)) {
+                        if (swims && swim.tries) log_first_use("swimming again");
+                        swim.wrongSinceMs = 0, swim.tries = 0;
+                    } else if (!swim.wrongSinceMs) {
+                        swim.wrongSinceMs = tNow;
+                    } else if (tNow - swim.wrongSinceMs > 700 && tNow - swim.forcedMs > 1500 && swim.tries < 6) {
+                        ++swim.tries;
+                        swim.forcedMs = tNow;
+                        log_first_use("P2 walks under water, back to swimming");
+                        if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                        static const std::uint32_t dive = joaat("motionstate_diving_idle"), tread = joaat("motionstate_swimming_treadwater");
+                        if (hasMotionState) A::FORCE_PED_MOTION_STATE(c.actor, swim.tries & 1 ? dive : tread, true, 0, false);
+                        swim.way = 1.0f, swim.moveUntilMs = tNow + 900;
+                        c.wasMoving = false;
+                        c.lastTaskHdgRad = -10.0f;
+                    }
+                }
+                if (swim.on) {
+                    if (c.crouch.on) c.crouch.set(false, 0.0f, tNow);
+                    c.cover = {};
+                    if (in.crouchPressed) swim.way = -1.0f, swim.moveUntilMs = tNow + 700, log_first_use("diving");
+                    if (in.jumpPressed) swim.way = 1.0f, swim.moveUntilMs = tNow + 700;
+                    in.crouchPressed = in.coverPressed = false;
+                    if (tNow < swim.moveUntilMs && hasPushAlong && split.carried.known)
+                        A::SET_ENTITY_VELOCITY(c.actor, Vec3{split.carried.vx, split.carried.vy, swim.way * 1.7f});
+                }
+            }
             // Ground direction of the movement keys, or where the character faces.
             const bool steering = std::hypot(in.moveFwd, in.moveRight) > 0.08f;
             float faceDx = camFx * in.moveFwd + camRx * in.moveRight;
@@ -11686,8 +11896,19 @@ void run(void*) {
                 if (update_traversal_and_cover(c, in, cpos, faceDx, faceDy, steering, traversalNatives, hasClearTask, tNow, headHeight)) {
                     detour.reset();
                     warp.reset();
-                    walkTrial.stop();
+                    if (!c.cover.sliding) walkTrial.stop();
                     if (!c.cover.manual) continue;
+                }
+                const bool slides = c.cover.active && c.cover.manual && !c.cover.peeking && c.cover.sliding;
+                if (slides) {
+                    in.moveFwd = c.cover.slide.x * camFx + c.cover.slide.y * camFy;
+                    in.moveRight = c.cover.slide.x * camRx + c.cover.slide.y * camRy;
+                    in.sprint = in.walk = false;
+                } else if (c.cover.active && c.cover.peeking && !steering && split.live && traversalNatives.probe) {
+                    if (const auto step = lean_out(c, cpos, camFx, camFy, tNow)) {
+                        in.moveFwd = step->x * camFx + step->y * camFy;
+                        in.moveRight = step->x * camRx + step->y * camRy;
+                    }
                 }
                 if (in.crouchPressed && !c.cover.active) {
                     if (!hasCrouch || c.crouch.method == coop_keyboard::Crouch::Method::None) show_notice(c, "Crouching is not available", tNow);
@@ -11696,9 +11917,10 @@ void run(void*) {
                 if ((in.sprint && steering) || in.jumpPressed || c.traversal.move != coop_keyboard::Traversal::Move::None) {
                     c.crouch.set(false, 0.0f, tNow);
                 }
-                if (hasCrouch && !in.aim && !in.fire) {
+                if (hasCrouch && !in.aim && !in.fire && !c.swim.on) {
                     const bool wasOn = c.crouch.on;
-                    apply_crouch(c, c.crouch.update(headHeight, steering && !c.cover.active, tNow), steering && !c.cover.active, false);
+                    const bool moves = steering && (!c.cover.active || slides);
+                    apply_crouch(c, c.crouch.update(headHeight, moves, tNow), moves, false);
                     if (wasOn && !c.crouch.on) {
                         show_notice(c, "Crouching is not available", tNow);
                         api->log("story_probe: no crouch method lowered the character");
@@ -11708,7 +11930,14 @@ void run(void*) {
                         api->log(line);
                     }
                 }
-                if (c.cover.active && c.cover.manual && !c.cover.peeking) continue;
+                if (c.cover.active && c.cover.manual && !c.cover.peeking && !slides) {
+                    if (std::exchange(c.wasMoving, false)) { // The end of a walk along the wall.
+                        walkTrial.stop();
+                        c.lastTaskHdgRad = -10.0f;
+                        if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
+                    }
+                    continue;
+                }
 
                 // Empty hands or a melee weapon: the mouse hits, and never draws a gun.
                 const auto held = hasGetCurWpn && !c.fists ? real_weapon(c.actor, true) : 0;
@@ -11726,15 +11955,19 @@ void run(void*) {
                     if (guards) {
                         log_first_use("blocking");
                         show_notice(c, "Blocking", tNow);
-                        // The game's own fighting stance has the fists up.
-                        if (hasCombatPed && !same(c.brawl.target, c.fight.foe)) A::TASK_COMBAT_PED(c.actor, c.fight.foe, 0, 0, 0, 0);
+                        // Not the game's fight: that one hits back by itself.
+                        if (hasClearTask && valid(c.brawl.target)) A::CLEAR_PED_TASKS(c.actor, false, false);
+                        c.brawl = {};
+                        if (hasActionMode) A::SET_PED_USING_ACTION_MODE(c.actor, true, -1);
+                        if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
                         c.footAimTask.forget(c.actor);
                         c.wasMoving = false;
                         c.lastTaskHdgRad = -10.0f;
                     }
                 }
                 if (guards) {
-                    c.brawl = {c.fight.foe, tNow + 400, tNow > 700 ? tNow - 700 : 0, 0, true};
+                    const Vec3 foeAt = A::DOES_ENTITY_EXIST(c.fight.foe) ? A::GET_ENTITY_COORDS(c.fight.foe, true) : Vec3{NAN, NAN, NAN};
+                    if (hasDesHeading && finite(foeAt)) A::SET_PED_DESIRED_HEADING(c.actor, wrap_rad(std::atan2(-(foeAt.x - cpos.x), foeAt.y - cpos.y)));
                     continue;
                 }
                 if (bareHands) {
@@ -11771,6 +12004,12 @@ void run(void*) {
                 }
             }
 
+            if (keyboardClone) {
+                if (in.fire && !std::exchange(c.triggerHeld, in.fire)) c.clickUntilMs = tNow + 260;
+                c.triggerHeld = in.fire;
+                if (!in.aim && !in.fire) c.aimedMs = 0;
+                else if (!c.aimedMs) c.aimedMs = tNow;
+            }
             // --- Aiming, strafing and firing on foot (always-on clone auto-aim) ---
             if ((in.aim || in.fire) && finite(cpos)) {
                 c.wasAiming = true;
@@ -11861,7 +12100,7 @@ void run(void*) {
                     }
                 }
 
-                if (in.fire) {
+                if (in.fire || (keyboardClone && tNow < c.clickUntilMs)) {
                     if (split.live && keyboardClone && split.carried.riding(true)) { // Where it will be when the gun goes off.
                         aimPos.x += split.carried.vx * dt;
                         aimPos.y += split.carried.vy * dt;
@@ -11917,6 +12156,18 @@ void run(void*) {
             }
 
             const float inputMag = std::min(1.0f, std::hypot(in.moveFwd, in.moveRight));
+            // On the ground, on his own feet, and not on something that moves.
+            const bool feetHelp = keyboardClone && !c.swim.on && split.live && extra(Extra::QuickFeet) && hasPushAlong && hasForward && split.carried.known &&
+                !split.carried.riding(false) && std::fabs(split.carried.vz) < 1.6f && !(hasIsRagdoll && A::IS_PED_RAGDOLL(c.actor)) && !traversalNatives.active(c.actor);
+            if (!feetHelp) c.feet.forget();
+            // The game leaves him with both hands on his gun after a fight, for minutes. P1 lets it hang.
+            if (keyboardClone && hasActionMode && tNow - easeMs >= 700 && !valid(c.fight.foe) && tNow - c.lastShotMs > 2500) {
+                easeMs = tNow;
+                if (A::IS_PED_USING_ACTION_MODE(c.actor) && dispatched()) {
+                    log_first_use("P2 at ease");
+                    A::SET_PED_USING_ACTION_MODE(c.actor, false, -1);
+                }
+            }
             const bool walkReplacesAim = mode == MoveMode::Anim && hasWalkTask && inputMag > 0.08f && finite(cpos);
             if ((hadAimTask || hadMeleeTask) && !walkReplacesAim && hasStand) A::TASK_STAND_STILL(c.actor, -1);
             if (inputMag > 0.08f && finite(cpos)) {
@@ -12040,6 +12291,14 @@ void run(void*) {
                     }
                     if (hasDesHeading) A::SET_PED_DESIRED_HEADING(c.actor, heading);
                     if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, c.smoothedPace);
+                    if (feetHelp) {
+                        if (!c.wasMoving) c.feet.starts(tNow);
+                        const Vec3 forward = A::GET_ENTITY_FORWARD_VECTOR(c.actor);
+                        // Only once he looks that way, or he would slide sideways.
+                        const float most = c.crouch.on || targetPace < 1.5f ? 1.4f : 2.6f;
+                        const float speed = finite(forward) && forward.x * dx + forward.y * dy > 0.5f ? c.feet.start(split.carried.speed(), most, tNow) : 0.0f;
+                        if (speed > 0.0f) log_first_use("a quicker start"), A::SET_ENTITY_VELOCITY(c.actor, Vec3{dx * speed, dy * speed, split.carried.vz});
+                    }
                 } else if (mode == MoveMode::Anim && hasWalkTask) {
                     if (refresh_walk_task(c, heading, targetPace, tNow)) {
                         // Keep the navmesh target close (4.5 m) so it stays on the local navmesh
@@ -12068,6 +12327,7 @@ void run(void*) {
                 c.wasMoving = true;
             } else if (c.wasMoving) {
                 c.wasMoving = false;
+                if (feetHelp) c.feet.stops(split.carried.vx, split.carried.vy, tNow);
                 c.push.reset();
                 if (keyboardClone) {
                     detour.reset();
@@ -12081,6 +12341,11 @@ void run(void*) {
                     if (hasDesBlend) A::SET_PED_DESIRED_MOVE_BLEND_RATIO(c.actor, 0.0f);
                     if (hasStand) A::TASK_STAND_STILL(c.actor, -1);
                     else if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
+                }
+            } else if (feetHelp) {
+                if (const float speed = c.feet.stop(split.carried.speed(), tNow); speed >= 0.0f) {
+                    log_first_use("a quicker stop");
+                    A::SET_ENTITY_VELOCITY(c.actor, Vec3{c.feet.dx * speed, c.feet.dy * speed, split.carried.vz});
                 }
             }
         }
@@ -12351,16 +12616,9 @@ void run(void*) {
                         append_marks(reticles, marks, pane.source.y + pane.source.h * (compass ? 0.085f : 0.045f));
                         if (!nearby) append_head_badge(slot.actor, slot.inVehicle, kPlayerColors[0], coop_menu::kPlayerTags[0], slot.gauge);
                         find_friend(pane, split.p2, player, ppos, clonePositions[0], kPlayerColors[0], coop_menu::kPlayerTags[0], playerInVeh);
-                        if (cursor && split.cleanHud && !c.wasAiming) {
-                            constexpr float dot = 0.0032f;
-                            const float across = dot / cursor->aspect;
-                            reticles.push_back({shvi::ui::DrawCmd::Rect, cursor->x - across * 0.5f - 0.0004f, cursor->y - dot * 0.5f - 0.0007f,
-                                                across + 0.0008f, dot + 0.0014f, {0, 0, 0, 90}, {}});
-                            reticles.push_back({shvi::ui::DrawCmd::Rect, cursor->x - across * 0.5f, cursor->y - dot * 0.5f, across, dot, {245, 246, 250, 170}, {}});
-                        } else if (cursor) {
-                            append_mouse_crosshair(reticles, c, *cursor, color,
+                        if (cursor)
+                            append_mouse_crosshair(reticles, c, *cursor,
                                                    ammoDisplay && !split.cleanHud && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow, extra(Extra::GunFeel) ? gunFeel.fight.bloom() : 0.0f);
-                        }
                         if (split.autoAim && c.wasAiming && valid(c.lastAimLock) && A::DOES_ENTITY_EXIST(c.lastAimLock)) {
                             const Vec3 tp = c.aimPoint ? *c.aimPoint : target_aim_point(c.lastAimLock);
                             float sx = 0.0f, sy = 0.0f;
@@ -12390,7 +12648,7 @@ void run(void*) {
                                 coop_style::Painter{reticles}.pill(key(Key::Team) + ": fire together with P1", s.x + s.w * 0.5f, s.y + s.h * 0.67f, 0.28f, coop_style::blue);
                         }
                         if (tNow < c.noticeUntilMs) coop_style::Painter{reticles}.pill(c.notice, s.x + s.w * 0.5f, s.y + s.h * 0.81f, 0.31f, color);
-                        if (c.underCloseAttack) coop_style::Painter{reticles}.pill("Space: break free!", s.x + s.w * 0.5f, s.y + s.h * 0.72f, 0.33f, coop_style::orange);
+                        if (c.underCloseAttack && !c.fistFight) coop_style::Painter{reticles}.pill("Space: break free!", s.x + s.w * 0.5f, s.y + s.h * 0.72f, 0.33f, coop_style::orange);
                     });
                     if (keyboardPlays && keyboardInput.helpHeld) {
                         append_key_help(reticles, cloneKeys.bindings, color, coop_split::pane(split.layout, 1).screen);
@@ -12492,7 +12750,7 @@ void run(void*) {
                 }
                 for (const auto& c : clones) {
                     if (cursor && mouseSlot == c.slotId && c.slotId < 3) {
-                        append_mouse_crosshair(reticles, c, *cursor, kPlayerColors[c.slotId + 1],
+                        append_mouse_crosshair(reticles, c, *cursor,
                                                ammoDisplay && c.wasAiming ? indicators.slots[c.slotId + 1].ammo : std::string(), tNow);
                     }
                     if (tNow < c.noticeUntilMs && valid(c.actor) && A::DOES_ENTITY_EXIST(c.actor) && c.slotId < 3) {

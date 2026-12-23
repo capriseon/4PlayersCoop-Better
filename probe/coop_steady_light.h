@@ -22,11 +22,16 @@ public:
     static constexpr int kEnough = 60;     // Pictures measured before it says anything.
     static constexpr int kTestFrames = 260; // The longest the other way is looked at.
     static constexpr int kHanding = 45;    // Frames in a row that own last frames have to work first.
+    static constexpr int kAgain = 6;       // The same once it has worked for a while: one odd frame is no reason to start over.
+    static constexpr int kSpare = 3;       // Frames in a row that may go without.
 
     // Every picture shown. `handed` says that this player's own last frame was given back for it.
     void frame(bool handed) {
-        handing_ = handed ? std::min(handing_ + 1, 1 << 20) : 0;
-        if (testing_ && (++testFor_ > kTestFrames || handing_ == 0)) testing_ = false, tested_ = true;
+        missed_ = handed ? 0 : missed_ + 1;
+        if (missed_ > kSpare) handing_ = proven_ ? kHanding - kAgain : 0, gone_ = true;
+        else if (handed) handing_ = std::min(handing_ + 1, 1 << 20), gone_ = false;
+        proven_ |= handing_ > kHanding * 6;
+        if (testing_ && (++testFor_ > kTestFrames || gone_)) testing_ = false, tested_ = true;
     }
     // A small copy of a player's picture. `still` is whether his camera stood still since his last one.
     void sample(int player, const Small& now, bool still, bool afresh) {
@@ -47,7 +52,7 @@ public:
         if (!testing_ && !tested_ && !afresh && marks_[0].count >= kEnough && marks_[1].count < kEnough && calm) testing_ = true, testFor_ = 0;
         if (testing_ && marks_[1].count >= kEnough) testing_ = false, tested_ = true;
     }
-    bool afresh() const { return handing_ < kHanding || testing_ || worse(); }
+    bool afresh() const { return gone_ || handing_ < kHanding || testing_ || worse(); }
     bool testing() const { return testing_; }
     int count(bool afresh) const { return marks_[afresh ? 1 : 0].count; }
     double flicker(bool afresh) const { return marks_[afresh ? 1 : 0].count ? marks_[afresh ? 1 : 0].sum / marks_[afresh ? 1 : 0].count : 0.0; }
@@ -60,8 +65,8 @@ private:
     struct Mark { double sum = 0.0; int count = 0; };
     std::array<Player, 2> players_{};
     std::array<Mark, 2> marks_{};
-    int handing_ = 0, testFor_ = 0;
-    bool testing_ = false, tested_ = false;
+    int handing_ = 0, testFor_ = 0, missed_ = 0;
+    bool gone_ = true, proven_ = false, testing_ = false, tested_ = false;
 };
 
 } // namespace coop_light_choice

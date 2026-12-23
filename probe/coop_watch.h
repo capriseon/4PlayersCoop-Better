@@ -25,7 +25,18 @@ struct Reader {
     std::array<std::atomic<std::uintptr_t>, 4> callers{};
 };
 
+// Nearly all of the game asks one small function for the place. Who called it, and when in a frame: characters and things
+// pick their detail by it, and with two cameras taking turns the time decides whose camera that is.
+struct Caller {
+    static constexpr std::size_t kSlots = 10;
+    std::atomic<std::uintptr_t> at{0};
+    std::array<std::atomic<std::uint32_t>, kSlots * 2> when{}; // Every 3 ms after a frame was built, with P1's place and with P2's.
+    std::atomic<std::uint32_t> threads{0};                      // One bit for each of 32 kinds: 1 is one thread only.
+};
+
 struct State {
+    std::array<Caller, 1024> asks{};
+    std::uintptr_t getter = 0; // Its instruction after the read.
     std::array<Reader, 512> readers{};
     std::atomic<bool> on{false}, busy{false};
     std::atomic<std::uint32_t> hits{0}, lost{0};
@@ -50,6 +61,20 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     }
     const auto at = static_cast<std::uintptr_t>(context->Rip);
     const DWORD thread = GetCurrentThreadId();
+    if (at == state.getter) {
+        // Such a small function keeps nothing on the stack: the way back is right there.
+        const auto from = *reinterpret_cast<const std::uintptr_t*>(context->Rsp);
+        const auto slot = std::min<std::size_t>(state.since() / 3000, Caller::kSlots - 1) + (state.holdsP2() ? Caller::kSlots : 0);
+        auto place = (from * 0x9E3779B97F4A7C15ull) >> 24;
+        for (std::size_t tries = 0; tries < state.asks.size(); ++tries, ++place) {
+            auto& c = state.asks[place % state.asks.size()];
+            std::uintptr_t empty = 0;
+            if (!c.at.compare_exchange_strong(empty, from) && empty != from) continue;
+            ++c.when[slot];
+            c.threads |= 1u << (thread / 4 % 32);
+            break;
+        }
+    }
     auto index = (at * 0x9E3779B97F4A7C15ull ^ thread * 0x85EBCA6Bull) >> 20;
     for (std::size_t tries = 0; tries < state.readers.size(); ++tries, ++index) {
         auto& r = state.readers[index % state.readers.size()];
@@ -157,6 +182,26 @@ inline void report() {
                       r->first.load() / 1000.0, r->last.load() / 1000.0, place(r->callers[0]), place(r->callers[1]), place(r->callers[2]), place(r->callers[3]));
         state.say(line);
     }
+    std::vector<const Caller*> asks;
+    for (const auto& c : state.asks)
+        if (c.at.load()) asks.push_back(&c);
+    std::sort(asks.begin(), asks.end(), [](const Caller* a, const Caller* b) { return a->at.load() < b->at.load(); });
+    lines = 0;
+    for (const auto* c : asks) {
+        if (++lines > 400) break;
+        int threads = 0;
+        for (auto bits = c->threads.load(); bits; bits &= bits - 1) ++threads;
+        const auto at = c->at.load();
+        std::string out = "asks from ";
+        std::snprintf(line, sizeof(line), "%llX on %d:", static_cast<unsigned long long>(at > state.image && at < state.imageEnd ? at - state.image : at), threads);
+        out += line;
+        for (std::size_t i = 0; i < c->when.size(); ++i) {
+            std::snprintf(line, sizeof(line), i == Caller::kSlots ? " | %u" : " %u", c->when[i].load());
+            out += line;
+        }
+        state.say(out.c_str());
+        if (lines % 12 == 0) Sleep(15); // The log is written by the game's thread as well.
+    }
     state.say("sound check: done");
 }
 
@@ -182,6 +227,11 @@ inline bool start(std::uintptr_t address, std::uintptr_t image, std::uintptr_t i
         r.at = 0, r.thread = 0, r.p1 = 0, r.p2 = 0, r.first = UINT32_MAX, r.last = 0;
         for (auto& c : r.callers) c = 0;
     }
+    for (auto& c : state.asks) {
+        c.at = 0, c.threads = 0;
+        for (auto& w : c.when) w = 0;
+    }
+    state.getter = image + 0x4F2B0E8;
     state.hits = 0, state.lost = 0;
     state.address = address, state.image = image, state.imageEnd = imageEnd;
     state.since = since, state.holdsP2 = holdsP2, state.say = say;

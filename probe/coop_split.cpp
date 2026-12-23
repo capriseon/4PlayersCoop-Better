@@ -12,6 +12,7 @@
 #include "coop_notes.h"
 #include "coop_past.h"
 #include "coop_quality.h"
+#include "coop_boom.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -20,6 +21,8 @@
 #include <d3d12.h>
 #include <d3dcommon.h>
 #include <dxgi1_4.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
 
 #include <atomic>
 #include <cstddef>
@@ -1421,6 +1424,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_past.inl"
 #include "coop_split_quality.inl"
 #include "coop_split_phases.inl"
+#include "coop_split_boom.inl"
 
 void present(const shvi_present_info* info, void*) {
     ++session.present;
@@ -2033,6 +2037,11 @@ coop_screens::Screen GameScreen() {
 }
 
 void SteadyLight(bool on) { steadyWanted = on; }
+bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
+    if (!(loud > 0.0f) || !boom::start()) return false;
+    boom::mixer.add(gun, loud, pan);
+    return true;
+}
 void OwnLighting(bool on) {
     on = on && lightShouldBeAfresh.load();
     static std::mutex mutex;
@@ -2105,6 +2114,7 @@ void Shutdown() {
         wait_for_hooks();
     }
     phases::detach();
+    boom::stop();
     if (quality::hookedAt) {
         quality::detach();
         wait_for_hooks();

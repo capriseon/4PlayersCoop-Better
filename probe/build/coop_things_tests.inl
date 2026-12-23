@@ -107,7 +107,12 @@ void test_steady_light() {
     expect(!good.afresh() && good.known() && !good.worse() && changes <= 3, "Then it goes on, is compared once, and stays with what flickers less.");
     expect(good.flicker(false) < 3.0 && good.flicker(true) > 10.0, "The numbers say how much.");
     good.frame(false);
-    expect(good.afresh(), "The moment own frames stop coming it starts afresh.");
+    expect(!good.afresh(), "One frame without is no reason to throw the light away.");
+    for (int i = 0; i < 4; ++i) good.frame(false);
+    expect(good.afresh(), "When own frames really stop coming it starts afresh.");
+    int again = 0;
+    while (good.afresh() && again < 60) good.frame(true), ++again;
+    expect(again <= 8, "And it goes on soon once they are back, now that it is known to work.");
     changes = 0;
     Light bad;
     play(bad, 1500, 14.0f, 6.0f, true, true, changes);
@@ -146,4 +151,113 @@ void test_side_by_side() {
     int lines = 0;
     r.tell("P1", [&](const char* line) { ++lines; if (std::getenv("V")) std::puts(line); });
     expect(lines == 4, "All of it in a few lines.");
+}
+
+// NEO 4.5: P2's cover, his first and last steps, the kick of his gun and the punch under his shots.
+void test_p2_feel() {
+    using namespace coop_keyboard;
+    Cover cover;
+    cover.enter({0, 1}, 1000);
+    expect(cover.along({1, 0}) == 1 && cover.along({-1, 0.2f}) == -1 && cover.along({0.3f, 1}) == 0 && cover.along({0, 0}) == 0, "Keys along the wall go along it.");
+    expect(!cover.wants_out({1, 0}, 2000) && !cover.wants_out({1, 0}, 2600), "Going along the wall does not leave it.");
+    expect(!cover.wants_out({0, -1}, 3000) && cover.wants_out({0, -1}, 3200), "Away from it does.");
+
+    // A run that ends: slower and slower, never pushed.
+    Footwork feet;
+    float speed = 4.5f, way = 0.0f;
+    feet.stops(4.5f, 0.0f, 1000);
+    for (std::uint64_t t = 1000; t < 1600; t += 33) {
+        const float most = feet.stop(speed, t);
+        if (most >= 0.0f) expect(most <= speed, "Nobody is sped up by stopping."), speed = most;
+        else speed = std::max(speed - 5.0f * 0.033f, 0.0f); // What the game does by itself.
+        way += speed * 0.033f;
+    }
+    expect(way > 0.35f && way < 0.95f, "He stands after about as far as P1.");
+    feet.starts(5000);
+    float first = 0.0f;
+    speed = 0.0f;
+    for (std::uint64_t t = 5000; t < 5400; t += 33) {
+        if (const float want = feet.start(speed, 2.6f, t); want > 0.0f) speed = want;
+        if (!first && speed > 0.4f) first = static_cast<float>(t - 5000) + 1.0f;
+    }
+    expect(first > 0.0f && first < 80.0f && speed <= 2.6f && speed > 1.5f, "He is on his way at once, and no faster than he may be.");
+    expect(feet.start(0.0f, 2.6f, 9000) == 0.0f && feet.stop(3.0f, 9000) < 0.0f, "Otherwise he is left alone.");
+    feet.stops(0.4f, 0.0f, 10000);
+    expect(feet.stop(3.0f, 10010) < 0.0f, "A slow step needs no help to stop.");
+
+    // The kick: up a tenth of a second later, as far as asked for, and most of it gone soon after.
+    coop_split::FollowCamera camera;
+    const auto open = [](coop_split::Point3, coop_split::Point3) { return 1.0f; };
+    camera.start(0.0f);
+    for (int i = 0; i < 100; ++i) camera.place({0, 0, 0}, false, true, 0.008f, 1.0f, 1.78f, open);
+    const float level = std::asin(camera.place({0, 0, 0}, false, true, 0.0f, 1.0f, 1.78f, open).forward.z);
+    camera.kick(1.5f, 0.0f);
+    float highest = 0.0f, when = 0.0f, later = 0.0f;
+    for (int i = 1; i <= 75; ++i) {
+        const float up = (std::asin(camera.place({0, 0, 0}, false, true, 0.008f, 1.0f, 1.78f, open).forward.z) - level) * 57.29578f;
+        if (up > highest) highest = up, when = static_cast<float>(i) * 8.0f;
+        later = up;
+    }
+    expect(highest > 1.25f && highest < 1.8f && when > 70.0f && when < 180.0f && later < 0.5f, "The gun kicks the way P1's does.");
+
+    // Its sound.
+    coop_boom::Mixer mixer;
+    std::vector<float> out(480 * 2);
+    mixer.add(coop_feel::Gun::Pistol, 1.0f, 0.0f);
+    expect(!mixer.mix(out.data(), 480, 2) && out[100] == 0.0f, "Nothing sounds before it is made.");
+    mixer.prepare();
+    for (int i = 0; i < 40; ++i) mixer.add(coop_feel::Gun::Rifle, 0.7f, 0.0f); // More than there is room for.
+    float loudest = 0.0f;
+    int blocks = 0;
+    while (true) {
+        std::fill(out.begin(), out.end(), 0.0f);
+        const bool more = mixer.mix(out.data(), 480, 2);
+        for (const float v : out) loudest = std::max(loudest, std::fabs(v)), expect(std::isfinite(v), "Only sound comes out.");
+        ++blocks;
+        if (!more || blocks > 400) break;
+    }
+    expect(loudest > 0.2f && blocks < 200, "Shots sound and end.");
+    for (int gun = 0; gun < 6; ++gun) {
+        const auto sound = coop_boom::make(static_cast<coop_feel::Gun>(gun), 1);
+        float peak = 0.0f;
+        for (const float v : sound) peak = std::max(peak, std::fabs(v));
+        expect(peak > 0.25f && peak <= 1.0f && std::fabs(sound.front()) < 0.01f && std::fabs(sound.back()) < 0.01f, "Every gun has one, without a click at the ends.");
+    }
+}
+
+// A turn that slips, and a frame that nobody sees, must not cost the light of a player's last frame.
+void test_turns_that_slip() {
+    using coop_past::Finder;
+    Finder finder;
+    std::array<int, 12> spots{};
+    const coop_past::Shape shape{960, 540, 1, 1, 26, 0};
+    int parity = 0;
+    const auto draw = [&](int player, bool extra = false) {
+        for (int pass = 0; pass < (extra ? 2 : 1); ++pass, parity ^= 1)
+            for (int i = 0; i < 6; ++i) finder.note(&spots[static_cast<std::size_t>(i * 2 + parity)], shape, 1, true, true, 1);
+        const auto turn = finder.end(player);
+        finder.begin();
+        return turn;
+    };
+    for (int i = 0; i < 60; ++i) draw(i & 1);
+    expect(finder.pairs() == 6, "Six pairs.");
+    expect(draw(1) == Finder::Turn::Slipped && finder.pairs() == 6, "Twice the same player: the pictures change owners.");
+    bool fine = true;
+    for (int i = 0; i < 40; ++i) fine = fine && draw(i & 1) == Finder::Turn::Fine && finder.pairs() == 6;
+    expect(fine, "And it goes on without learning again.");
+    expect(draw(1, true) == Finder::Turn::Two && finder.pairs() == 6, "A frame that was not shown.");
+    for (int i = 0; i < 40; ++i) fine = fine && draw(i & 1) == Finder::Turn::Fine && finder.pairs() == 6;
+    expect(fine, "The same.");
+}
+
+// One click is one punch, and nobody fights by himself.
+void test_one_punch() {
+    using coop_fight::Leash;
+    expect(!Leash::punch_over(1000, 0, false, 1900) && Leash::punch_over(1000, 0, false, 2400), "A punch that never shows is given up on.");
+    expect(!Leash::punch_over(1000, 1300, true, 1700) && Leash::punch_over(1000, 1300, false, 1600) && Leash::punch_over(1000, 1300, true, 2100), "It is over when it ends, and before the next one.");
+    Leash leash;
+    int orders = 0;
+    for (std::uint64_t t = 5000; t < 6000; t += 33) orders += leash.call(true, t);
+    expect(orders >= 4 && orders <= 6 && !leash.settled(true, 6000), "He is told to stop until he does, not in every frame.");
+    expect(!leash.call(false, 6000) && !leash.settled(false, 6100) && leash.settled(false, 6500), "And then he is quiet.");
 }

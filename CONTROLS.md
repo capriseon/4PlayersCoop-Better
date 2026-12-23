@@ -162,7 +162,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Jump, climb or vault | Space. The character turns to the held direction first and climbs if something is in the way |
 | Take or leave cover | Q outside aim, next to a wall, vehicle or object |
 | Aim / fire at the cursor | Right / left mouse button |
-| Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8) |
+| Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8). One click is one punch |
 | Dodge | Space in a fist fight, to the side you hold. Without a direction he steps back. A hit in that moment does nothing |
 | Block | Hold the right mouse button with empty hands in a fist fight. Hits do much less |
 | Mark an enemy for the team | Middle mouse button on them. Again removes the mark |
@@ -193,6 +193,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Eat a snack | N. Gives back half of full health |
 | Share food | E right next to P1, when one of you is hurt |
 | Crouch | Tap Ctrl, or Z |
+| Swim down / up | The crouch key / Space, in deep water |
 | Aim / fire with the automatic lock | C / G |
 | Previous / next target | Hold right mouse button or C, then tap Q / E |
 | Select a weapon | 1 unarmed, 2 pistol, 3 SMG, 4 shotgun, 5 rifle, 6 sniper, 7 heavy, 8 melee, 9 throwable |
@@ -233,7 +234,7 @@ Point at the head to aim at the head. Between two people near the crosshair, the
 
 **Changing keys.** Add any of these lines to `runtime/shvi/coop.ini` and restart: `key_forward`, `key_back`, `key_left`, `key_right`, `key_sprint`, `key_walk`, `key_jump`, `key_cover`, `key_aim`, `key_fire`, `key_lock_aim`, `key_lock_fire`, `key_previous_target`, `key_next_target`, `key_interact`, `key_vehicle`, `key_next_weapon`, `key_last_weapon`, `key_reload`, `key_crouch`, `key_mark`, `key_talk`, `key_insult`, `key_catch_up`, `key_help`, `key_look_around`, `key_eat`, `key_team`, `key_whistle`, `key_shoulder`, `key_lights`, `key_sit`. For example `key_cover = mouse4`. Use a letter, `space`, `shift`, `alt`, `tab`, `capslock`, `enter`, `up`, `down`, `left`, `right`, `comma`, `period`, `slash`, `semicolon`, `minus`, `equals`, or `mouse1` to `mouse5`. Ctrl and the number row are reserved.
 
-**Cover.** Hold aim to step out and shoot, and release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
+**Cover.** Walk along the wall with the movement keys: he stays low and stops where it ends. Hold aim to shoot: over a low wall he stands up, beside a tall one he leans out. Release it to go back. Leave with Q, Space, Shift while moving, or by walking away from the wall. If the game does not take cover on its own, the character crouches at the wall instead.
 
 **Vehicles.** Press F again to get in at once. If the game never starts getting in, the character is seated after a few seconds.
 

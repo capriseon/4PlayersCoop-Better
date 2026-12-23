@@ -681,19 +681,38 @@ public:
         return out;
     }
 
-    static void AppendReticle(shvi::ui::DrawList& out, float sx, float sy, shvi::ui::Color color, const char* label, float open = 0.0f) {
+    // Three thin white marks with a dark edge, the way the game draws P1's. `open` from 0 to 1: how far they are apart.
+    // `shown` fades it in.
+    static void AppendReticle(shvi::ui::DrawList& out, float sx, float sy, shvi::ui::Color color, const char* label, float open = 0.0f, float aspect = 16.0f / 9.0f, float shown = 1.0f) {
         using Cmd = shvi::ui::DrawCmd;
-        constexpr float kArm = 0.0085f;
-        constexpr float kThickX = 0.0018f;
-        constexpr float kThickY = 0.0032f;
-        const float kGap = 0.0040f + 0.0085f * open; // Opens when he shoots or is hit.
-        out.push_back({Cmd::Rect, sx - kGap - kArm, sy - kThickY * 0.5f, kArm, kThickY, color, {}});
-        out.push_back({Cmd::Rect, sx + kGap, sy - kThickY * 0.5f, kArm, kThickY, color, {}});
-        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy - kGap - 0.0066f * open - kArm * 1.6f, kThickX, kArm * 1.6f, color, {}});
-        out.push_back({Cmd::Rect, sx - kThickX * 0.5f, sy + kGap + 0.0066f * open, kThickX, kArm * 1.6f, color, {}});
-        if (label && *label) {
-            out.push_back({Cmd::Text, sx + kGap + kArm + 0.003f, sy - 0.011f, 0, 0, color, label});
+        // In screen heights.
+        constexpr float kLong = 0.0100f, kThick = 0.0020f, kEdge = 0.0009f;
+        const float gap = 0.0078f + 0.0215f * open;
+        const auto mark = [&](float x, float y, float w, float h, float grow, shvi::ui::Color c) {
+            out.push_back({Cmd::Rect, sx + (x - grow) / aspect, sy + y - grow, (w + 2.0f * grow) / aspect, h + 2.0f * grow, c, {}});
+        };
+        const auto faded = [&](int a) { return static_cast<std::uint8_t>(static_cast<float>(a) * std::clamp(shown, 0.0f, 1.0f)); };
+        color.a = faded(color.a);
+        const shvi::ui::Color dark{0, 0, 0, faded(150)};
+        for (const bool edge : {true, false}) {
+            const auto c = edge ? dark : color;
+            const float grow = edge ? kEdge : 0.0f;
+            mark(-gap - kLong, -kThick * 0.5f, kLong, kThick, grow, c);
+            mark(gap, -kThick * 0.5f, kLong, kThick, grow, c);
+            mark(-kThick * 0.5f, gap - 0.0020f, kThick, kLong * 1.18f, grow, c);
         }
+        if (label && *label) {
+            color.a = faded(230);
+            out.push_back({Cmd::Text, sx + (gap + kLong) / aspect + 0.003f, sy - 0.011f, 0, 0, color, label});
+        }
+    }
+    // Where he looks while he does not aim.
+    static void AppendDot(shvi::ui::DrawList& out, float sx, float sy, float aspect, float shown = 1.0f) {
+        using Cmd = shvi::ui::DrawCmd;
+        constexpr float dot = 0.0030f, edge = 0.0008f;
+        const auto faded = [&](int a) { return static_cast<std::uint8_t>(static_cast<float>(a) * std::clamp(shown, 0.0f, 1.0f)); };
+        out.push_back({Cmd::Rect, sx - (dot * 0.5f + edge) / aspect, sy - dot * 0.5f - edge, (dot + 2 * edge) / aspect, dot + 2 * edge, {0, 0, 0, faded(90)}, {}});
+        out.push_back({Cmd::Rect, sx - dot * 0.5f / aspect, sy - dot * 0.5f, dot / aspect, dot, {245, 246, 250, faded(165)}, {}});
     }
 
 private:
