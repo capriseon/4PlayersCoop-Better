@@ -6389,6 +6389,11 @@ void run(void*) {
         bool cleanHud = true;
         bool autoAim = false, sameCar = true, sharp = true, stopWarp = true, sharpTried = false, warpReady = false;
         coop_scene::Mode world = coop_scene::Mode::Deep;
+        coop_far::Way far = coop_far::Way::First;
+        bool farTried = false;
+        float carTurning = 0.0f, lastCarHeading = 0.0f; // Of P2's car, for his camera.
+        bool carKnown = false;
+        float rushing = 0.0f; // Seconds that somebody has been driving fast, and then how long it still counts.
         int sharpness = 1, fov = 1;
         coop_split::P1Lens p1Lens;
         float p1Wider = 1.0f;
@@ -6472,6 +6477,7 @@ void run(void*) {
     split.allKnown = split.smoothKnown;
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     split.world = coop_scene::parse(load_coop_setting(coopIni, coop_scene::setting));
+    split.far = coop_far::parse(load_coop_setting(coopIni, coop_far::setting));
     bool mouseAimSetting = !coop_setting_is(coopIni, coop_keyboard::mouse_aim_setting, "off");
     PlayerIndicators indicators;
     auto loggedMode = healthBars;
@@ -6938,13 +6944,19 @@ void run(void*) {
         set_status("P2's hair fix was starting when the game closed, so it is now off");
         api->log("story_probe: the game closed while P2's place in the world was starting; it is now off");
     }
+    if (lastTrial == coop_far::setting) {
+        split.far = coop_far::Way::Off;
+        save_coop_setting(coopIni, coop_far::setting, "off");
+        set_status("The detail for far apart was starting when the game closed, so it is now off");
+        api->log("story_probe: the game closed while detail by the right player was starting; it is now off");
+    }
     if (lastTrial == coop_prompts::setting) {
         split.prompts = coop_prompts::Mode::ByHand;
         save_coop_setting(coopIni, coop_prompts::setting, coop_prompts::keys[static_cast<std::size_t>(split.prompts)]);
         set_status("P1's automatic prompts were starting when the game closed. F3 still shows the whole picture");
         api->log("story_probe: the game closed while P1's automatic prompts were starting; they are now by hand");
     }
-    bool soundCheckDue = !coop_setting_is(coopIni, "detail_check_1", "done");
+    bool soundCheckDue = !coop_setting_is(coopIni, "detail_check_2", "done");
     if (lastTrial == "sound_check") api->log("story_probe: the game closed during the sound check; it will not start by itself again");
     bool workoutsOk = lastTrial != "p2_workout";
     if (!workoutsOk) api->log("story_probe: the game closed while P2 started an exercise; those are off for now");
@@ -7098,7 +7110,7 @@ void run(void*) {
     std::uint64_t sidesMs = 0;
     int sidesSaid = 0;
     const bool sideReloads = has("IS_PED_RELOADING");
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "16");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "18");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -7164,7 +7176,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "16");
+        save_coop_setting(coopIni, "code_notes", "18");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -7774,6 +7786,7 @@ void run(void*) {
                 view.splitSharp = split.sharp;
                 view.stopWarp = split.stopWarp;
                 view.splitWorld = split.world;
+                view.farDetail = split.far;
                 view.extras = extras;
                 view.role = crew.role;
                 view.house = house.shown();
@@ -8101,6 +8114,12 @@ void run(void*) {
                         split.worldAtMs = tNow; // Picked by hand: at once.
                         if (!save_coop_setting(coopIni, coop_scene::setting, coop_scene::keys[static_cast<unsigned>(split.world)]))
                             set_status("P2's hair fix changed, save failed");
+                        break;
+                    case coop_menu::Operation::CycleFarDetail:
+                        split.far = coop_far::next(split.far);
+                        split.farTried = true; // Picked by hand: at once.
+                        if (!save_coop_setting(coopIni, coop_far::setting, coop_far::keys[static_cast<unsigned>(split.far)]))
+                            set_status("Detail far apart changed, save failed");
                         break;
                     case coop_menu::Operation::WatchReaders:
                         // The menu has to close first: split screen steps aside while it is open.
@@ -9528,6 +9547,7 @@ void run(void*) {
                                   split.camera.yaw, split.camera.pitch, dt);
             Ref carrier = c.actor;
             split.camera.speed = 0.0f;
+            if (!riding) split.carKnown = false;
             if (riding && hasGetVehUsing) {
                 if (const Ref vehicle = A::GET_VEHICLE_PED_IS_USING(c.actor, false); valid(vehicle)) {
                     carrier = vehicle;
@@ -9548,7 +9568,12 @@ void run(void*) {
                             api->log(line);
                         }
                     }
-                    if (finite(ahead) && !aiming) split.camera.trail(std::atan2(-ahead.x, ahead.y), hasEntitySpeed && A::GET_ENTITY_SPEED(vehicle) > 2.5f, dt);
+                    if (finite(ahead)) {
+                        const float heading = std::atan2(-ahead.x, ahead.y);
+                        split.carTurning = split.carKnown && dt > 0.004f ? std::remainder(heading - split.lastCarHeading, 6.2831853f) / dt : 0.0f;
+                        split.lastCarHeading = heading, split.carKnown = true;
+                        if (!aiming) split.camera.trail(heading, split.camera.speed > 2.5f, dt, split.carTurning);
+                    }
                 }
             }
             const Vec3 at = clonePositions[0];
@@ -9593,16 +9618,21 @@ void run(void*) {
                     }
                 }
                 coop_split::PlaceWorld(split.worldTried ? split.world : coop_scene::Mode::Off);
+                if (split.far != coop_far::Way::Off && !split.farTried && split.worldTried && split.liveMs >= 11 * slotMs) {
+                    split.farTried = true;
+                    try_out(coop_far::setting);
+                }
+                coop_split::FarDetail(split.farTried ? split.far : coop_far::Way::Off);
                 // By itself, once ever: the two apart on foot with Way 4, everything started, nobody busy.
                 if (soundCheckDue) {
                     const bool calm = split.world == coop_scene::Mode::Deep && split.worldTried && split.detailTried && !cloneInVehList[0] && !playerInVeh &&
-                        !c.wasAiming && tNow >= split.p1BusyUntilMs && split.liveMs > 60000 && tNow - split.liveSinceMs > 5000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 28.0f * 28.0f;
+                        !c.wasAiming && tNow >= split.p1BusyUntilMs && split.liveMs > 30000 && tNow - split.liveSinceMs > 5000 && finite(ppos) && finite(at) && dist_sq(ppos, at) > 28.0f * 28.0f;
                     if (!calm) split.calmSinceMs = 0;
                     else if (!split.calmSinceMs) split.calmSinceMs = tNow;
                     else if (tNow - split.calmSinceMs > 3000) {
                         soundCheckDue = false;
                         trial.begin("sound_check", tNow);
-                        save_coop_setting(coopIni, "detail_check_1", "done");
+                        save_coop_setting(coopIni, "detail_check_2", "done");
                         split.watchAtMs = tNow;
                     }
                 }
@@ -9650,7 +9680,14 @@ void run(void*) {
                     std::snprintf(line, sizeof(line), "story_probe: more detail %s: %.1f frames per second, %.1f before", what, now, was);
                     api->log(line);
                 });
-                const bool more = wantsMore && split.afford.on();
+                // Two cars going fast in different directions have twice the city to bring in. What nobody can make out
+                // at that speed anyway waits until they are slower for a while: switching it costs a moment, too.
+                {
+                    const float own = playerInVeh && hasEntitySpeed && valid(playerVehicle) ? A::GET_ENTITY_SPEED(playerVehicle) : 0.0f;
+                    const bool quick = std::max(std::isfinite(own) ? own : 0.0f, split.camera.speed) > (split.rushing > 2.0f ? 7.0f : 13.0f);
+                    split.rushing = quick ? (split.rushing > 2.0f ? 14.0f : split.rushing + dt) : split.rushing > 2.0f ? split.rushing - dt : 0.0f;
+                }
+                const bool more = wantsMore && split.afford.on() && split.rushing <= 2.0f;
                 coop_split::MoreDetail(more);
                 split.pace.update(coop_split::HasMoreDetail(), dt, [&](float off, float on) {
                     char line[140];
@@ -9702,7 +9739,7 @@ void run(void*) {
         }
         // Stays through the map and menus: loading everything again each time would show.
         if (split.mode == coop_split::Mode::Off || clones.empty()) coop_split::MoreDetail(false);
-        if (!split.running) coop_split::SmoothHalves(false, false), coop_split::FsrHalves(false);
+        if (!split.running) coop_split::FarDetail(coop_far::Way::Off), coop_split::SmoothHalves(false, false), coop_split::FsrHalves(false);
         const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit && !split.together;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -10467,7 +10504,7 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "16");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "18");
             }
             // P1 and P2 side by side, in numbers (coop_side_by_side.h).
             for (std::size_t who = 0; who < 2; ++who) {

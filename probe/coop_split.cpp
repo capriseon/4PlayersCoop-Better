@@ -5,6 +5,7 @@
 #include "coop_things.h"
 #include "coop_steady_light.h"
 #include "coop_dlss.h"
+#include "coop_far.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
@@ -310,6 +311,11 @@ void put_back(std::uint64_t frame) {
     scene.copies.move(scene.p2, scene.p1.pose.position);
 }
 
+namespace far_detail {
+void expect(bool p2, const PackedPosition& at);
+void done();
+}
+
 // Gives P1's place back a set time after P2's frame was built, for the ways that ask for one.
 struct Keeper {
     HANDLE thread = nullptr, wake = nullptr;
@@ -357,6 +363,7 @@ struct Keeper {
 
 void on_publish_scene(const EngineCameraInput* input) {
     Inside guard;
+    if (from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva)) far_detail::done();
     const auto mode = static_cast<coop_scene::Mode>(sceneMode.load());
     if (!input || !from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva) || (mode == coop_scene::Mode::Off && !seeEveryone.load()) ||
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
@@ -478,6 +485,11 @@ void on_build_frame() {
         lastBuilt = scene.builtMs;
         scene.building += scene.builtMs - start;
         ++scene.timed;
+        // What gets how much detail in the next frame is decided from here on.
+        if (alternate.load() && !showDecoy.load() && status.load() == Status::Live && usable(now.view) && scene.publishedMs > 0.0) {
+            const bool p2Next = (frame + 1) & 1;
+            far_detail::expect(p2Next, p2Next ? encode(now.view.position) : scene.p1.pose.position);
+        }
         if (!placed || scene.placedFor != frame) return;
         // P1's next update steers by the direction, so that goes back at once.
         if (scene.turned && mode != coop_scene::Mode::Off) {
@@ -674,7 +686,9 @@ struct Gate {
     }
 } gate; // Never freed: a call may be on its way through at any time.
 
+namespace far_detail { void done(); }
 void engage(bool on) {
+    if (!on) far_detail::done();
     if (gate.engaged) InterlockedExchange(reinterpret_cast<volatile LONG*>(gate.engaged), on ? 1 : 0);
 }
 
@@ -1471,6 +1485,8 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_past.inl"
 #include "coop_split_quality.inl"
 #include "coop_split_phases.inl"
+#include "coop_split_steps.inl"
+#include "coop_split_far.inl"
 #include "coop_split_boom.inl"
 
 void present(const shvi_present_info* info, void*) {
@@ -2061,9 +2077,16 @@ bool NoteCode(Log logger) {
         counted = !phases::go_on([](const char* line) { log("split screen: %s", line); });
         return true;
     }
+    static bool stepped = false;
+    if (!stepped) {
+        stepped = !steps::go_on([](std::uintptr_t rva) { notes.first({rva, 3}); });
+        return true;
+    }
     if (notes) notes.go_on(logger);
     return static_cast<bool>(notes);
 }
+
+void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
 
 void SmoothHalves(bool on, bool quick) {
     sharp::quick = quick;
@@ -2177,6 +2200,11 @@ void Shutdown() {
         wait_for_hooks();
     }
     phases::detach();
+    steps::detach();
+    if (far_detail::hookedAt) {
+        far_detail::detach();
+        wait_for_hooks();
+    }
     boom::stop();
     if (quality::hookedAt) {
         quality::detach();

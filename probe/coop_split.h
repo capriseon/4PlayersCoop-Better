@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coop_far.h"
 #include "coop_screens.h"
 
 #include <algorithm>
@@ -245,11 +246,19 @@ struct FollowCamera {
         kickStays += degrees * 0.12f / kDegrees;
     }
 
-    // While driving, swing back behind the vehicle once the mouse rests.
-    void trail(float heading, bool moving, float dt) {
-        if (!moving || idle < 1.0f) return;
-        const float ease = 1.0f - std::exp(-2.2f * dt);
-        yaw = std::remainder(yaw + std::remainder(heading - yaw, 6.28318531f) * ease, 6.28318531f);
+    // While driving, swing back behind the vehicle once the mouse rests. It takes hold gently, holds on firmer the faster
+    // the car is, and looks into a corner a little: a view that only ever catches up shows the road too late.
+    // `turning` is how fast the car turns, in radians per second, left positive.
+    static constexpr float kRest = 0.6f, kTakesHold = 0.7f, kIntoCorner = 0.24f, kMostInto = 0.30f;
+    float turningSoft = 0.0f;
+    void trail(float heading, bool moving, float dt, float turning = 0.0f) {
+        dt = std::clamp(dt, 0.0f, 0.1f);
+        turningSoft += ((std::isfinite(turning) && std::fabs(turning) < 6.0f ? turning : 0.0f) - turningSoft) * (1.0f - std::exp(-5.0f * dt));
+        if (!moving || idle < kRest) return;
+        const float hold = std::clamp((idle - kRest) / kTakesHold, 0.0f, 1.0f), fast = std::clamp((speed - 4.0f) / 22.0f, 0.0f, 1.0f);
+        const float ease = 1.0f - std::exp(-(2.2f + 2.6f * fast) * hold * hold * (3.0f - 2.0f * hold) * dt);
+        const float want = heading + std::clamp(turningSoft * kIntoCorner * fast, -kMostInto, kMostInto);
+        yaw = std::remainder(yaw + std::remainder(want - yaw, 6.28318531f) * ease, 6.28318531f);
         pitch += (-0.14f - pitch) * ease;
     }
 
@@ -635,6 +644,8 @@ coop_screens::Screen GameScreen();
 void OwnPast(bool on);
 // The players' pictures come in turns. Moves the one whose turn it is not on to where he is by now, so both halves
 // change with every frame. `quick` goes by the newest camera of all, for both.
+// Detail is chosen by the player whose frame is next (coop_far.h).
+void FarDetail(coop_far::Way way);
 void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);

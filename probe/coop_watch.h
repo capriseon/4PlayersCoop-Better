@@ -34,9 +34,12 @@ struct Caller {
     std::atomic<std::uint32_t> threads{0};                      // One bit for each of 32 kinds: 1 is one thread only.
 };
 
+inline constexpr std::uintptr_t kFocusMark = std::uintptr_t{1} << 63;
 struct State {
     std::array<Caller, 1024> asks{};
     std::uintptr_t getter = 0; // Its instruction after the read.
+    std::atomic<std::uintptr_t> getterToo{0}; // The same in the mod's own, when the function is hooked.
+    std::uintptr_t focusBack = 0;             // Where the game's own "measured from" gets its answer. Who asked that is one further up.
     std::array<Reader, 512> readers{};
     std::atomic<bool> on{false}, busy{false};
     std::atomic<std::uint32_t> hits{0}, lost{0};
@@ -61,9 +64,13 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     }
     const auto at = static_cast<std::uintptr_t>(context->Rip);
     const DWORD thread = GetCurrentThreadId();
-    if (at == state.getter) {
+    if (at == state.getter || (at && at == state.getterToo.load(std::memory_order_relaxed))) {
         // Such a small function keeps nothing on the stack: the way back is right there.
-        const auto from = *reinterpret_cast<const std::uintptr_t*>(context->Rsp);
+        const auto* top = reinterpret_cast<const std::uintptr_t*>(context->Rsp) + (at == state.getter ? 0 : 1); // The mod's own has one register saved there.
+        auto from = *top;
+        // Its frame: 58 bytes and two registers. Marked with the top bit, for the report.
+        const bool focus = from == state.focusBack;
+        if (focus) from = top[0x70 / 8] | kFocusMark;
         const auto slot = std::min<std::size_t>(state.since() / 3000, Caller::kSlots - 1) + (state.holdsP2() ? Caller::kSlots : 0);
         auto place = (from * 0x9E3779B97F4A7C15ull) >> 24;
         for (std::size_t tries = 0; tries < state.asks.size(); ++tries, ++place) {
@@ -191,8 +198,8 @@ inline void report() {
         if (++lines > 400) break;
         int threads = 0;
         for (auto bits = c->threads.load(); bits; bits &= bits - 1) ++threads;
-        const auto at = c->at.load();
-        std::string out = "asks from ";
+        const auto at = c->at.load() & ~kFocusMark;
+        std::string out = c->at.load() & kFocusMark ? "asks for the focus from " : "asks from ";
         std::snprintf(line, sizeof(line), "%llX on %d:", static_cast<unsigned long long>(at > state.image && at < state.imageEnd ? at - state.image : at), threads);
         out += line;
         for (std::size_t i = 0; i < c->when.size(); ++i) {
@@ -232,6 +239,7 @@ inline bool start(std::uintptr_t address, std::uintptr_t image, std::uintptr_t i
         for (auto& w : c.when) w = 0;
     }
     state.getter = image + 0x4F2B0E8;
+    state.focusBack = image + 0x4EC37D9;
     state.hits = 0, state.lost = 0;
     state.address = address, state.image = image, state.imageEnd = imageEnd;
     state.since = since, state.holdsP2 = holdsP2, state.say = say;

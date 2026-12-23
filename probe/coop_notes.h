@@ -208,6 +208,44 @@ inline bool bridge_passing(CONTEXT& context) {
     return true;
 }
 
+// The same, wherever the game calls a function of something that is in rcx: "call [rax+n]", with rax read out of it an
+// instant before. On 23 December it was P2's own task: he had just been given a new one while another thread of the game's
+// was still at work on the old one, and what stood there by then was the start of something else.
+constexpr std::uintptr_t kTaskCallRva = 0xA76CB4; // Only wants to know what kind of task it is. There, no answer will do.
+inline bool bridge_call(CONTEXT& context) {
+    std::uint8_t code[6]{};
+    if (!peek(context.Rip, code, sizeof(code)) || code[0] != 0xFF) return false;
+    std::int32_t slot = 0;
+    if (code[1] == 0x50) slot = static_cast<std::int8_t>(code[2]);
+    else if (code[1] == 0x90) std::memcpy(&slot, code + 2, 4);
+    else return false;
+    if (slot < 0 || slot > 0x1000 || (slot & 7) || (context.Rcx & 7)) return false;
+    const auto in_game = [](std::uint64_t at) { return at >= state.image && at < state.end; };
+    if (in_game(context.Rax)) return false; // It was all right, so it is something else.
+    static std::atomic<int> times{0};
+    if (times.load() >= 60) return false;
+    bool back = false;
+    for (int tries = 0; tries < 400 && !back; ++tries) {
+        std::uint64_t kind = 0, call = 0;
+        back = peek(context.Rcx, &kind, sizeof(kind)) && in_game(kind) && peek(kind + static_cast<std::uint64_t>(slot), &call, sizeof(call)) && in_game(call);
+        if (back) context.Rax = kind;
+        else YieldProcessor();
+    }
+    if (!back) {
+        if (context.Rip != state.image + kTaskCallRva) return false;
+        static std::uint64_t nobody[16];
+        std::fill(std::begin(nobody), std::end(nobody), reinterpret_cast<std::uint64_t>(&nothing));
+        context.Rax = reinterpret_cast<std::uint64_t>(&nobody[0]);
+    }
+    if (const int n = ++times; n <= 20) {
+        char line[160];
+        std::snprintf(line, sizeof(line), "crash notes: caught, the game goes on. What was to be called at %llX had just been replaced, %s (%d)",
+                      static_cast<unsigned long long>(context.Rip - state.image), back ? "and the new one was there" : "and nothing was there", n);
+        state.real->log(line);
+    }
+    return true;
+}
+
 inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     const auto& what = *info->ExceptionRecord;
     const auto at = static_cast<std::uintptr_t>(info->ContextRecord->Rip);
@@ -218,7 +256,7 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     const auto wanted = what.ExceptionInformation[1];
     if (VirtualQuery(reinterpret_cast<const void*>(wanted), &memory, sizeof(memory)) && memory.State == MEM_COMMIT) return EXCEPTION_CONTINUE_SEARCH;
     const bool passing = bridge_passing(*info->ContextRecord);
-    if (passing) return EXCEPTION_CONTINUE_EXECUTION;
+    if (passing || bridge_call(*info->ContextRecord)) return EXCEPTION_CONTINUE_EXECUTION;
     if (state.written.fetch_add(1) < 6) write_notes(what, *info->ContextRecord);
     if (state.inside.load() && state.thread.load() == GetCurrentThreadId()) {
         const int attempt = state.attempts.fetch_add(1);

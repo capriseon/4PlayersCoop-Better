@@ -281,3 +281,21 @@ void test_bullets_on_body() {
     track.update(3, 4, {90, 0, 0}, 2700);
     expect(track.speed.x == 0.0f, "Another one starts from nothing.");
 }
+
+// Which callers are told where the next player is.
+void test_far_detail() {
+    using namespace coop_far;
+    const auto factor = Table::factor();
+    expect(factor != 0, "Every caller gets a slot of its own.");
+    std::array<int, 3> told{};
+    for (int w = 0; w < 3; ++w) {
+        const auto table = Table::fill(static_cast<Way>(w), factor);
+        for (const auto& s : sites) {
+            const bool listed = table[Table::slot(s.back, factor)] == s.back;
+            expect(listed == goes_by_next(static_cast<Way>(w), s.kind), "Only the callers of this way are in its table.");
+            told[static_cast<std::size_t>(w)] += listed;
+        }
+    }
+    expect(told[0] == 1 && told[1] > 40 && told[2] == static_cast<int>(sites.size()), "Each way takes in more of them.");
+    expect(parse("") == Way::First && parse("2") == Way::Second && parse("off") == Way::Off && next(Way::Off) == Way::First, "The setting reads and goes round.");
+}
