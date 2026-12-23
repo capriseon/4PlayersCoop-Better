@@ -171,7 +171,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Say something / insult someone | V / B |
 | Hands up! | V or B while aiming at someone. Everyone near them gives in, except armed people and whoever already fights |
 | Rob someone with their hands up | E next to them, also while aiming |
-| Tackle | E while sprinting after someone, or the left mouse button with empty hands |
+| Tackle | E or a click of the left mouse button while sprinting at someone up to 4 m ahead, with or without a gun in his hand. Both go down, P2 is up first |
 | Look around while sprinting | Hold Left Alt (split screen). The character keeps running the same way |
 | Count down 3-2-1-go for both | Y |
 | Fire together with P1 | Y while aiming. The gun goes off with P1's next shot. Again calls it off |
@@ -217,6 +217,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 **Magazines.** Teammates' guns hold as many rounds as the game says, and the display shows what is left in the magazine next to the rest. With Infinite Ammo the rest never runs out, but the gun still has to be reloaded. Turn it off under **Teamwork → Magazines and reloading**.
 
 **People fear P2's gun (test).** Whoever P2 points a gun at puts his hands up, and runs once P2 looks away. Armed people fight back, and people who belong to a mission or a shop keep to their script. Hold-ups with V work as before.
+
+**P2's gun and body (split screen).** His gun comes up as the game shows it instead of being there at once, stays up for a moment after a shot from the hip, and points where the shots go: while he stands and aims, the mod measures the barrel and raises it by what is missing. Small turns are for his arms, bigger ones for the whole of him. He turns his head to where the mouse looks (**P2 turns his head** in the menu).
 
 **Hold-ups and tackles (test).** Turn them off under **Weapons & pickups**. People keep their hands up for about 25 seconds while the keyboard player stays near. The cash is made as a pickup at P1's feet, if the game has one. On a train or in a car P1 gets it once he stands still. People who sit stay in their seats. Food does not touch P1's own inventory, and the game's shops still serve P1 only.
 

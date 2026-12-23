@@ -637,6 +637,10 @@ bool GunPunch(coop_feel::Gun gun, float loud, float pan);
 std::uintptr_t GameImage();
 // Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.
 bool NoteCode(Log log);
+// Has the game's own scripts show how they report a crime or start a fight (coop_calls.h). Gives back how many of these
+// calls are watched. NextCall() has one of them as a line for the log; the players as the game names them, four numbers each.
+int WatchCalls();
+bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& line);
 // Notes for the log if the game goes down. Gives back the table to call the host through from then on.
 const shvi_api* KeepNotes(const shvi_api* api);
 void DropNotes();
