@@ -1,4 +1,4 @@
-Split screen NEO 4.7, for VODKA 0.9.0
+Split screen NEO 4.8, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,14 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.8
+  The crash while P2 aims (4.7, after about a minute) is caught and the game goes on.
+  Far apart, the game is told where the right player is before it picks how much detail people, cars and things get.
+  F8, Split screen, "Detail far apart (test)" has three ways and off. If hair floats, that way goes too far.
+  P2's car camera takes over gently, holds on firmer the faster he drives, and looks into corners.
+  While somebody drives fast, "More detail" pauses, so there is less to load. It comes back once you are slower.
+  The log now looks for what refreshes the bounced light for only one of you. That fix comes after this version.
 
 New in NEO 4.7
   FSR 3 frame generation for each half. Every player gets his own, so nothing of the other one gets into it. It starts by
