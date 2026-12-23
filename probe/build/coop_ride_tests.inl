@@ -100,3 +100,37 @@ void test_sway() {
     }
     expect(std::fabs(riding) < 0.0005f, "In a car it is not his feet that move him.");
 }
+
+void test_focus() {
+    using namespace coop_focus;
+    const std::vector<Seen> street{{1, 0.30f, 4.0f}, {2, 0.05f, 6.0f}, {3, -0.40f, 3.5f}, {4, 0.0f, 13.0f}, {5, 0.85f, 5.0f, true}};
+    expect(pick(street) == 2, "Whoever is closest to the middle is picked out, and nobody across the street.");
+    expect(beside(street, 2, true) == 1 && beside(street, 2, false) == 3 && beside(street, 1, true) == 5, "A flick takes the next one to that side.");
+    expect(!beside(street, 3, false) && !pick({{1, 1.3f, 5.0f}}), "Nobody there is nobody.");
+    expect(pick({{1, 0.02f, 5.0f}, {2, 0.4f, 3.0f, true}}) == 2, "Somebody who comes for him goes first.");
+    Flick flick;
+    int slow = 0, quick = 0;
+    for (int i = 0; i < 60; ++i) slow += flick.update(8.0f, 0.016f);
+    for (int i = 0; i < 6; ++i) quick += flick.update(45.0f, 0.016f);
+    expect(slow == 0 && quick == 1, "Only a quick pull counts, and once.");
+    Steer steer;
+    steer.start();
+    float yaw = 3.0f, pitch = 0.0f, most = 0.0f, first = 0.0f;
+    for (int i = 0; i < 90; ++i) {
+        const float was = yaw;
+        steer.update(yaw, pitch, -3.0f, -0.1f, false, 0.016f);
+        const float step = std::fabs(wrap(yaw - was));
+        if (!i) first = step;
+        most = std::max(most, step);
+    }
+    expect(std::fabs(wrap(yaw + 3.0f)) < 0.01f && first < most && most < 0.03f, "The view comes round the short way, and starts softly.");
+    Mood timid(10), usual(50), hot(90);
+    expect(usual.hear(Word::Greet, 1000) == Act::Nods && usual.hear(Word::Insult, 2000) == Act::Curses && !usual.angry(), "One insult gets one back.");
+    expect(usual.hear(Word::Insult, 3000) == Act::Curses && usual.angry(), "The second makes him angry.");
+    expect(usual.hear(Word::Calm, 4000) == Act::Settles && !usual.angry(), "He can be calmed down.");
+    expect(hot.hear(Word::Insult, 1000) == Act::Curses && hot.angry() && hot.hear(Word::Provoke, 2000) == Act::Fights, "A hothead needs less, and hits.");
+    expect(hot.hear(Word::Calm, 3000) == Act::Curses, "And takes longer to calm down.");
+    expect(timid.hear(Word::Insult, 1000) == Act::Leaves && timid.hear(Word::Insult, 2000) == Act::Runs, "Some just want to get away.");
+    for (std::uint64_t t = 4000; t < 90000; t += 100) hot.update(t);
+    expect(!hot.angry(), "After a while it is forgotten.");
+}

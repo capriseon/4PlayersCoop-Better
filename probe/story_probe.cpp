@@ -13,6 +13,7 @@
 #include "coop_notice.h"
 #include "coop_crime.h"
 #include "coop_down.h"
+#include "coop_focus.h"
 #include "coop_strides.h"
 #include "coop_sway.h"
 #include "coop_hits.h"
@@ -4361,6 +4362,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_notice.inl"
 #include "coop_crime.inl"
 #include "coop_down.inl"
+#include "coop_focus.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref anchor, Vec3 dest, float pace) {
@@ -6437,6 +6439,7 @@ void run(void*) {
         bool farTried = false;
         float carTurning = 0.0f, lastCarHeading = 0.0f; // Of P2's car, for his camera.
         bool carKnown = false;
+        Focus::Frame focused{};
         coop_sway::Learner sways;
         coop_sway::Walker walker;
         std::uint64_t swaySaidMs = 0;
@@ -7106,6 +7109,11 @@ void run(void*) {
                       has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed, has("SET_POLICE_IGNORE_PLAYER"),
                       has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"), has("IS_PED_SHOOTING")};
     if (farSteps.crashed(lastTrial)) set_status("Something for when you are far apart was new when the game closed, so it is now off");
+    Focus focus;
+    focus.load(coopIni);
+    focus.natives = {has("SET_IK_TARGET"), has("TASK_TURN_PED_TO_FACE_ENTITY"), has("TASK_WALK_AWAY"), has("TASK_FLEE_PED"), hasCombatPed, hasPedInCombat, hasFleeing, hasMissionCheck, hasIsDead, hasHumanPed,
+                     has("TASK_WANDER_STANDARD"), has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY")};
+    if (focus.steps.crashed(lastTrial)) set_status("Picking people out was new when the game closed, so that part is now off");
     Downed downed;
     downed.load(coopIni);
     downed.natives = {has("GET_ENTITY_HEALTH"), has("GET_ENTITY_MAX_HEALTH"), has("SET_ENTITY_HEALTH"), has("SET_ENTITY_INVINCIBLE"), has("TASK_KNOCKED_OUT"), has("SET_PED_CAN_RAGDOLL"), hasClearTask, hasIsDead, has("SET_EVERYONE_IGNORE_PLAYER")};
@@ -9624,6 +9632,8 @@ void run(void*) {
             split.camera.aimDistance = coop_tactics::aim_distance(gun);
             split.camera.drop = !riding && (c.crouch.on || (c.cover.active && c.cover.manual)) ? 0.34f : 0.0f;
             split.camera.look(look.x, look.y, static_cast<float>(split.mouseSpeed) / 100.0f, aiming, dt);
+            split.focused = {c.actor, player, clonePositions[0], {}, extra(Extra::LockOn) && !riding && !aiming, trial.active(), look.x, look.y, dt, tNow};
+            split.camera.close = focus.update(split.focused, split.camera.yaw, split.camera.pitch, clones, [&](const char* setting) { trial.begin(setting, tNow); });
             split.freeLook.update(split.lookHeld && c.wasMoving && !riding, aiming || riding,
                                   split.camera.yaw, split.camera.pitch, dt);
             Ref carrier = c.actor;
@@ -10489,6 +10499,8 @@ void run(void*) {
                     show_notice(c, gaveIn < 0 ? "They won't give in" : gaveIn == 1 ? "Hands up!" : "Everybody, hands up!", tNow);
                 }
             }
+            if (focus.on() && split.live && !c.wasInVeh && focus.say(split.focused, keyboardInput.insultPressed))
+                show_notice(c, focus.toast, tNow);
             const bool fighting = c.wasAiming || (hasPedInCombat && valid(c.lastAimLock) && A::IS_PED_IN_COMBAT(c.lastAimLock, c.actor));
             const auto mood = keyboardInput.insultPressed ? Voice::Mood::Rude : fighting ? Voice::Mood::Fighting : Voice::Mood::Friendly;
             if (!voice.say(c.actor, mood, tNow, [&] { trial.begin(Voice::setting, tNow); }) && voice.gave_up() &&
@@ -12255,6 +12267,10 @@ void run(void*) {
                 if ((dive || c.tackle.running(tNow)) && finite(cpos) &&
                     update_tackle(c, dive, cpos, faceDx, faceDy, player, clones, hasIsDead, friendlyFireEnabled, hasHumanPed, tackleNatives, tNow,
                                   [&] { if (!std::exchange(tackleTried, true)) trial.begin(coop_actions::tackle_setting, tNow); })) continue;
+                // Right mouse with empty hands picks somebody out. He turns to him, and hits go there.
+                if (split.live && bareHands && in.aim) focus.hold(tNow);
+                const Vec3 pickedAt = focus.on() && bareHands ? A::GET_ENTITY_COORDS(focus.who(), true) : Vec3{NAN, NAN, NAN};
+                if (finite(pickedAt) && !steering && !in.fire && hasDesHeading) A::SET_PED_DESIRED_HEADING(c.actor, wrap_rad(std::atan2(-(pickedAt.x - cpos.x), pickedAt.y - cpos.y)));
                 // Right mouse with empty hands: his guard goes up, and hits do little.
                 const bool guards = bareHands && in.aim && !in.fire && valid(c.fight.foe);
                 if (guards != c.fight.guards) {
@@ -12282,6 +12298,11 @@ void run(void*) {
                     if (const auto mouse = resolve_mouse_aim(cursor, cpos, camFx, camFy, camRx, camRy)) {
                         punchDx = mouse->dx;
                         punchDy = mouse->dy;
+                    }
+                    if (finite(pickedAt) && dist_sq(pickedAt, cpos) < 3.5f * 3.5f && dist_sq(pickedAt, cpos) > 0.01f) {
+                        const float gap = std::hypot(pickedAt.x - cpos.x, pickedAt.y - cpos.y);
+                        if (gap > 0.05f) punchDx = (pickedAt.x - cpos.x) / gap, punchDy = (pickedAt.y - cpos.y) / gap;
+                        if (in.fire && valid(c.brawl.target) && !same(c.brawl.target, focus.who())) c.brawl.target = {};
                     }
                     if (update_brawl(c, in.fire, steering, cpos, punchDx, punchDy, player, clones, hasIsDead,
                                      friendlyFireEnabled, hasHumanPed, brawlNatives, blade ? held : 0, tNow)) continue;
@@ -12959,7 +12980,11 @@ void run(void*) {
                         if (extra(Extra::Hints) && !cloneInVehList[0]) {
                             using Key = coop_keyboard::Action;
                             const auto key = [&](Key a) { return coop_keyboard::key_name(cloneKeys.bindings[a]); };
-                            if (g_magazines && c.magazine.low() && !c.magazine.reloading() && c.lastEquippedWeapon == c.magazine.weapon() && !c.fists)
+                            if (focus.on() && split.camera.close > 0.0f) {
+                                const bool angry = focus.angry();
+                                coop_style::Painter{reticles}.pill(key(Key::Talk) + (angry ? ": calm down" : ": greet") + "     " + key(Key::Insult) + (angry ? ": provoke" : ": insult"),
+                                                                   s.x + s.w * 0.5f, s.y + s.h * 0.72f, 0.28f, angry ? coop_style::orange : coop_style::blue);
+                            } else if (g_magazines && c.magazine.low() && !c.magazine.reloading() && c.lastEquippedWeapon == c.magazine.weapon() && !c.fists)
                                 coop_style::Painter{reticles}.pill(key(Key::Reload) + ": reload", s.x + s.w * 0.5f, s.y + s.h * 0.62f, 0.28f, coop_style::orange);
                             else if (c.wasAiming && !syncShot.armed() && valid(c.lastAimLock) && !marks.marks().empty() && !marks.alerted())
                                 coop_style::Painter{reticles}.pill(key(Key::Team) + ": fire together with P1", s.x + s.w * 0.5f, s.y + s.h * 0.67f, 0.28f, coop_style::blue);

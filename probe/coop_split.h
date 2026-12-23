@@ -217,6 +217,7 @@ struct FollowCamera {
     float aimFov = kAimFov, aimDistance = 1.97f; // By weapon: a sniper rifle looks closer.
     float side = 1.0f;     // Which shoulder. -1 is the left one.
     float drop = 0.0f;     // Lower while crouching.
+    float close = 0.0f;    // From 0 to 1 while he has somebody picked out with empty hands: nearer, with both in the picture.
     float normal = 55.0f;  // The lens when nothing special goes on.
     bool behind = false;   // Looks back while driving.
     // The vehicle: its length and height, and how far its roof is above whoever sits in it. An ordinary car.
@@ -270,11 +271,11 @@ struct FollowCamera {
         // A truck needs more room than a car, or its roof is all there is to see.
         const float bigger = std::clamp((length - kCarLength) * 0.7f + (height - kCarHeight) * 1.8f, -1.6f, 7.0f);
         const float over = std::clamp(roof, 0.45f, 2.6f) - kCarRoof;
-        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 2.8f;
-        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.49f : 0.46f) * side;
+        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 2.8f - 0.45f * close;
+        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.49f : 0.46f + 0.10f * close) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
-        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        const float pull = aiming ? (vehicle ? 10.0f : 11.0f) : 8.2f; // As P1's does, going in and coming out.
+        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f) - (vehicle ? 0.0f : 7.0f * close);
+        const float pull = aiming ? (vehicle ? 10.0f : 11.0f) : close > 0.0f ? 6.0f : 8.2f; // As P1's does, going in and coming out.
         const float wantLift = vehicle ? (aiming ? 1.5f : 1.15f) + over : (aiming ? 0.52f : 0.62f) - drop; // Over the roof to aim.
         lift = placed ? up.step(wantLift, 11.0f, 1.0f, dt) : (up = {wantLift, 0.0f}).at;
         const Point3 target{at.x, at.y, at.z + lift};

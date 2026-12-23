@@ -4584,5 +4584,6 @@ int main(int argc, char** argv) {
     test_ride();
     test_strides();
     test_sway();
+    test_focus();
     std::puts("All co-op regression checks passed.");
 }
