@@ -3779,6 +3779,22 @@ void test_exclusive_driver_guard() {
         Wheel sliding;
         expect(hold(0, 20, 0.4f, 1, sliding) > 0.15f && hold(0, 20, -0.4f, 1, sliding) < -0.15f && hold(0, 20, 0.03f, 1, sliding) == 0.0f, "A slide is caught, and only a slide.");
         expect(hold(0, 3, 0.9f, 1, sliding) == 0.0f, "Not at walking speed.");
+        { // The game takes most of the angle back: held for a while, the car gets to where it should be, and not beyond.
+            const auto drive = [&](float takes, float seconds, float v, float side) {
+                Wheel own;
+                float turning = 0, asked = v * std::tan(most_angle(v, base)) / base;
+                for (float t = 0; t < seconds; t += 0.025f) turning = v * std::tan(takes * own.update(-side, v, 0, base, false, 0.025f, turning)) / base;
+                return std::fabs(turning) / asked;
+            };
+            expect(drive(0.55f, 0.4f, 15, 1) < 0.6f && drive(0.65f, 4, 15, 1) > 0.88f && drive(0.65f, 4, 15, -1) > 0.88f && drive(0.65f, 20, 15, 1) < 1.02f, "What is taken off the wheel comes back while the key is held.");
+            expect(std::fabs(drive(1, 6, 15, 1) - 1) < 0.02f && drive(0.2f, 20, 15, 1) < 0.36f, "A car that does as it is told is left alone, and there is a limit.");
+            Wheel skids;
+            for (int i = 0; i < 200; ++i) skids.update(1, 20, -0.3f, base, false, 0.025f, 0.0f);
+            expect(skids.more(20) == 1.0f, "Not while it slides.");
+            CarStudy car;
+            for (float t = 0, v = 0, h = 0; t < 10; t += 0.02f) v = std::min(20.0f, t * 4), h += (v > 10 ? 0.5f : 0.0f) * 0.02f, car.sample(v, h, 0.02f, t > 0);
+            expect(car.words().find("at most 72 km/h, to 50 km/h in 3.") != std::string::npos && car.words().find("turns up to 29 deg/s") != std::string::npos, "How a car goes, for the log.");
+        }
         SteerStudy study;
         for (int i = 0; i < 10; ++i) study.sample(20, -0.1f, -0.6f, 0.02f, base);
         expect(study.any() && study.words().find("72 km/h") != std::string::npos && study.words().find("it turns 34") != std::string::npos, "The log says what the car makes of it.");

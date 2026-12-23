@@ -40,6 +40,7 @@
 #include <initializer_list>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -1484,8 +1485,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 
 #include "coop_split_past.inl"
 #include "coop_split_quality.inl"
-#include "coop_split_phases.inl"
-#include "coop_split_steps.inl"
+#include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
 #include "coop_split_boom.inl"
 
@@ -2070,20 +2070,26 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most) 
 
 bool NoteCode(Log logger) {
     static coop_study::CodeNotes notes;
-    static bool started = false;
-    static bool counted = true; // The layers of the sun's shadows were counted on 22 December: all of them, in every frame.
-    if (!std::exchange(started, true)) notes.start(image);
+    static bool started = false, counted = false, followed = false;
+    static std::uint64_t waitUntil = 0;
+    // First what counts the frames in there, so that the search through the code knows what to look for.
     if (!counted) {
-        counted = !phases::go_on([](const char* line) { log("split screen: %s", line); });
+        int most = 40;
+        counted = !ticks::go_on([&](const ticks::Found& f) {
+            if (f.rva != 0x6CEE308 && f.rva != 0xABCE29C && most-- > 0) notes.look_for({f.rva, f.turns ? coop_study::Use::Reads : coop_study::Use::Turns, f.turns ? 6 : 8});
+        });
         return true;
     }
-    static bool stepped = false;
-    if (!stepped) {
-        stepped = !steps::go_on([](std::uintptr_t rva) { notes.first({rva, 3}); });
-        return true;
-    }
+    if (!std::exchange(started, true)) notes.start(image), waitUntil = GetTickCount64() + 90000;
     if (notes) notes.go_on(logger);
-    return static_cast<bool>(notes);
+    if (notes) return true;
+    // Then the ways to the light's store, as soon as they are known, with what those functions call.
+    if (std::exchange(followed, true)) return false;
+    const auto places = past::maker_places();
+    if (places.empty() && GetTickCount64() < waitUntil) return followed = false, true;
+    int nth = 0;
+    for (const auto rva : places) notes.also({rva, nth++ < 14 ? 1 : 0});
+    return !places.empty();
 }
 
 void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
@@ -2199,8 +2205,7 @@ void Shutdown() {
         past::detach();
         wait_for_hooks();
     }
-    phases::detach();
-    steps::detach();
+    ticks::detach();
     if (far_detail::hookedAt) {
         far_detail::detach();
         wait_for_hooks();
