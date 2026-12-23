@@ -268,20 +268,21 @@ void refuse(const char* why) {
 }
 
 // One of the two in between goes up. The overlay's hook calls present() on this thread, and that puts it together.
-void send(const Job& mine, int which) {
+// `follows`: the first one went up, so the game's own frame is up as well. Says whether this one did.
+bool send(const Job& mine, int which, bool follows) {
     do {
         {
             std::lock_guard lock(turnMutex);
             {
                 std::lock_guard inner(jobMutex);
-                if (quit || job.present != mine.present || !showing.load() || status.load() != Status::Live) return;
+                if (quit || job.present != mine.present || !showing.load() || status.load() != Status::Live) return false;
             }
             if (turns.open()) {
                 ++closed;
-                return; // The game's next one is as good as there.
+                return false; // The game's next one is as good as there.
             }
             // Its own frame has to be up first. The window moves on to its next picture with that.
-            if (which > 1 || nextIndex(mine.on) != mine.index) {
+            if (follows || nextIndex(mine.on) != mine.index) {
                 DXGI_SWAP_CHAIN_DESC1 desc{};
                 mine.on->GetDesc1(&desc);
                 tick = which;
@@ -290,12 +291,13 @@ void send(const Job& mine, int which) {
                 insideUs += static_cast<long long>((clock_ms() - start) * 1000.0);
                 tick = 0;
                 if (FAILED(hr)) ++failed;
-                return;
+                return SUCCEEDED(hr);
             }
         }
         Sleep(1);
     } while (clock_ms() < mine.atMs + std::max(mine.everyMs * 0.95, 8.0));
     ++closed;
+    return false;
 }
 
 DWORD WINAPI run(void*) {
@@ -304,6 +306,7 @@ DWORD WINAPI run(void*) {
     HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
     if (!timer) timer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
     std::uint64_t last = 0;
+    bool up = false;
     while (!quit) {
         WaitForSingleObject(go, INFINITE);
         for (int which = 1; which <= 2 && !quit;) {
@@ -312,7 +315,7 @@ DWORD WINAPI run(void*) {
                 std::lock_guard lock(jobMutex);
                 mine = job;
             }
-            if (mine.present != last) last = mine.present, which = 1;
+            if (mine.present != last) last = mine.present, which = 1, up = false;
             if (!mine.on) break;
             const double due = mine.atMs + mine.everyMs * mine.send[which - 1], left = due - clock_ms();
             if (left > 0.05 && timer) {
@@ -322,7 +325,8 @@ DWORD WINAPI run(void*) {
                 const HANDLE both[]{go, timer};
                 if (WaitForMultipleObjects(2, both, FALSE, 200) == WAIT_OBJECT_0) continue; // A new frame of the game's.
             }
-            send(mine, which++);
+            up = send(mine, which, which > 1 && up);
+            ++which;
         }
     }
     if (timer) CloseHandle(timer);
