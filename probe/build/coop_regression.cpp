@@ -1,3 +1,4 @@
+#include "../coop_triple.h"
 #include "../coop_tactics.h"
 #include <map>
 #include "../coop_prompts.h"
@@ -4125,6 +4126,72 @@ void test_fight_feel() {
     expect(coop_past::tiny({1, 1, 1, 1, 41, 0}) && !coop_past::tiny({64, 64, 1, 1, 41, 0}) && !coop_past::tiny({1, 1, 1, 1, 28, 0}), "How bright it was is kept per player.");
 }
 
+void test_three_pictures() {
+    using namespace coop_triple;
+    // What each half shows, in thirds of the way from a player's last picture to his new one, over two frames of the game.
+    int shown[2][6]{};
+    for (int step = 0; step < 6; ++step) {
+        const int frame = step / 3, tick = step % 3, eye = frame & 1;
+        for (int player = 0; player < 2; ++player) {
+            const Part what = part(tick, player == eye);
+            // P1's new picture comes with step 0, and P2's with step 3.
+            shown[player][(step + (player ? 3 : 0)) % 6] = what == Part::Early ? 1 : what == Part::Late ? 2 : 3;
+        }
+    }
+    for (const auto& half : shown) expect(half[0] == 1 && half[1] == 1 && half[2] == 2 && half[3] == 2 && half[4] == 3 && half[5] == 3, "Every half goes on by a third with every other picture.");
+
+    // Everything sent comes out late, behind what the game had sent already.
+    Pacer pacer;
+    expect(pacer.send(1) < pacer.send(2), "The first goes first.");
+    for (int i = 0; i < 200; ++i) pacer.learn(std::min(pacer.send(1) + 0.2f, 1.0f), std::min(pacer.send(2) + 0.2f, 1.0f));
+    expect(std::fabs(pacer.send(1) + 0.2f - 1.0f / 3.0f) < 0.02f && std::fabs(pacer.send(2) + 0.2f - 2.0f / 3.0f) < 0.02f, "They are sent sooner until they come out on time.");
+    pacer.recount();
+    for (int i = 0; i < 60; ++i) pacer.learn(1.0f / 3.0f, 2.0f / 3.0f);
+    expect(pacer.widest() < 0.36f, "Evenly spread.");
+    const float before = pacer.send(1);
+    pacer.learn(NAN, 0.5f), pacer.learn(0.6f, 0.4f), pacer.learn(-1.0f, 0.5f);
+    expect(pacer.send(1) == before, "Readings that make no sense change nothing.");
+    for (int i = 0; i < 500; ++i) pacer.learn(0.9f, 0.95f);
+    expect(pacer.send(1) >= 0.03f && pacer.send(2) >= pacer.send(1) + 0.079f && pacer.widest() > 0.8f, "What cannot be evened out stays in bounds, and is known to be uneven.");
+
+    const auto asked = [&](float with, int went, const Pacer& how) {
+        Judge judge;
+        int frames = 0;
+        while (!judge.frame(judge.on() ? 30.0f * with : 30.0f, judge.on() ? went : 0, how) && frames < 5000) ++frames;
+        expect(frames < 700, "It takes less than 700 frames.");
+        return judge;
+    };
+    Pacer even;
+    for (int i = 0; i < 100; ++i) even.learn(0.3f, 0.7f);
+    expect(!Judge{}.on(), "It starts with 2x.");
+    expect(asked(1.03f, 2, even).answer() == Judge::Answer::Yes, "Good and cheap: 3x.");
+    expect(asked(1.2f, 2, even).answer() == Judge::Answer::Slower, "It slows the game down: 2x.");
+    expect(asked(1.0f, 1, even).answer() == Judge::Answer::NoRoom, "Half of them find no room: 2x.");
+    expect(asked(1.0f, 2, pacer).answer() == Judge::Answer::Uneven, "They come out in a bunch: 2x.");
+    {
+        auto judge = asked(1.0f, 2, even);
+        for (int i = 0; i < 3000; ++i) judge.frame(30.0f, 2, even);
+        expect(judge.on(), "It stays while it goes well.");
+        for (int i = 0; i < 2000; ++i) judge.frame(30.0f, 2, pacer);
+        expect(!judge.on() && judge.answer() == Judge::Answer::Uneven, "And goes when it no longer does.");
+        judge.again();
+        expect(judge.answer() == Judge::Answer::Asking, "It can be asked again.");
+    }
+
+    Turns turns;
+    for (int i = 0; i < Turns::kSure; ++i) {
+        expect(!turns.sure(), "Not sure yet.");
+        turns.asked(static_cast<std::uint32_t>(i % 3));
+        expect(turns.open(), "The game is drawing.");
+        turns.shows(static_cast<std::uint32_t>(i % 3));
+    }
+    expect(turns.sure() && !turns.open(), "The game asks for every frame.");
+    turns.shows(1);
+    expect(!turns.sure() && turns.missed() == 1, "It did not ask this time, so it cannot be relied on.");
+    turns.asked(0), turns.shows(2);
+    expect(!turns.sure() && turns.missed() == 2, "It drew on another one than it was told.");
+}
+
 int main(int argc, char** argv) {
     shvi_api api{};
     api.size = sizeof(api);
@@ -4580,5 +4647,6 @@ int main(int argc, char** argv) {
     test_one_punch();
     test_far_detail();
     test_bullets_on_body();
+    test_three_pictures();
     std::puts("All co-op regression checks passed.");
 }

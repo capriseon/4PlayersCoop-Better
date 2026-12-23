@@ -653,6 +653,8 @@ void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);
 bool HasFsrHalves(); // It has started. Until then the halves need the other way.
+void FsrThree(bool on); // 3x instead of 2x. It goes back by itself where that does not work out.
+bool HasFsrThree();
 // Things keep their detail further out, for both, while the screen is split.
 void MoreDetail(bool on);
 bool HasMoreDetail();

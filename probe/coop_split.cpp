@@ -14,6 +14,7 @@
 #include "coop_past.h"
 #include "coop_quality.h"
 #include "coop_boom.h"
+#include "coop_triple.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -91,8 +92,8 @@ namespace fsr {
 constexpr float kNear = 0.1f;
 struct Flow; // What the upscaler's pass leaves behind for it.
 extern std::atomic<bool> wanted, ready;
-ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye);
-ID3D12Resource* without_words(); // What FSR was given for it. Its alpha says where words were.
+ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, bool three);
+ID3D12Resource* without_words(std::size_t player); // What FSR was given for it. Its alpha says where words were.
 void rest(Graphics& g);
 void stop();
 }
@@ -1027,6 +1028,7 @@ float3 unmarked(float3 mid, float2 uv, float2 size) {
     if (dot_ <= 0 || dot(off, off) > dot_ * dot_) return mid;
     static const float3 grey = float3(0.3, 0.6, 0.1);
     static const float2 ways[4] = {float2(1, 0), float2(0, 1), float2(.707, .707), float2(.707, -.707)};
+    if (max(mid.r, max(mid.g, mid.b)) < 0.4) return mid; // It is never dark.
     const float now = dot(mid, grey);
     float3 best = mid;
     float least = now - 0.035;
@@ -1311,7 +1313,7 @@ std::unique_ptr<Graphics> make_graphics(ID3D12Device* device, ID3D12CommandQueue
         return {};
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = kPictures * static_cast<UINT>(kSlots); // A set for each frame under way, so none in use is rewritten.
+    heap.NumDescriptors = kPictures * static_cast<UINT>(kSlots) * 3; // A set for each frame under way and the two after it, so none in use is rewritten.
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, __uuidof(ID3D12DescriptorHeap), g->srvs.out()))) return {};
     heap = {};
@@ -1526,7 +1528,71 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_far.inl"
 #include "coop_split_boom.inl"
 
+#include "coop_split_triple.inl"
+
+// Both halves and everything over them. `made` are the pictures FSR made, and without one it is a player's real one.
+void put_together(Graphics& g, ID3D12GraphicsCommandList* list, UINT set, const std::array<ID3D12Resource*, 2>& made, const std::array<ID3D12Resource*, 2>& kept, OnwardConstants constants) {
+    list->SetGraphicsRootSignature(g.root.get());
+    ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
+    list->SetDescriptorHeaps(1, heaps);
+    auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += static_cast<UINT64>(set) * kPictures * g.srvStep;
+    const auto show = [&](UINT i, ID3D12Resource* picture, DXGI_FORMAT as) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC none{};
+        none.Format = as;
+        none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        none.Texture2D.MipLevels = 1;
+        g.device->CreateShaderResourceView(picture, &none, cpu(g.srvs.get(), set * kPictures + i, g.srvStep));
+    };
+    for (UINT i = 0; i < 2; ++i) {
+        show(i, made[i] ? made[i] : g.frames[i].get(), g.format);
+        if (made[i]) show(3 + i, g.frames[i].get(), g.format);
+        else show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
+        show(5 + i, made[i] ? fsr::without_words(i) : g.earlier[i].get(), g.format);
+        if (made[i]) constants.since[i] = -1.0f;
+    }
+    show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
+    list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
+    list->SetGraphicsRootDescriptorTable(0, table);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+void draw_to(Graphics& g, ID3D12GraphicsCommandList* list, UINT index, float width, float height) {
+    const auto rtv = cpu(g.rtvs.get(), index, g.rtvStep);
+    const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+}
+
+// One of the two pictures after the game's frame: the same once more, with the next picture in one of the halves.
+void present_extra(const shvi_present_info* info, int which) {
+    const auto& again = triple::scene;
+    if (!gfx || !again.ready) return;
+    auto& g = *gfx;
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(info->command_list);
+    auto* chain = static_cast<IDXGISwapChain3*>(info->swap_chain);
+    Com<ID3D12Resource> back;
+    if (!list || !chain || FAILED(chain->GetBuffer(info->back_buffer_index, __uuidof(ID3D12Resource), back.out()))) return;
+    g.device->CreateRenderTargetView(back.get(), nullptr, cpu(g.rtvs.get(), 0, g.rtvStep));
+    const auto slot = static_cast<UINT>(again.present % kSlots);
+    put_together(g, list, slot + static_cast<UINT>(kSlots) * static_cast<UINT>(which), {triple::pick(which, 0, again.eye), triple::pick(which, 1, again.eye)}, {}, again.constants);
+    const D3D12_VERTEX_BUFFER_VIEW view{g.vertices[slot].resource->GetGPUVirtualAddress(), static_cast<UINT>((again.first + again.count) * sizeof(Vertex)), sizeof(Vertex)};
+    list->IASetVertexBuffers(0, 1, &view);
+    draw_to(g, list, 0, static_cast<float>(info->width), static_cast<float>(info->height));
+    list->SetPipelineState(g.screenPass.get());
+    list->DrawInstanced(again.count, 1, again.first, 0);
+    triple::card.mark(g, list, again.present, which);
+    ++triple::went;
+}
+
 void present(const shvi_present_info* info, void*) {
+    const auto caller = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
+    if (const int which = triple::extra()) {
+        present_extra(info, which);
+        return;
+    }
     ++session.present;
     Status now = status.load();
     // The pause menu and the map want the whole screen, at once. The script may not run while they are up.
@@ -1745,7 +1811,10 @@ void present(const shvi_present_info* info, void*) {
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
-    auto* const between = session.step == Step::Splitting && session.haveP1 && session.haveP2 && eye >= 0 && !held ? fsr::frame(g, list, eye) : nullptr;
+    const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
+    const bool three = triple::begin(g, *info, caller, both && fsr::wanted.load() && fsr::ready.load());
+    if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
+    auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
     if (!nothingNew) {
@@ -1845,57 +1914,29 @@ void present(const shvi_present_info* info, void*) {
         }
     }
 
-    list->SetGraphicsRootSignature(g.root.get());
-    ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
-    list->SetDescriptorHeaps(1, heaps);
-    auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
-    {
-        const auto set = static_cast<UINT>(session.present % kSlots) * kPictures; // Its frame is over: see the wait above.
-        table.ptr += static_cast<UINT64>(set) * g.srvStep;
-        const auto show = [&](UINT i, ID3D12Resource* picture, DXGI_FORMAT as) {
-            D3D12_SHADER_RESOURCE_VIEW_DESC none{};
-            none.Format = as;
-            none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            none.Texture2D.MipLevels = 1;
-            device->CreateShaderResourceView(picture, &none, cpu(g.srvs.get(), set + i, g.srvStep));
-        };
-        std::array<coop_dlss::Onward, 2> way;
-        std::array<ID3D12Resource*, 2> kept{};
-        if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
-        OnwardConstants constants{};
-        for (UINT i = 0; i < 2; ++i) {
-            show(i, between && static_cast<int>(i) == eye ? between : g.frames[i].get(), format);
-            const bool made = between && static_cast<int>(i) == eye;
-            if (made) show(3 + i, g.frames[i].get(), format);
-            else show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
-            show(5 + i, made ? fsr::without_words() : g.earlier[i].get(), format);
-            std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
-            std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
-            constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
-            constants.since[i] = made ? -1.0f : i == 1 && hold ? 0.0f : way[i].frames;
-        }
-        constants.dot = dot;
-        show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
-        list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
+    std::array<coop_dlss::Onward, 2> way;
+    std::array<ID3D12Resource*, 2> kept{}, made{};
+    if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
+    if (between) made[static_cast<std::size_t>(eye)] = between;
+    // Nothing new: what the last of the three pictures of the frame before had.
+    if (three)
+        for (int i = 0; i < 2; ++i) made[static_cast<std::size_t>(i)] = triple::pick(eye >= 0 ? 0 : 2, i, eye >= 0 ? eye : triple::scene.eye);
+    OnwardConstants constants{};
+    for (std::size_t i = 0; i < 2; ++i) {
+        std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
+        std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
+        constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
+        constants.since[i] = i == 1 && hold ? 0.0f : way[i].frames;
     }
-    list->SetGraphicsRootDescriptorTable(0, table);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    constants.dot = dot;
+    put_together(g, list, static_cast<UINT>(session.present % kSlots), made, kept, constants); // The set's last frame is over: see the wait above.
     const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
     list->IASetVertexBuffers(0, 1, &view);
-    const auto target = [&](UINT index, float width, float height) {
-        const auto rtv = cpu(g.rtvs.get(), index, g.rtvStep);
-        const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
-        const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
-    };
 
     if (store >= 0) {
         for (auto& read : g.readbacks) {
             if (read.pending) continue;
-            target(1, static_cast<float>(kThumbWidth), static_cast<float>(kThumbHeight));
+            draw_to(g, list, 1, static_cast<float>(kThumbWidth), static_cast<float>(kThumbHeight));
             list->SetPipelineState(g.thumbPass.get());
             list->DrawInstanced(thumbVertices, 1, 0, 0);
             const auto toCopy = change(g.thumb.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1916,10 +1957,16 @@ void present(const shvi_present_info* info, void*) {
             break;
         }
     }
-    target(0, static_cast<float>(info->width), static_cast<float>(info->height));
+    draw_to(g, list, 0, static_cast<float>(info->width), static_cast<float>(info->height));
     if (batch.count > thumbVertices) {
         list->SetPipelineState(g.screenPass.get());
         list->DrawInstanced(batch.count - thumbVertices, 1, thumbVertices, 0);
+    }
+    if (three) triple::card.mark(g, list, session.present, 0);
+    if (three && eye >= 0) {
+        for (auto& since : constants.since) since = 0.0f; // Those are for the game's own frame.
+        triple::scene = {true, session.present, eye, thumbVertices, batch.count - thumbVertices, constants};
+        triple::end(*info);
     }
     if (session.step == Step::Splitting && session.haveP2 && status.load() == Status::Starting) {
         auto expected = Status::Starting;
@@ -2161,6 +2208,9 @@ void FsrHalves(bool on) {
 }
 bool HasFsrHalves() { return fsr::wanted.load() && fsr::ready.load(); }
 
+void FsrThree(bool on) { triple::wanted = on; }
+bool HasFsrThree() { return triple::showing.load(); }
+
 void OwnPast(bool on) { past::wanted = on; }
 
 void MoreDetail(bool on) {
@@ -2228,9 +2278,15 @@ std::string Failure() {
 void Release() {
     Stop();
     status = Status::Idle;
+    triple::stop();
     if (std::exchange(registered, false)) host->present_unregister(&present, nullptr);
     // The callback is gone, so nothing else touches these.
     fsr::stop();
+    triple::card.drop();
+    triple::nudge = {};
+    for (auto& mine : triple::thirds)
+        for (auto& one : mine)
+            if (one && gfx) gfx->retired.emplace_back(gfx->fenceLast + 1, std::move(one));
     if (gfx) {
         gfx->queue->Signal(gfx->fence.get(), ++gfx->fenceLast);
         gfx->wait(gfx->fenceLast, 2000);
