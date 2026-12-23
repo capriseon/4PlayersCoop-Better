@@ -261,3 +261,23 @@ void test_one_punch() {
     expect(orders >= 4 && orders <= 6 && !leash.settled(true, 6000), "He is told to stop until he does, not in every frame.");
     expect(!leash.call(false, 6000) && !leash.settled(false, 6100) && leash.settled(false, 6500), "And then he is quiet.");
 }
+
+// P2's bullets stay on whoever is under the crosshair, and ahead of him when he moves.
+void test_bullets_on_body() {
+    using namespace coop_aim;
+    const Point3 body{10, 20, 5}, still{};
+    const auto side = on_body({10.3f, 20, 5.2f}, body, still);
+    expect(std::fabs(side.x - 10.0f - kHalfBody) < 0.001f && std::fabs(side.z - 5.2f) < 0.001f, "Beside him is on his side, as high as aimed.");
+    const auto head = on_body({10.1f, 20, 5.65f}, body, still);
+    expect(std::fabs(head.x - 10.0f - kHalfHead) < 0.001f && std::fabs(head.z - 5.65f) < 0.001f, "His head is narrower.");
+    const auto mid = on_body({10.05f, 20, 4.4f}, body, still);
+    expect(std::fabs(mid.x - 10.05f) < 0.001f && std::fabs(mid.z - 4.4f) < 0.001f, "On his leg stays on his leg.");
+    expect(on_body({14, 20, 5}, body, still).x == 14.0f, "Somebody else's bullet is left alone.");
+    const auto runs = on_body({10, 20, 5}, body, {0, 4, 0});
+    expect(runs.y > 20.15f && runs.y < 20.4f, "Ahead of somebody who runs.");
+    Track track;
+    for (int i = 0; i < 40; ++i) track.update(1, 2, {static_cast<float>(i) * 0.12f, 0, 0}, 1000 + static_cast<std::uint64_t>(i) * 40);
+    expect(std::fabs(track.speed.x - 3.0f) < 0.1f, "Three metres per second.");
+    track.update(3, 4, {90, 0, 0}, 2700);
+    expect(track.speed.x == 0.0f, "Another one starts from nothing.");
+}

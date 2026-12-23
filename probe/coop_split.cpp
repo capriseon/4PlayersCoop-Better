@@ -929,11 +929,19 @@ bool written(bool second, float2 uv, float2 size) {
     }
     return high.g - low.g > 0.22 && min(high.r, min(high.g, high.b)) > 0.66; // Bright, as the words of the game are.
 }
+// Only how his camera turned, which is the same for everything however far away it is.
+float2 turned(bool second, float2 uv) {
+    const float4 lens = second ? lens2 : lens1;
+    const float3 p = float3((uv * 2 - 1) * float2(1, -1) / lens.xy, -1);
+    const float3 q = second ? float3(dot(rows2[0].xyz, p), dot(rows2[1].xyz, p), dot(rows2[2].xyz, p)) : float3(dot(rows1[0].xyz, p), dot(rows1[1].xyz, p), dot(rows1[2].xyz, p));
+    if (q.z > -0.05) return 0;
+    return q.xy * lens.zw / -q.z * float2(0.5, -0.5) + 0.5 - uv;
+}
 float2 onward(bool second, float2 uv) {
     float2 size;
     frames[0].GetDimensions(size.x, size.y);
-    float far, best = 1e9, back = -1;
-    float2 from = uv, open = uv;
+    float far, best = 1e9, back = -1, least = 1e9;
+    float2 from = uv, open = uv, nearly = uv;
     static const float2 around[17] = {float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1), float2(.7, .7), float2(-.7, .7), float2(.7, -.7), float2(-.7, -.7),
                                       float2(4, 0), float2(-4, 0), float2(0, 4), float2(0, -4), float2(2.8, 2.8), float2(-2.8, 2.8), float2(2.8, -2.8), float2(-2.8, -2.8)};
     // Whatever ends up here, the closest of it. It is looked for around here, because something close can move a long
@@ -944,9 +952,17 @@ float2 onward(bool second, float2 uv) {
         if (far > back) back = far, open = near;
         s = uv - way(second, s, far);
         const float2 miss = (s + way(second, s, far) - uv) * size;
-        if (dot(miss, miss) < 1.5 && far < best * 0.98) best = far, from = s;
+        const float off = dot(miss, miss);
+        if (off < 1.5 && far < best * 0.98) best = far, from = s;
+        if (off < least) least = off, nearly = s;
     }
-    if (best > 9e8) from = open; // Came into view just now: what is behind it goes on.
+    if (best > 9e8) {
+        // Nothing fits. Next to an edge that hardly moves it is only a matter of a few pixels, and the closest guess is
+        // right: taking a piece from further away put dots along everything dark in front of the sky. When the camera
+        // swings, all of it goes along with that. Otherwise it came into view just now, and what is behind it goes on.
+        const float2 swing = turned(second, uv), wide = swing * size;
+        from = least < 30 ? nearly : dot(wide, wide) > 60 ? uv - swing : open;
+    }
     const float2 moved = uv - from, pixels = moved * size;
     if (dot(pixels, pixels) < 0.0025) return uv;
     [branch] if (dot(pixels, pixels) > 4 && (written(second, uv, size) || written(second, from, size))) return uv;

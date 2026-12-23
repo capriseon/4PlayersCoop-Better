@@ -242,7 +242,7 @@ struct FollowCamera {
     void kick(float degrees, float sideways) {
         kickUp.push(degrees * 0.85f * kKick * 2.7183f / kDegrees); // As far up as asked for.
         kickSide.push(sideways * kKick * 2.7183f / kDegrees);
-        kickStays += degrees * 0.22f / kDegrees;
+        kickStays += degrees * 0.12f / kDegrees;
     }
 
     // While driving, swing back behind the vehicle once the mouse rests.

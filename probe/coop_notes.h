@@ -34,6 +34,7 @@ struct State {
     std::atomic<DWORD> thread{0};
     std::array<Tripped, 32> tripped{}; // By request. Only the script's thread touches it.
     std::atomic<int> caught{0};
+    std::atomic<int> attempts{0};      // Within this one request.
     bool skip = false;                 // This request tripped too often and rests for a while. Walking is one of them, so never for good.
     std::array<std::uint64_t, 16> nothing{};
     std::atomic<int> written{0};
@@ -67,6 +68,7 @@ inline std::uint64_t* on_call() {
         return state.nothing.data();
     }
     state.thread = GetCurrentThreadId();
+    state.attempts = 0;
     state.inside = true;
     auto* out = state.real->native_call();
     state.inside = false;
@@ -120,9 +122,11 @@ inline void write_notes(const EXCEPTION_RECORD& what, const CONTEXT& context) {
     }
 }
 
-// Goes back to the start of the request: the game's own function that was called from outside the game. It carries on as
-// if what it had called came back with nothing, gives its lock back and returns.
-inline bool give_up_request(CONTEXT& context) {
+// Leaves `levels` functions of the game's, as if they came back with nothing, and lets the one that called them carry on.
+// The one that tripped first of all: whoever called it may hold a lock and has to give it back. On 23 December the whole
+// request was left at once, for a line test that met something half thrown away. The lock of everything solid stayed
+// taken, and the game stood still. When that is not enough the next one goes as well, and in the end all of them.
+inline bool give_up_request(CONTEXT& context, int levels) {
     const auto in_game = [](std::uint64_t at) { return at >= state.image && at < state.end; };
     CONTEXT at = context;
     for (int depth = 0; depth < 96; ++depth) {
@@ -140,7 +144,12 @@ inline bool give_up_request(CONTEXT& context) {
             at.Rsp += 8;
         }
         if (at.Rsp <= inner.Rsp) return false;
-        if (in_game(at.Rip)) continue;
+        if (in_game(at.Rip)) {
+            if (depth + 1 < levels) continue;
+            context = at;
+            context.Rax = 0;
+            return true;
+        }
         if (!depth) return false; // The request's own function tripped. There is nobody to go back to.
         context = inner;
         context.Rax = 0;
@@ -211,9 +220,13 @@ inline LONG CALLBACK on_exception(EXCEPTION_POINTERS* info) {
     const bool passing = bridge_passing(*info->ContextRecord);
     if (passing) return EXCEPTION_CONTINUE_EXECUTION;
     if (state.written.fetch_add(1) < 6) write_notes(what, *info->ContextRecord);
-    if (state.inside.load() && state.thread.load() == GetCurrentThreadId() && state.caught.fetch_add(1) < State::kMostCaught && give_up_request(*info->ContextRecord)) {
-        count_trip();
-        return EXCEPTION_CONTINUE_EXECUTION;
+    if (state.inside.load() && state.thread.load() == GetCurrentThreadId()) {
+        const int attempt = state.attempts.fetch_add(1);
+        const bool may = attempt ? attempt < 24 : state.caught.fetch_add(1) < State::kMostCaught;
+        if (may && give_up_request(*info->ContextRecord, attempt < 8 ? attempt + 1 : 96)) {
+            if (!attempt) count_trip();
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }

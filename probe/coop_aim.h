@@ -120,4 +120,36 @@ struct Vibration {
     }
 };
 
+// P2's bullets. His gun goes off a frame or two after the click, and the picture he aimed by was a little old already. So
+// of 21 bullets fired with somebody right under the crosshair only 2 reached him by themselves. This keeps them on him:
+// no further off than his body is wide, and ahead of him by as far as he walks meanwhile.
+struct Point3 { float x = 0.0f, y = 0.0f, z = 0.0f; };
+inline constexpr float kFlightS = 0.065f;   // From the click to the bullet, as measured.
+inline constexpr float kHalfBody = 0.11f, kHalfHead = 0.05f;
+
+// `at` is what the crosshair points at, `body` the middle of him, `speed` how he moves.
+inline Point3 on_body(Point3 at, Point3 body, Point3 speed) {
+    const float height = std::clamp(at.z - body.z, -0.85f, 0.72f), most = height > 0.52f ? kHalfHead : kHalfBody;
+    const float ox = at.x - body.x, oy = at.y - body.y, off = std::hypot(ox, oy), part = off > most ? most / off : 1.0f;
+    if (!std::isfinite(off) || off > 1.2f) return at; // Not him after all.
+    const float fast = std::hypot(speed.x, speed.y), lead = fast > 0.4f && fast < 12.0f ? kFlightS : 0.0f;
+    return {body.x + ox * part + speed.x * lead, body.y + oy * part + speed.y * lead, body.z + height};
+}
+// How somebody moves, from where he was.
+struct Track {
+    std::uint64_t lo = 0, hi = 0, ms = 0;
+    Point3 at{}, speed{};
+    void update(std::uint64_t a, std::uint64_t b, Point3 now, std::uint64_t t) {
+        const float dt = static_cast<float>(t - ms) / 1000.0f;
+        if (a != lo || b != hi || !(dt < 0.4f)) {
+            *this = {a, b, t, now, {}};
+            return;
+        }
+        if (dt < 0.005f) return;
+        const float ease = 1.0f - std::exp(-14.0f * dt);
+        speed.x += ((now.x - at.x) / dt - speed.x) * ease, speed.y += ((now.y - at.y) / dt - speed.y) * ease, speed.z = 0.0f;
+        at = now, ms = t;
+    }
+};
+
 } // namespace coop_aim

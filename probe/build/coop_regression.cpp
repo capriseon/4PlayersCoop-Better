@@ -4508,5 +4508,6 @@ int main(int argc, char** argv) {
     test_p2_feel();
     test_turns_that_slip();
     test_one_punch();
+    test_bullets_on_body();
     std::puts("All co-op regression checks passed.");
 }
