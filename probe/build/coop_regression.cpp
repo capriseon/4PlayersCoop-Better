@@ -2825,6 +2825,7 @@ void test_crew() {
 #include "coop_house_tests.inl"
 #include "coop_contract_tests.inl"
 #include "coop_more_tests.inl"
+#include "coop_ears_tests.inl"
 #include "coop_things_tests.inl"
 #include "coop_ride_tests.inl"
 
@@ -4786,5 +4787,6 @@ int main(int argc, char** argv) {
     test_tackle();
     test_gun_pose();
     test_watched_calls();
+    test_ears();
     std::puts("All co-op regression checks passed.");
 }

@@ -637,6 +637,16 @@ void SteadyLight(bool on);
 void OwnStore(bool on); // While they are apart: the bounced light is kept for each of them.
 // The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
 bool GunPunch(coop_feel::Gun gun, float loud, float pan);
+// The whole of a shot near P2, for when P1 is too far away for the game to play it (coop_ears.h).
+bool ShotBesideP2(coop_feel::Gun gun, float loud, float pan, bool close);
+// The game's ears stay with P1 instead of jumping between the two. What they go by is found out once, while `calm` holds:
+// both apart and split screen running. `known` is what an earlier session found.
+struct SoundNews {
+    const char* toast = nullptr;
+    const char* outcome = nullptr; // Once, when it is over.
+    std::string found;             // To be kept in the settings.
+};
+SoundNews SteadySound(bool on, bool calm, const std::string& known);
 // Where the game's code is loaded. 0 before the first split.
 std::uintptr_t GameImage();
 // Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.

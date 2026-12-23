@@ -101,6 +101,13 @@ public:
         }
         return changed;
     }
+    // One of them, if it has `from`. False when it does not.
+    static bool put(std::uintptr_t at, bool packed, const Place& from, const Place& to) {
+        const Spot one{at, packed, {}};
+        if (!holds(one, from)) return false;
+        write(one, to);
+        return true;
+    }
     // Where they are, counted from `base`.
     template <typename Say>
     void each(std::uintptr_t base, const Say& say) const {

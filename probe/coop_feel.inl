@@ -8,6 +8,7 @@ public:
     } natives;
     FirstSteps steps;
     coop_feel::Fight fight;
+    float blast = 0.0f; // How far away one just went off, until somebody took note of it.
 
     void load(const std::filesystem::path& ini) { steps.load(ini, {"p2_flinch", "p2_blasts", "p2_near_miss"}); }
     struct Frame {
@@ -50,6 +51,7 @@ public:
                 }
             if (away > 0.0f && f.now - blastSeenMs_ > 1200) {
                 fight.blast(away - 3.0f, 38.0f);
+                blast = away;
                 if (lines_++ < 30) say("an explosion within %.0f m of P2", away);
             }
             if (away > 0.0f) blastSeenMs_ = f.now;

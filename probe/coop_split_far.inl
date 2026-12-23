@@ -6,6 +6,9 @@ const void* volatile coop_far_place = nullptr; // Where the next player is, as t
 const std::uint32_t* volatile coop_far_table = nullptr;
 std::uint64_t coop_far_image = 0;
 std::uint32_t coop_far_factor = 0;
+extern const std::uint32_t* volatile coop_ears_table; // The same for the sound (coop_split_ears.inl), which goes first.
+extern std::uint32_t coop_ears_factor;
+extern const void* volatile coop_ears_place;
 const void* coop_far_global = nullptr; // Where the game keeps the place.
 void* coop_far_rest = nullptr;     // What comes after the first instruction, with the place in xmm0.
 void coop_far_ask();
@@ -17,6 +20,25 @@ __asm__(R"(
     .globl coop_far_ask
 coop_far_ask:
     push %rax
+    mov coop_ears_table(%rip), %rax
+    test %rax, %rax
+    jz 2f
+    push %rdx
+    push %r8
+    mov 24(%rsp), %rdx
+    sub coop_far_image(%rip), %rdx
+    mov coop_ears_factor(%rip), %r8d
+    imul %edx, %r8d
+    shr $18, %r8d
+    cmp %edx, (%rax,%r8,4)
+    pop %r8
+    pop %rdx
+    jne 2f
+    mov coop_ears_place(%rip), %rax
+    vmovdqa (%rax), %xmm0
+    pop %rax
+    jmp *coop_far_rest(%rip)
+2:
     mov coop_far_place(%rip), %rax
     test %rax, %rax
     jz 1f
@@ -94,6 +116,8 @@ bool write_first(std::uintptr_t at, std::uint64_t bytes) {
 
 bool attach() {
     using namespace coop_far;
+    static std::mutex mutex; // The ears (coop_split_ears.inl) ask for it from their own thread.
+    std::lock_guard lock(mutex);
     if (hookedAt) return true;
     if (failed || !image) return false;
     const auto refuse = [](const char* why) {

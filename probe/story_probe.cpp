@@ -18,6 +18,7 @@
 #include "coop_focus.h"
 #include "coop_strides.h"
 #include "coop_sway.h"
+#include "coop_ears.h"
 #include "coop_hits.h"
 #include "coop_quality.h"
 #include "coop_wheel.h"
@@ -4440,6 +4441,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_breach.inl"
 #include "coop_decoy.inl"
 #include "coop_feel.inl"
+#include "coop_ears.inl"
 #include "coop_notice.inl"
 #include "coop_crime.inl"
 #include "coop_down.inl"
@@ -6587,6 +6589,8 @@ void run(void*) {
         Ref ride{};
         Vec3 rideGoes{};
         bool rideKnown = false;
+        bool earsOn = false;     // The game's ears are kept with P1.
+        std::uint64_t earsFromMs = 0;
         bool storeApart = false; // Far enough for the bounced light to be another one.
         float rushing = 0.0f; // Seconds that somebody has been driving fast, and then how long it still counts.
         int sharpness = 1, fov = 1;
@@ -7283,6 +7287,13 @@ void run(void*) {
     if (hitParts.steps.crashed(lastTrial)) set_status("Hits on legs or arms were new when the game closed, so that part is now off");
     if (walkSteps.crashed(lastTrial)) set_status("A new way of moving P2 was tried when the game closed, so it is now off");
     GunFeel gunFeel;
+    Ears ears;
+    ears.natives = {has("IS_PED_SHOOTING"), hasWpnGroup && hasGetCurWpn};
+    FirstSteps earSteps;
+    earSteps.load(coopIni, {"steady_ears"});
+    if (earSteps.crashed(lastTrial)) set_status("Keeping the sound in one place was new when the game closed, so it is now off");
+    const std::string soundHolds = load_coop_setting(coopIni, coop_ears::setting);
+    const int soundTries = std::atoi(load_coop_setting(coopIni, "sound_holds_tries").c_str()); // Sessions that did not find it.
     gunFeel.load(coopIni);
     gunFeel.natives = {hasEntityHealth, hasPedInCombat, has("IS_PED_SHOOTING"), hasIsDead, has("_TOGGLE_PLAYER_PED_FLINCH"), has("IS_EXPLOSION_IN_SPHERE"), has("HAS_BULLET_IMPACTED_IN_AREA"), false};
     if (gunFeel.steps.crashed(lastTrial)) set_status("Part of what P2 feels in a fight was new when the game closed, so that part is now off");
@@ -9791,6 +9802,7 @@ void run(void*) {
                 // Not under a silencer: that one is meant to be quiet.
                 const bool quiet = c.activeLoadout == 0xC9EF4BC7u && c.lastEquippedWeapon == 0x5875B5DCu;
                 if (split.live && extra(Extra::GunPunch) && !quiet && group) coop_split::GunPunch(GunFeel::kind(group), gunPunch * coop_boom::at_distance(finite(ppos) ? std::sqrt(dist_sq(ppos, clonePositions[0])) : 0.0f), 0.0f);
+                if (split.live && extra(Extra::BothEars) && !quiet && group) ears.own(GunFeel::kind(group), gunPunch, finite(ppos) && finite(clonePositions[0]) ? std::sqrt(dist_sq(ppos, clonePositions[0])) : 0.0f);
                 if (felt) split.camera.kick(felt->up, felt->side);
                 else split.camera.kick(push, push * 0.35f * (static_cast<float>(std::rand() % 200) / 100.0f - 1.0f));
             }
@@ -9802,6 +9814,11 @@ void run(void*) {
                 if (split.live && extra(Extra::StepSway)) {
                     const float pace = split.carried.speed();
                     split.walker.add(split.camera.extra, split.sways.of(coop_sway::gait(pace, aiming)), pace, riding, dt);
+                }
+                const float blast = std::exchange(gunFeel.blast, 0.0f);
+                if (split.live && extra(Extra::BothEars) && finite(ppos) && finite(clonePositions[0])) {
+                    if (blast > 0.0f) ears.blast(blast, gunPunch, std::sqrt(dist_sq(ppos, clonePositions[0])));
+                    ears.update(true, {&c, player, clonePositions[0], ppos, cy, sy, gunPunch, tNow}, clones);
                 }
             }
             const auto kind = hasWpnGroup && is_firearm_weapon(c.lastEquippedWeapon) ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
@@ -10033,6 +10050,23 @@ void run(void*) {
                     const float gap = finite(ppos) && finite(at) ? dist_sq(ppos, at) : 0.0f;
                     split.storeApart = gap > (split.storeApart ? 10.0f * 10.0f : 14.0f * 14.0f);
                     coop_split::OwnStore(extra(Extra::OwnStore) && split.storeApart);
+                }
+                {
+                    // Only once they are apart: before that nobody hears it, and what else is new waits while this is on trial.
+                    const float gap = finite(ppos) && finite(at) ? dist_sq(ppos, at) : 0.0f;
+                    const bool apart = gap > 30.0f * 30.0f && tNow - split.liveSinceMs > 3000;
+                    if (!apart) split.earsFromMs = tNow + 12000; // Whatever else is new when they part goes first.
+                    if (!extra(Extra::BothEars)) split.earsOn = false;
+                    else if (!split.earsOn && tNow >= split.earsFromMs && split.worldTried && split.liveMs >= 12 * slotMs && (!soundHolds.empty() || soundTries < 3))
+                        split.earsOn = earSteps.ready("steady_ears", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); });
+                    const auto news = coop_split::SteadySound(split.earsOn, apart, soundHolds);
+                    if (news.toast) toast = {news.toast, tNow + 6000, false};
+                    if (news.outcome) {
+                        const std::string what = news.outcome;
+                        api->log(("story_probe: sound: " + what + (news.found.empty() ? "" : " (" + news.found + ")")).c_str());
+                        if (what == "found") save_coop_setting(coopIni, coop_ears::setting, news.found.c_str());
+                        else if (what != "known" && what != "stopped" && what != "cannot listen" && what != "there was nothing to hear") save_coop_setting(coopIni, "sound_holds_tries", std::to_string(soundTries + 1).c_str());
+                    }
                 }
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
                 if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 6 * slotMs) {
