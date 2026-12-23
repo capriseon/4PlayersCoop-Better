@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, HeadLooks, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -76,6 +76,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"live_poses", "Smooth people for P2 (test)", "The game moves people only now and then while P1 looks away from them. Whoever is near P2 is moved in every frame", Place::Split},
     {"step_sway", "P2's camera moves with his steps", "As P1's does. How much is measured from P1's own while you play", Place::Split},
     {"lock_on", "P2 picks people out (test)", "Right mouse with empty hands: the camera comes round to somebody, P2 looks at him and hits go his way. V greets or calms down, B insults or provokes. A flick of the mouse takes the next one", Place::Teamwork},
+    {"p2_looks", "P2 turns his head (test)", "He looks where the mouse looks, as far as his neck goes", Place::Teamwork},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

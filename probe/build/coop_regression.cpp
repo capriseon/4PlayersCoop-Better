@@ -3,6 +3,7 @@
 #include "../coop_prompts.h"
 #include "../coop_past.h"
 #include "../coop_quality.h"
+#include "../coop_calls.h"
 #include "../story_probe.cpp"
 #include <functional>
 
@@ -2085,10 +2086,6 @@ void test_split_screen() {
             expect(away.ask(1000) && !away.ask(1050) && away.ask(1100), "Ground is asked for ten times a second.");
             expect(!away.stuck(true, 0.0f, 2000) && away.stuck(true, 0.1f, 2900) == 900 && !away.stuck(true, 5.0f, 3000) && !away.stuck(false, 0.0f, 3100),
                    "Stuck means wanting to go and not moving.");
-            Tackle dive;
-            expect(dive.ready(5000) && !dive.running(5000), "A tackle is ready at first.");
-            dive.startedMs = 5000;
-            expect(dive.running(5500) && !dive.running(5860) && !dive.ready(6000) && dive.ready(6700), "It takes a moment, and a breath.");
 using Way = coop_scene::Mode;
             for (const auto mode : {Way::Most, Way::More, Way::Nearly, Way::Deep, Way::Off})
                 expect(coop_scene::parse(coop_scene::keys[static_cast<unsigned>(mode)]) == mode, "Every way is saved by its own name.");
@@ -4194,6 +4191,135 @@ void test_getting_up() {
     Fall both;
     both.fall();
     expect(both.update(-1.0f, 50, 5000) == Do::Dies, "Nobody is left to come.");
+void test_tackle() {
+    using coop_tackle::Tackle;
+    using Step = Tackle::Step;
+    // Someone who runs away at 5 m/s, 4 m ahead and a little to the side.
+    for (const float dt : {0.016f, 0.034f, 0.07f}) {
+        Tackle t;
+        expect(t.ready(5000) && !t.running(), "A tackle is ready at first.");
+        float x = 0, y = 0, hx = 0.6f, hy = 3.4f;
+        t.start(0.17f, 0.98f, 5000);
+        std::uint64_t now = 5000;
+        Step step = Step::Flies;
+        for (int i = 0; i < 200 && step == Step::Flies; ++i) {
+            now += static_cast<std::uint64_t>(dt * 1000), hy += 3.0f * dt;
+            step = t.update(hx - x, hy - y, true, false, now);
+            const float speed = Tackle::speed(std::hypot(hx - x, hy - y));
+            x += t.dx * speed * dt, y += t.dy * speed * dt;
+        }
+        expect(step == Step::Hits && now < 5800, "He catches somebody who runs away.");
+        expect(t.update(0.5f, 0, true, true, now + 700) == Step::Lies && t.update(0.5f, 0, true, true, now + 1500) == Step::Lies, "He stays down as long as the game has him down.");
+        expect(t.update(0.5f, 0, true, false, now + 1600) == Step::Done && !t.running(), "Then he is up again.");
+        expect(!t.ready(5000 + 1000) && t.ready(5000 + 5000), "It takes a breath.");
+    }
+    Tackle t;
+    t.start(0, 1, 1000);
+    expect(t.update(0, 4.0f, true, false, 1040) == Step::Flies && t.update(0, 1.0f, true, false, 1050) == Step::Flies && t.update(0, 1.0f, true, false, 1100) == Step::Hits, "Nobody falls before the leap.");
+    expect(t.update(0, 1, true, true, 1100 + Tackle::kHelpMs) == Step::StuckDown && t.update(0, 1, true, true, 1200 + Tackle::kHelpMs) == Step::Done, "Nobody stays down for good.");
+    t.start(0, 1, 9000);
+    expect(t.update(0, 5.0f, true, false, 9100) == Step::Flies && t.update(0, 4.5f, true, false, 9800) == Step::Misses && !t.running(), "Too far is a miss.");
+    t.start(0, 1, 20000);
+    expect(t.update(NAN, NAN, false, false, 20050) == Step::Misses, "Someone who is gone is a miss.");
+    t.start(0, 1, 30000);
+    expect(t.update(0.2f, -0.5f, true, false, 30200) == Step::Hits, "Flying over him counts, when it was close.");
+}
+
+void test_gun_pose() {
+    using namespace coop_gun_pose;
+    // The order is given again by angle, near and far alike.
+    Settle s;
+    std::uint64_t now = 1000;
+    s.again({0, 10, 0}, {0, 10, 0}, now);
+    expect(!s.again({0, 4, 0}, {0, 4, -0.1f}, now += 10) && s.again({0, 4, 0}, {0, 4, -0.2f}, now += 10) && !s.again({0, 40, 0}, {0, 40, -1.0f}, now += 10), "A little waits, more does not.");
+    expect(!s.again({0, 4, 0}, {0, 4, -0.1f}, now += 10) && s.again({0, 4, 0}, {0, 4, -0.1f}, now += 200) && !s.again({0, 4, -0.1f}, {0, 4, -0.1f}, now += 200), "Once the mouse rests the last bit is made good, once.");
+    s.raises(now);
+    expect(!s.again({0, 10, 0}, {0, 10, 1}, now + 10) && s.again({0, 10, 0}, {0, 10, 2}, now + 20) && s.again({0, 10, 0}, {0, 10, 1}, now + 400), "The gun comes up in peace.");
+    s.hurt(now + 1000);
+    expect(!s.again({0, 10, 0}, {0, 10, 1}, now + 1100) && s.again({0, 10, 0}, {0, 10, 1}, now + 1300), "Whoever is hit flinches first.");
+
+    // Half behind instead of all behind, at 60 degrees a second.
+    Lead lead;
+    const auto at = [](float degrees) { return V{std::cos(degrees / 57.29578f) * 10, std::sin(degrees / 57.29578f) * 10, 0}; };
+    for (int i = 0; i <= 40; ++i) lead.update(at(static_cast<float>(i) * 2.0f), 1000 + static_cast<std::uint64_t>(i) * 33);
+    const float ahead = degrees_apart(at(80), lead.ahead(at(80)));
+    expect(ahead > 2.5f && ahead < 4.2f && degrees_apart(at(84), lead.ahead(at(80))) < 1.6f, "The gun leads the way the mouse goes.");
+    for (int i = 1; i <= 12; ++i) lead.update(at(80), 2320 + static_cast<std::uint64_t>(i) * 33);
+    expect(degrees_apart(at(80), lead.ahead(at(80))) == 0.0f, "And not when it rests.");
+    Lead wild;
+    wild.update(at(0), 1000), wild.update(at(170), 1016);
+    expect(degrees_apart(at(170), wild.ahead(at(170))) < 5.2f, "Never far.");
+
+    // Hips: the arms first, then all the way, never faster than a person.
+    Hips hips;
+    expect(hips.update(15, false, false, 0.03f) == 0.0f, "Standing, the arms do a little by themselves.");
+    float off = 90;
+    float fastest = 0;
+    int ticks = 0;
+    for (; ticks < 200 && std::fabs(off) >= Hips::kThere; ++ticks) {
+        const float step = hips.update(off, false, false, 0.033f);
+        fastest = std::max(fastest, std::fabs(step) / 0.033f);
+        off -= step;
+    }
+    expect(ticks > 6 && ticks < 25 && fastest <= Hips::kMostRate + 1 && off >= 0 && hips.update(1.0f, false, false, 0.03f) == 0.0f, "A quarter turn takes a moment, and ends.");
+    Hips fast;
+    expect(fast.update(-15, true, false, 0.03f) < 0.0f && fast.update(NAN, true, true, 0.03f) == 0.0f, "Walking they follow at once.");
+
+    expect(walks_on(0, 5, 0, 1) && !walks_on(0, 1, 0, 1) && !walks_on(5, 0, 0, 1) && !walks_on(0, -5, 0, 1) && walks_on(0.5f, 5, 0, 1), "One order lasts for metres.");
+
+    // A gun that points 4 degrees too low, in a game that does what it is told.
+    Level level;
+    level.take(7);
+    const auto pitched = [](float degrees) { return V{0, std::cos(degrees / 57.29578f), std::sin(degrees / 57.29578f)}; };
+    for (int i = 0; i < 200; ++i) level.sample(pitched(-4.0f + level.lift), {0, 10, 0});
+    expect(level.done && std::fabs(level.lift - 4.0f) < Level::kGood, "The gun is raised to where it shoots.");
+    level.take(8);
+    expect(level.lift == 0.0f && !level.done, "Another gun, another measure.");
+    for (int i = 0; i < 200; ++i) level.sample(pitched(-4.0f), {0, 10, 0});
+    expect(level.done && level.lift == 0.0f, "One that does not follow is left alone.");
+    level.take(9);
+    for (int i = 0; i < 200; ++i) level.sample({0, 0, 1}, {0, 10, 0});
+    expect(!level.done && level.lift == 0.0f, "A shape that makes no sense changes nothing.");
+    const V up = raised({0, 0, 1}, {0, 10, 1}, 5.0f);
+    expect(std::fabs(up.z - 1.875f) < 0.01f && up.y == 10 && raised({0, 0, 0}, {0, 0.1f, 1}, 5.0f).z == 1, "Raised by degrees.");
+    expect(barrel({0, 1, 0}, {1, 0, 0}, {-3, 0.2f, 0}).x == -1, "The barrel is the side that looks there.");
+    Look look;
+    expect(look.update(70) && look.update(85) && !look.update(95) && !look.update(80), "A neck turns only so far.");
+
+    // The task itself: an order in one piece while he walks on, and not one for every metre.
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    AimWalkTask task{};
+    const Ref me{77, 1};
+    std::uint64_t t = 1000;
+    float y = 0;
+    for (int i = 0; i < 60; ++i, t += 33, y += 0.05f) task.update(me, {0, y, 0}, {0, y + 30, 0.45f}, {0, 1, 0}, {}, 51, true, t, 3500, 1.0f, false, true);
+    expect(mock.aimPace.size() == 1, "Two seconds straight ahead are one order.");
+    task.update(me, {0, y, 0}, {0, y + 30, 0.45f}, {1, 0, 0}, {}, 51, true, t, 3500, 1.0f, false, true);
+    expect(mock.aimPace.size() == 2, "Another way is another order.");
+    keyboardMock = nullptr;
+}
+
+void test_watched_calls() {
+    using namespace coop_calls;
+    for (const auto& w : watched) {
+        std::vector<std::uint8_t> code(0x60, 0x90);
+        const std::uint8_t load[]{0x48, 0x8B, 0x08, 0xE8};
+        std::memcpy(code.data() + 0x21, load, 4);
+        const auto jump = static_cast<std::int32_t>(static_cast<std::intptr_t>(w.inner) - static_cast<std::intptr_t>(w.entry + 0x21 + 8));
+        std::memcpy(code.data() + 0x25, &jump, 4);
+        expect(!is_it(code.data(), code.size(), w), "Without its name it is not the one.");
+        std::memcpy(code.data() + 0x40, &w.hash, 8);
+        expect(is_it(code.data(), code.size(), w), "The code that was read is known again.");
+        code[0x25] ^= 1;
+        expect(!is_it(code.data(), code.size(), w), "Nor when it goes elsewhere.");
+    }
+    Seen s;
+    s.which = 0, s.nth = 2, s.bytes = 0x40;
+    s.words[2] = 5, s.words[3] = 6, s.words[4] = 7, s.words[5] = 8, s.words[7] = 0x3F800000, s.words[8] = 0xFFFFFFFF;
+    const auto line = words(s, {5, 6, 7, 8}, {});
+    expect(line.find("REPORT_CRIME 2, 64 bytes, P1 at 8:") != std::string::npos && line.find("1C=1.000") != std::string::npos && line.find("20=FFFFFFFF") != std::string::npos && line.find("P2") == std::string::npos,
+           "The line says who is where.");
 }
 
 int main(int argc, char** argv) {
@@ -4657,5 +4783,8 @@ int main(int argc, char** argv) {
     test_focus();
     test_what_p2_did();
     test_getting_up();
+    test_tackle();
+    test_gun_pose();
+    test_watched_calls();
     std::puts("All co-op regression checks passed.");
 }

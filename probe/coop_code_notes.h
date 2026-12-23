@@ -23,13 +23,17 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-// Punches, cover and what the game measures its detail from went to the log on 23 December.
-// Now how the game is told of a crime and of something shocking, and what decides how detailed a character is.
-inline constexpr std::array<Piece, 4> wanted{{
-    {0x3C06CA0, 2}, // _CREATE_SHOCKING_EVENT
-    {0x3E8F370, 2}, // REPORT_CRIME
-    {0x4BD97A0, 2}, // 0x438EF01B6A17C8D7, taken for how far characters keep their detail
-    {0x446A220, 1}, // SET_FOCUS_POS_AND_VEL
+// Punches, cover, crimes and what the game measures its detail from went to the log on 23 December. What was missing are
+// the functions that take a script's block of arguments apart: without them nobody knows what goes where in it.
+inline constexpr std::array<Piece, 8> wanted{{
+    {0x37C0880, 1}, // The block of TASK_MELEE and TASK_GRAPPLE.
+    {0x44E15E0, 1}, // What TASK_MELEE makes of it.
+    {0x5834D60, 0}, // An empty crime,
+    {0x5BB2D70, 1}, // and how REPORT_CRIME fills it.
+    {0x5DC3530, 1}, // Where the crime goes then.
+    {0xDBDF50, 0},  // What _CREATE_SHOCKING_EVENT has when nobody says anything.
+    {0x3E93450, 2}, // _INVERSE_KINEMATICS_REQUEST_LOOK_AT
+    {0x4BD7220, 1}, // SET_IK_TARGET
 }};
 // And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
 // that go to it, and something in memory by whoever reads it. Of those, only the ones that then ask whether it is an even

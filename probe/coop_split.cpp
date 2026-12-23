@@ -9,6 +9,7 @@
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
+#include "coop_calls.h"
 #include "coop_code_notes.h"
 #include "coop_notes.h"
 #include "coop_past.h"
@@ -1524,6 +1525,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_quality.inl"
 #include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
+#include "coop_split_calls.inl"
 #include "coop_split_boom.inl"
 
 void present(const shvi_present_info* info, void*) {
@@ -2142,6 +2144,16 @@ bool NoteCode(Log logger) {
     return !places.empty();
 }
 
+int WatchCalls() { return calls::attach(); }
+bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& line) {
+    std::lock_guard hold(calls::lock);
+    if (calls::seen.empty()) return false;
+    const auto id = [](const std::uint32_t* from) { return from ? coop_calls::Id{from[0], from[1], from[2], from[3]} : coop_calls::Id{}; };
+    line = coop_calls::words(calls::seen.front(), id(p1), id(p2));
+    calls::seen.pop_front();
+    return true;
+}
+
 void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
 
 void SmoothHalves(bool on, bool quick) {
@@ -2257,6 +2269,7 @@ void Shutdown() {
         wait_for_hooks();
     }
     ticks::detach();
+    if (calls::detach()) wait_for_hooks();
     if (far_detail::hookedAt) {
         far_detail::detach();
         wait_for_hooks();
