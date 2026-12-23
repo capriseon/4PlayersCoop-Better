@@ -3,6 +3,7 @@
 // through untouched unless it comes straight from the engine, so the two never both adjust a frame.
 #include "coop_split.h"
 #include "coop_things.h"
+#include "coop_steady_light.h"
 #include "coop_dlss.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
@@ -64,6 +65,7 @@ std::atomic<std::uint64_t> publishedAt{0};
 std::atomic<std::uint64_t> built{0};    // Frames the engine has built.
 
 void engage(bool on);
+namespace sharp { std::optional<coop_dlss::Eye> newest_eye(int player); }
 namespace sharp {
 void built_for_p2(const View& view);
 extern std::atomic<bool> smooth;
@@ -1355,6 +1357,26 @@ void begin_step(Session::Step step) {
     session.since = session.present;
 }
 
+// Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
+coop_light_choice::Steady<std::tuple_size_v<Thumb>> steadyLight;
+std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
+void judge_light(int player, const Thumb& thumb) {
+    static std::array<coop_dlss::Eye, 2> eyes{};
+    static bool said = false;
+    bool still = false;
+    if (const auto now = sharp::newest_eye(player)) {
+        auto& last = eyes[static_cast<std::size_t>(player)];
+        still = now->distance_to(last) < 0.01 && now->facing(last) > 0.99999987;
+        last = *now;
+    }
+    steadyLight.sample(player, thumb, still, lightAfresh.load());
+    if (!said && steadyLight.known()) {
+        said = true;
+        log("split screen: light while a camera stands still flickers %.2f when it goes on from the player's own last frame (%d pictures) and %.2f when it starts afresh (%d): %s", steadyLight.flicker(false),
+            steadyLight.count(false), steadyLight.flicker(true), steadyLight.count(true), steadyLight.worse() ? "it starts afresh from now on" : "it goes on");
+    }
+}
+
 void read_thumbs(Graphics& g) {
     std::vector<Graphics::Buffer*> ready;
     for (auto& slot : g.readbacks)
@@ -1376,7 +1398,10 @@ void read_thumbs(Graphics& g) {
             }
         } else if (session.step == Session::Step::Learning || session.step == Session::Step::Splitting) {
             session.tracker.sample(slot.present, thumb);
-            if (session.step == Session::Step::Splitting) session.evener.sample(session.tracker.eye(slot.present), thumb);
+            if (session.step == Session::Step::Splitting) {
+                session.evener.sample(session.tracker.eye(slot.present), thumb);
+                judge_light(session.tracker.eye(slot.present), thumb);
+            }
         }
     }
 }
@@ -1610,6 +1635,8 @@ void present(const shvi_present_info* info, void*) {
     const int store = session.step == Step::Learning ? 1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
+    if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
+    lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
     if (eye == 0) session.haveP1 = true;
     if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 
@@ -1969,7 +1996,7 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most) 
 bool NoteCode(Log logger) {
     static coop_study::CodeNotes notes;
     static bool started = false;
-    static bool counted = false;
+    static bool counted = true; // The layers of the sun's shadows were counted on 22 December: all of them, in every frame.
     if (!std::exchange(started, true)) notes.start(image);
     if (!counted) {
         counted = !phases::go_on([](const char* line) { log("split screen: %s", line); });
@@ -2005,7 +2032,9 @@ coop_screens::Screen GameScreen() {
     });
 }
 
+void SteadyLight(bool on) { steadyWanted = on; }
 void OwnLighting(bool on) {
+    on = on && lightShouldBeAfresh.load();
     static std::mutex mutex;
     static bool now = false, unusable = false;
     std::lock_guard lock(mutex);
@@ -2015,11 +2044,14 @@ void OwnLighting(bool on) {
             unusable = true;
             return;
         }
-    if (on) log("split screen: first use of fresh light in every frame");
+    static bool first = true;
+    if (on && std::exchange(first, false)) log("split screen: first use of fresh light in every frame");
     const auto result = coop_light::set(image, on);
     if (result == coop_light::Result::Done) {
         now = on;
-        log("split screen: every frame %s", on ? "starts its reflections and bounced light afresh" : "builds on the light of the one before again");
+        lightAfresh = on;
+        static int lines = 0;
+        if (++lines <= 24) log("split screen: every frame %s", on ? "starts its reflections and bounced light afresh" : "builds on the light of the one before again");
     } else if (on) {
         unusable = true;
         log(result == coop_light::Result::Already ? "split screen: the light already starts afresh" : result == coop_light::Result::Different

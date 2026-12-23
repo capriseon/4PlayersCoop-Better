@@ -4488,5 +4488,7 @@ int main(int argc, char** argv) {
         expect(!std::filesystem::exists(file), "Leaving normally clears the mark.");
     }
     test_things();
+    test_steady_light();
+    test_side_by_side();
     std::puts("All co-op regression checks passed.");
 }

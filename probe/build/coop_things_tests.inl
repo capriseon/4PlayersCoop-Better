@@ -1,5 +1,7 @@
 // Checks for coop_things.h, against a list of objects laid out as the game does it. Included by coop_regression.cpp.
 #include "../coop_things.h"
+#include "../coop_side_by_side.h"
+#include "../coop_steady_light.h"
 
 void test_things() {
     using namespace coop_things;
@@ -76,4 +78,72 @@ void test_things() {
         std::error_code error;
         std::filesystem::remove(file, error);
     }
+}
+
+void test_steady_light() {
+    using Light = coop_light_choice::Steady<576>;
+    // `noise` for the two ways; the light only builds up while the player's own frames come back.
+    const auto play = [](Light& light, int frames, float going, float afresh, bool handed, bool still, int& changes) {
+        static std::uint32_t seed = 5;
+        bool now = light.afresh();
+        for (int i = 0; i < frames; ++i) {
+            light.frame(handed);
+            Light::Small picture;
+            for (std::size_t k = 0; k < picture.size(); ++k) {
+                seed = seed * 1664525u + 1013904223u;
+                const float noise = (static_cast<float>(seed >> 8) / 16777216.0f - 0.5f) * 2.0f * (now ? afresh : going);
+                picture[k] = static_cast<std::uint8_t>(std::clamp(90.0f + noise, 0.0f, 255.0f));
+            }
+            light.sample(i & 1, picture, still, now);
+            if (light.afresh() != now) now = !now, ++changes;
+        }
+    };
+    int changes = 0;
+    Light good;
+    expect(good.afresh(), "Until own frames come back the light starts afresh.");
+    play(good, 30, 1.0f, 12.0f, true, true, changes);
+    expect(good.afresh(), "And until they have for a while.");
+    play(good, 900, 1.0f, 12.0f, true, true, changes);
+    expect(!good.afresh() && good.known() && !good.worse() && changes <= 3, "Then it goes on, is compared once, and stays with what flickers less.");
+    expect(good.flicker(false) < 3.0 && good.flicker(true) > 10.0, "The numbers say how much.");
+    good.frame(false);
+    expect(good.afresh(), "The moment own frames stop coming it starts afresh.");
+    changes = 0;
+    Light bad;
+    play(bad, 1500, 14.0f, 6.0f, true, true, changes);
+    expect(bad.afresh() && bad.worse() && changes <= 5, "If going on flickers more, it starts afresh for good.");
+    Light busy;
+    play(busy, 1500, 1.0f, 12.0f, true, false, changes = 0);
+    expect(!busy.afresh() && !busy.known() && changes == 1, "While everybody moves nothing is tried out.");
+}
+
+void test_side_by_side() {
+    coop_side::Recorder r;
+    coop_side::Now n;
+    n.fov = 50.0f, n.camY = -4.0f, n.camZ = 1.5f, n.camX = 0.5f;
+    const auto run = [&](int ms, const auto& change) {
+        for (int t = 0; t < ms; t += 25) n.ms += 25, n.y += n.speed * 0.025f, n.camY = n.y - 4.0f, change(t), r.frame(n);
+    };
+    run(500, [](int) {});
+    for (int again = 0; again < 3; ++again) {
+        n.move = true;
+        run(1000, [&](int t) { n.speed = t < 100 ? 0.0f : std::min(3.0f, (t - 100) * 0.01f); });
+        n.move = false;
+        run(1000, [&](int t) { n.speed = std::max(0.0f, 3.0f - t * 0.01f); });
+    }
+    const auto about = [](double v, double want, double by) { return std::fabs(v - want) <= by; };
+    expect(r.startsMoving.count == 3 && about(r.startsMoving.value(), 150, 30) && about(r.startsRunning.value(), 300, 40), "How long it takes to get going.");
+    expect(r.stops.count == 3 && about(r.stops.value(), 275, 40) && about(r.slides.value(), 0.42, 0.12) && about(r.fastestRun, 3.0, 0.01), "And to stop.");
+    n.aim = true;
+    run(800, [&](int t) { n.aiming = t >= 200, n.fov = 50.0f - std::min(t, 400) * 0.05f; });
+    expect(r.aims.count == 1 && about(r.aims.value(), 200, 30) && r.path(coop_side::Recorder::AimIn).count == 1, "Aiming.");
+    expect(about(r.path(coop_side::Recorder::AimIn).fov[8].value(), 30, 0.5) && about(r.path(coop_side::Recorder::AimIn).fov[2].value(), 42.5, 2.6) &&
+           about(r.path(coop_side::Recorder::AimIn).away[0].value(), 4, 0.1) && about(r.path(coop_side::Recorder::AimIn).side[0].value(), 0.5, 0.01), "With what the camera did.");
+    n.fire = true;
+    run(2000, [&](int t) { if (t == 50 || t == 850 || t == 950 || t == 1050) ++n.shots; const int since = t < 850 ? t - 50 : t - 1050; n.pitch = since > 0 && since < 300 ? 0.02f : 0.0f; });
+    expect(about(r.triggers.value(), 50, 30) && r.between.count == 3 && about(r.between.value(), 333, 5), "Shots.");
+    expect(r.path(coop_side::Recorder::Shot).count >= 1 && r.path(coop_side::Recorder::Shot).pitch[2].value() > 0.9 && r.path(coop_side::Recorder::Shot).pitch[7].value() < 0.2, "And the kick of the camera, up and back.");
+    int lines = 0;
+    r.tell("P1", [&](const char* line) { ++lines; if (std::getenv("V")) std::puts(line); });
+    expect(lines == 4, "All of it in a few lines.");
 }

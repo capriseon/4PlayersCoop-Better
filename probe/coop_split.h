@@ -614,6 +614,8 @@ bool LearnObjects(const std::vector<SeenObject>& seen, Log log);
 int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 // Reflections and bounced light start afresh in every frame instead of building on the other player's.
 void OwnLighting(bool on);
+// But not while each player has his own last frame to go on from (coop_steady_light.h).
+void SteadyLight(bool on);
 // Where the game's code is loaded. 0 before the first split.
 std::uintptr_t GameImage();
 // Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.
