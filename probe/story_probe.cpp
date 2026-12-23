@@ -431,7 +431,7 @@ struct CloneSlot {
     float currentSteerBias = 0.0f;
     coop_driving::Wheel wheel{};
     coop_driving::SteerStudy steerStudy{};
-    float carBase = 2.8f, lastCarHeading = 0.0f;
+    float carBase = 2.8f, lastCarHeading = 0.0f, carTurning = NAN, gasSeconds = 0.0f;
     std::uint64_t carHeadingMs = 0, steerSaidMs = 0;
     std::uint64_t flipCheckMs = 0;
     DriverSpeed driveSpeed{};
@@ -7110,7 +7110,9 @@ void run(void*) {
     std::uint64_t sidesMs = 0;
     int sidesSaid = 0;
     const bool sideReloads = has("IS_PED_RELOADING");
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "18");
+    struct CarSide { coop_driving::CarStudy study; Ref car{}; float said = 0.0f; };
+    std::array<CarSide, 2> carSides{};
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "19");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -7176,7 +7178,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "18");
+        save_coop_setting(coopIni, "code_notes", "19");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -10334,9 +10336,9 @@ void run(void*) {
             if (!valid(c.boostedCar)) continue;
             const bool there = A::DOES_ENTITY_EXIST(c.boostedCar);
             if (there && cloneInVehList[i] && same(A::GET_PED_IN_VEHICLE_SEAT(c.boostedCar, kDriverSeat), c.actor)) continue;
-            char line[128];
-            std::snprintf(line, sizeof(line), "story_probe: %s drove at up to %.0f km/h, the car's own limit is %.0f",
-                          coop_menu::slot_tag(c.slotId), c.fastest * 3.6f, c.carLimit * 3.6f);
+            char line[160];
+            std::snprintf(line, sizeof(line), "story_probe: %s drove at up to %.0f km/h, the car's own limit is %.0f, the gas was down for %.1f s",
+                          coop_menu::slot_tag(c.slotId), c.fastest * 3.6f, c.carLimit * 3.6f, c.gasSeconds);
             api->log(line);
             if (there && hasTopSpeed && coop_crew::car_power(crew.role, carPower)) A::MODIFY_VEHICLE_TOP_SPEED(c.boostedCar, 0.0f);
             c.boostedCar = {};
@@ -10504,7 +10506,20 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "18");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "19");
+            }
+            // The same for their cars: whoever sits at the wheel.
+            for (std::size_t who = 0; who < 2; ++who) {
+                const Ref ped = who ? c.actor : player;
+                const Ref car = valid(ped) && hasGetVehUsing && (who ? bool(cloneInVehList[0]) : playerInVeh) ? A::GET_VEHICLE_PED_IS_USING(ped, false) : Ref{};
+                auto& mine = carSides[who];
+                const bool drives = valid(car) && A::DOES_ENTITY_EXIST(car) && hasGetSeat && hasEntitySpeed && hasForward && same(A::GET_PED_IN_VEHICLE_SEAT(car, kDriverSeat), ped);
+                const Vec3 nose = drives ? A::GET_ENTITY_FORWARD_VECTOR(car) : Vec3{};
+                mine.study.sample(drives ? std::fabs(A::GET_ENTITY_SPEED(car)) : NAN, std::atan2(-nose.x, nose.y), dt, drives && same(car, mine.car));
+                mine.car = drives ? car : Ref{};
+                if (mine.study.driven() - mine.said < 25.0f) continue;
+                mine.said = mine.study.driven();
+                api->log((std::string("story_probe: side by side: ") + (who ? "P2" : "P1") + "'s driving: " + mine.study.words()).c_str());
             }
             // P1 and P2 side by side, in numbers (coop_side_by_side.h).
             for (std::size_t who = 0; who < 2; ++who) {
@@ -11806,10 +11821,12 @@ void run(void*) {
                             c.pedalWritten = false;
                         }
                         c.fastest = std::max(c.fastest, std::fabs(fwdSpeed));
+                        if (in.throttle > 0.15f) c.gasSeconds += dt;
                         if (!same(c.boostedCar, veh)) {
                             c.boostedCar = veh;
-                            c.fastest = 0.0f;
+                            c.fastest = c.gasSeconds = 0.0f;
                             c.wheel.reset();
+                            c.carHeadingMs = 0, c.carTurning = NAN;
                             c.carBase = coop_driving::wheelbase(hasObjectCheck ? thing_size(veh).y : 0.0f);
                             c.carLimit = hasEstimatedSpeed ? A::GET_VEHICLE_ESTIMATED_MAX_SPEED(veh) : 0.0f;
                             if (const int power = coop_crew::car_power(crew.role, carPower); hasTopSpeed && power) {
@@ -11819,16 +11836,21 @@ void run(void*) {
                         }
                         // Apply speed-sensitive, rate-limited steering after each task refresh.
                         if (keyboard) {
-                            c.currentSteerBias = c.wheel.update(in.steer, fwdSpeed, slide, c.carBase, combat.handbrake, dt);
+                            c.currentSteerBias = c.wheel.update(in.steer, fwdSpeed, slide, c.carBase, combat.handbrake, dt, c.carTurning);
                             const float heading = haveForward ? std::atan2(-fw.x, fw.y) : 0.0f;
                             if (haveForward && tNow - c.carHeadingMs >= 100) {
                                 const float spent = static_cast<float>(tNow - c.carHeadingMs) * 0.001f;
-                                if (c.carHeadingMs && spent < 0.4f) c.steerStudy.sample(fwdSpeed, c.currentSteerBias, std::remainder(heading - c.lastCarHeading, 6.2831853f) / spent, slide, c.carBase);
+                                c.carTurning = c.carHeadingMs && spent < 0.4f ? std::remainder(heading - c.lastCarHeading, 6.2831853f) / spent : NAN;
+                                if (std::isfinite(c.carTurning)) c.steerStudy.sample(fwdSpeed, c.currentSteerBias, c.carTurning, slide, c.carBase);
                                 c.lastCarHeading = heading;
                                 c.carHeadingMs = tNow;
                             }
                             if (tNow - c.steerSaidMs >= 30000) {
-                                if (c.steerSaidMs && c.steerStudy.any()) api->log(("story_probe: steering: " + c.steerStudy.words()).c_str());
+                                if (c.steerSaidMs && c.steerStudy.any()) {
+                                    char extra[80];
+                                    std::snprintf(extra, sizeof(extra), "; asks for %.2f, %.2f, %.2f, %.2f times as much", c.wheel.more(5.0f), c.wheel.more(12.0f), c.wheel.more(20.0f), c.wheel.more(30.0f));
+                                    api->log(("story_probe: steering: " + c.steerStudy.words() + extra).c_str());
+                                }
                                 c.steerStudy = {};
                                 c.steerSaidMs = tNow;
                             }

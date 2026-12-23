@@ -89,25 +89,45 @@ struct Shared {
 };
 std::vector<Shared> sharedMaps;
 // The store of the light that bounces around. It is made anew in every other frame only, and who says so is looked for:
-// the way there, once for each of these.
-struct Maker { std::uint32_t width, height; std::array<void*, 28> way{}; unsigned deep = 0; };
+// the ways there, a few different ones for each of these.
+struct Way { std::array<std::uint32_t, 20> at{}; unsigned deep = 0; };
+struct Maker { std::uint32_t width, height; std::array<Way, 4> ways{}; unsigned count = 0; };
 std::array<Maker, 4> makers{{{2304, 576}, {1280, 2560}, {2048, 512}, {1280, 320}}};
-void note_maker(const Shape& shape) {
-    for (auto& m : makers)
-        if (m.width == shape.width && m.height == shape.height && !m.deep) m.deep = RtlCaptureStackBackTrace(1, static_cast<DWORD>(m.way.size()), m.way.data(), nullptr);
-}
-void tell_makers() {
-    for (const auto& m : makers) {
-        if (!m.deep) continue;
-        std::string words;
-        for (unsigned i = 0; i < m.deep; ++i) {
-            const auto at = reinterpret_cast<std::uintptr_t>(m.way[i]);
-            if (at < image || at >= image + 0x10000000) continue;
-            char one[16];
-            std::snprintf(one, sizeof(one), " %llX", static_cast<unsigned long long>(at - image));
-            words += one;
+void note_maker(const Shape& shape) { // With `mutex` held.
+    for (auto& m : makers) {
+        if (m.width != shape.width || m.height != shape.height || m.count >= m.ways.size()) continue;
+        std::array<void*, 40> all{};
+        const unsigned deep = RtlCaptureStackBackTrace(1, static_cast<DWORD>(all.size()), all.data(), nullptr);
+        Way way;
+        for (unsigned i = 0; i < deep && way.deep < way.at.size(); ++i) {
+            const auto at = reinterpret_cast<std::uintptr_t>(all[i]);
+            if (at >= image && at < image + 0x10000000) way.at[way.deep++] = static_cast<std::uint32_t>(at - image);
         }
-        log("split screen: light store %ux%u is written from%s", m.width, m.height, words.empty() ? " outside the game's own code" : words.c_str());
+        if (std::none_of(m.ways.begin(), m.ways.begin() + m.count, [&](const Way& w) { return w.at == way.at; })) m.ways[m.count++] = way;
+    }
+}
+// Where all of it passes, the innermost first.
+std::vector<std::uint32_t> maker_places() {
+    std::lock_guard lock(mutex);
+    std::vector<std::uint32_t> out;
+    for (const auto& m : makers)
+        for (unsigned w = 0; w < m.count; ++w)
+            for (unsigned i = 0; i < m.ways[w].deep; ++i)
+                if (std::find(out.begin(), out.end(), m.ways[w].at[i]) == out.end()) out.push_back(m.ways[w].at[i]);
+    return out;
+}
+void tell_makers() { // With `mutex` held.
+    for (const auto& m : makers) {
+        for (unsigned w = 0; w < m.count; ++w) {
+            std::string words;
+            for (unsigned i = 0; i < m.ways[w].deep; ++i) {
+                char one[16];
+                std::snprintf(one, sizeof(one), " %X", m.ways[w].at[i]);
+                words += one;
+            }
+            log("split screen: light store %ux%u is written from%s", m.width, m.height, words.empty() ? " outside the game's own code" : words.c_str());
+        }
+        if (!m.count) log("split screen: light store %ux%u was not seen", m.width, m.height);
     }
 }
 std::array<int, 2> sharedFrames{};
