@@ -4,11 +4,13 @@
 class Presence {
 public:
     static constexpr float kReach = 28.0f;
-    static constexpr std::uint64_t kStareMs = 300, kLetGoMs = 900, kForgetMs = 20000;
+    static constexpr std::uint64_t kStareMs = 300, kLateMs = 650, kLetGoMs = 900, kForgetMs = 20000;
     struct Natives {
-        bool handsUp = false, flee = false, fight = false, fleeing = false, combat = false, sight = false, forward = false, human = false, mission = false, scenario = false, clear = false;
+        bool handsUp = false, flee = false, fight = false, fleeing = false, combat = false, sight = false, forward = false, human = false, mission = false, scenario = false, clear = false, leave = false, seat = false;
         bool any() const { return handsUp || flee || fight; }
     } natives;
+    FirstSteps steps;
+    void load(const std::filesystem::path& ini) { steps.load(ini, {"aim_driver"}); }
 
     // P2 points at `at` from `from`. `aimed` is who is right under the crosshair, if anybody.
     template <typename Begin>
@@ -36,6 +38,7 @@ public:
         }
         for (auto& p : people_) {
             if (p.done == Done::Nothing && p.seen && now >= p.sinceMs + kStareMs) react(p, p2, from, player, holdups, hasIsDead, now, begin);
+            else if (p.outMs && now >= p.outMs) run(p, p2, holdups, now);
             else if (p.done == Done::HandsUp && !p.seen && now - p.lastMs >= kLetGoMs) run(p, p2, holdups, now);
         }
         people_.erase(std::remove_if(people_.begin(), people_.end(), [&](const Person& p) {
@@ -66,7 +69,7 @@ private:
         std::uint64_t sinceMs = 0, lastMs = 0;
         bool seen = false;
         Done done = Done::Nothing;
-        std::uint64_t checkMs = 0;
+        std::uint64_t checkMs = 0, outMs = 0;
     };
 
     void note(Ref who, Vec3 from, Vec3 at, bool aimed, std::uint64_t now) {
@@ -78,27 +81,27 @@ private:
         if (people_.size() >= 8) return;
         // Somebody further off with his back to P2 has not noticed. Whoever P2 follows with it up feels it after a while:
         // two people walked ahead of his gun for twelve seconds on 23 December and never minded.
-        const std::uint64_t late = aimed && std::sqrt(dist_sq(from, at)) < 14.0f ? 700 : 0;
-        if (late) {
-            people_.push_back({who, now + late, now, true});
+        if (aimed) {
+            people_.push_back({who, now + kLateMs, now, true});
             return;
         }
         const float away = std::sqrt(dist_sq(from, at));
-        if (away > 3.5f && natives.forward) {
-            const Vec3 looks = A::GET_ENTITY_FORWARD_VECTOR(who);
-            if (finite(looks) && (from.x - at.x) * looks.x + (from.y - at.y) * looks.y < -0.2f * away) return;
-        }
+        if (away > 3.5f && !faces(who, from, at)) return;
         people_.push_back({who, now, now, true});
     }
     template <typename Begin>
     void react(Person& p, Ref p2, Vec3 from, Ref player, const Holdups& holdups, bool hasIsDead, std::uint64_t now, const Begin& begin) {
-        if (holdups.holds(p.who) || (hasIsDead && A::IS_ENTITY_DEAD(p.who)) || valid(A::GET_VEHICLE_PED_IS_USING(p.who, false)) ||
+        if (const Ref car = A::GET_VEHICLE_PED_IS_USING(p.who, false); valid(car) && !(hasIsDead && A::IS_ENTITY_DEAD(p.who))) {
+            in_car(p, car, p2, from, holdups, player, now, begin);
+            return;
+        }
+        if (holdups.holds(p.who) || (hasIsDead && A::IS_ENTITY_DEAD(p.who)) ||
             (natives.fleeing && A::IS_PED_FLEEING(p.who) && A::GET_ENTITY_SPEED(p.who) > 2.6f) || (natives.combat && (A::IS_PED_IN_COMBAT(p.who, p2) || A::IS_PED_IN_COMBAT(p.who, player)))) {
             p.done = Done::Runs; // Busy with something of his own.
             if (busyLines_++ < 10) {
                 char line[160];
-                std::snprintf(line, sizeof(line), "story_probe: P2 aims at someone who has something else to do: held up %d, dead %d, in a car %d, runs already %d", holdups.holds(p.who), hasIsDead && A::IS_ENTITY_DEAD(p.who),
-                              valid(A::GET_VEHICLE_PED_IS_USING(p.who, false)), natives.fleeing ? A::IS_PED_FLEEING(p.who) : -1);
+                std::snprintf(line, sizeof(line), "story_probe: P2 aims at someone who has something else to do: held up %d, dead %d, runs already %d", holdups.holds(p.who), hasIsDead && A::IS_ENTITY_DEAD(p.who),
+                              natives.fleeing ? A::IS_PED_FLEEING(p.who) : -1);
                 shvi::api()->log(line);
             }
             return;
@@ -107,7 +110,6 @@ private:
             p.sinceMs = now;
             return;
         }
-        (void)from;
         threatened = true;
         begin();
         if (!holdups.scared(p.who, p2, player)) {
@@ -122,8 +124,26 @@ private:
         }
         p.checkMs = now + 1200;
     }
-    void run(Person& p, Ref p2, const Holdups& holdups, std::uint64_t now) {
+    // Whoever sits at the wheel drives off, or jumps out when the car stands and P2 is close. The others in it hold still.
+    template <typename Begin>
+    void in_car(Person& p, Ref car, Ref p2, Vec3 from, const Holdups& holdups, Ref player, std::uint64_t now, const Begin& begin) {
         p.done = Done::Runs;
+        if (riding_ || same(car, A::GET_VEHICLE_PED_IS_USING(p2, false)) || same(car, A::GET_VEHICLE_PED_IS_USING(player, false))) return; // The same train, or his own car.
+        threatened = true;
+        if (!natives.seat || !same(A::GET_PED_IN_VEHICLE_SEAT(car, -1), p.who) || !natives.flee || !holdups.scared(p.who, p2, player) || !steps.ready("aim_driver", false, [&](const char*) { begin(); })) return;
+        const Vec3 at = A::GET_ENTITY_COORDS(car, true);
+        const bool out = natives.leave && finite(at) && dist_sq(at, from) < 8.0f * 8.0f && A::GET_ENTITY_SPEED(car) < 1.5f && std::rand() % 2;
+        if (out) {
+            A::TASK_LEAVE_VEHICLE(p.who, car, 256, Ref{}, 0, 0); // The door stays open.
+            p.outMs = now + 2200;                                // Once he is out, he runs.
+        } else {
+            A::TASK_FLEE_PED(p.who, p2, 0, 0);
+        }
+        p.lastMs = now, p.checkMs = now + 1200;
+        if (carLines_++ < 8) shvi::api()->log(out ? "story_probe: P2 aimed at a driver: he gets out" : "story_probe: P2 aimed at a driver: he drives off");
+    }
+    void run(Person& p, Ref p2, const Holdups& holdups, std::uint64_t now) {
+        p.done = Done::Runs, p.outMs = 0;
         if (holdups.holds(p.who)) return; // V came in between: he belongs to the hold-up now.
         if (natives.flee) A::TASK_FLEE_PED(p.who, p2, 0, 0);
         else if (natives.clear) A::CLEAR_PED_TASKS(p.who, false, false);
@@ -166,6 +186,6 @@ private:
     std::vector<Person> people_;
     std::vector<Ref> witnesses_;
     std::uint64_t nextMs_ = 0, heardMs_ = 0;
-    int lines_ = 0, shotLines_ = 0, busyLines_ = 0, scriptLines_ = 0;
+    int lines_ = 0, shotLines_ = 0, busyLines_ = 0, scriptLines_ = 0, carLines_ = 0;
     bool riding_ = false; // His own car stands between the two.
 };

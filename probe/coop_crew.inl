@@ -237,6 +237,18 @@ public:
         }
     }
     bool offering() const { return valid(offer_); }
+    // Another body for P2 after he died: what he had in the bag comes along.
+    void hand_over(Ref to, std::uint64_t now) {
+        holder_ = to;
+        if (!natives.attach || !natives.visible || !holder_valid()) return;
+        for (auto& item : bag.items()) {
+            const Ref o{item.lo, item.hi};
+            if (item.state == coop_crew::Bag::State::Offered || !A::DOES_ENTITY_EXIST(o)) continue;
+            A::DETACH_ENTITY(o, true, true);
+            carry(o);
+            item.state = coop_crew::Bag::State::Taken, item.sinceMs = now;
+        }
+    }
 
     // --- The rest -------------------------------------------------------------------------------------------------
     template <typename Begin>

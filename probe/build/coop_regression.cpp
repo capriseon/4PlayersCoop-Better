@@ -3802,25 +3802,6 @@ void test_exclusive_driver_guard() {
                    stall.update(true, 0.1f, 2650) == Do::Push && stall.update(true, 0.1f, 2700) == Do::Nothing && stall.update(true, 0.1f, 3450) == Do::Push && stall.spent(3450) == 2450, "A car that does not go: the engine, the car, a push.");
             expect(stall.update(true, 3, 3500) == Do::Nothing && stall.went(3500) && !stall.went(3516) && stall.update(false, 0, 3600) == Do::Nothing && !stall.went(3600), "And then it goes.");
             expect(stall.update(true, 0, 4000) == Do::Nothing && stall.update(true, 6, 4200) == Do::Nothing && !stall.went(4200), "A car that sets off by itself is left alone.");
-            using namespace coop_crime;
-            Reports r;
-            expect(!r.open(100) && r.stars() == 0, "Nothing happened.");
-            r.crime(Kind::Threat, 1000);
-            expect(r.open(1100) && r.stars() == 1 && !r.open(8000), "It is worth a call while it is fresh.");
-            r.call(5, 6, 1200);
-            expect(r.calling() && r.is(5, 6) && !r.is(5, 7) && !r.open(1300) && r.update(true, 5000) == Reports::Do::Nothing && r.update(false, 6000) == Reports::Do::HungUp && !r.calling(), "Whoever is stopped in time tells nothing.");
-            r.crime(Kind::Kill, 6500);
-            expect(r.stars() == 2 && !r.open(6600), "The next one needs a moment.");
-            r.crime(Kind::Kill, 19000);
-            expect(r.open(19100), "Then somebody else tries.");
-            r.call(7, 8, 20000);
-            expect(r.update(true, 28900) == Reports::Do::Nothing && r.update(true, 29000) == Reports::Do::Told && r.update(true, 29001) == Reports::Do::Nothing, "After nine seconds they know.");
-            r.crime(Kind::Threat, 30000);
-            expect(!r.open(30100), "The same again is no news.");
-            for (int i = 0; i < 3; ++i) r.crime(Kind::Kill, 31000);
-            expect(r.stars() == 3 && r.open(31100) && r.lately(100000), "A massacre is.");
-            r.crime(Kind::Theft, 200000);
-            expect(r.stars() == 1 && r.open(200100), "Long after, it starts from the beginning.");
         }
         SteerStudy study;
         for (int i = 0; i < 10; ++i) study.sample(20, -0.1f, -0.6f, 0.02f, base);
@@ -4123,6 +4104,95 @@ void test_fight_feel() {
         expect(a.on(), "Switched off and on again: starts over.");
     }
     expect(coop_past::tiny({1, 1, 1, 1, 41, 0}) && !coop_past::tiny({64, 64, 1, 1, 41, 0}) && !coop_past::tiny({1, 1, 1, 1, 28, 0}), "How bright it was is kept per player.");
+}
+
+void test_what_p2_did() {
+    using namespace coop_crime;
+    Reports r;
+    expect(!r.open(r.fresh(100), 100) && r.stars() == 0 && !r.known(), "Nothing happened.");
+    r.crime(Kind::Threat, false, 1000);
+    expect(r.fresh(1100) == bit(Kind::Threat) && !r.fresh(1100, true) && r.open(r.fresh(1100), 1100) && !r.fresh(8000), "It is worth a call while it is fresh, for whoever saw it.");
+    r.call(5, 6, r.fresh(1200), 1200);
+    expect(r.calling() && r.is(5, 6) && !r.is(5, 7) && !r.open(r.fresh(1300), 1300) && r.update(true, 5000) == Reports::Do::Nothing && r.update(false, 6000) == Reports::Do::HungUp && !r.calling() && !r.known(),
+           "Whoever is stopped in time tells nothing.");
+    r.crime(Kind::Robbery, false, 6500);
+    expect(!r.open(r.fresh(6600), 6600), "The next one needs a moment.");
+    r.crime(Kind::Robbery, false, 19000);
+    r.crime(Kind::Shots, true, 19000);
+    expect(r.fresh(19100, true) == bit(Kind::Shots), "Shots are heard, a robbery has to be seen.");
+    r.call(7, 8, bit(Kind::Robbery), 20000);
+    expect(r.update(true, 28900) == Reports::Do::Nothing && r.update(true, 29000) == Reports::Do::Told && r.update(true, 29001) == Reports::Do::Nothing, "After nine seconds he has told it.");
+    expect(r.seen(r.caller(), 29000) == bit(Kind::Robbery) && r.known() == bit(Kind::Robbery) && r.stars() == 1, "The police know what he saw, and nothing of the shots.");
+    r.crime(Kind::Robbery, false, 30000);
+    expect(!r.open(r.fresh(30100), 30100), "The same again is no news.");
+    r.crime(Kind::Kill, false, 31000);
+    expect(r.open(r.fresh(31100), 31100) && r.seen(r.fresh(31100), 31100) == bit(Kind::Kill) && r.stars() == 2 && worst(r.known()) == Kind::Kill && words(r.known()) == "murder, armed robbery", "Something worse is, and it is added.");
+    for (int i = 0; i < 3; ++i) r.crime(Kind::Kill, false, 33000);
+    expect(r.open(r.fresh(33100), 33100) && !r.seen(r.fresh(33100), 33100) && r.stars() == 3 && r.count(Kind::Kill) == 4, "A massacre brings one star more.");
+    r.crime(Kind::Officer, true, 200000);
+    expect(r.known() & bit(Kind::Robbery), "As long as they look for him they forget nothing.");
+    r.forget();
+    expect(!r.known() && !r.stars() && !r.count(Kind::Kill) && !r.fresh(200100), "When it is over they do.");
+    r.crime(Kind::CarTheft, false, 300000);
+    r.call(1, 2, r.fresh(300100), 300100);
+    r.sees(bit(Kind::RunOver));
+    r.forget();
+    expect(r.calling() && r.caller() == (bit(Kind::CarTheft) | bit(Kind::RunOver)), "Whoever is on the phone meanwhile goes on.");
+
+    Blame b;
+    b.update(0, 0, 0, false, 0, 1000);
+    b.update(1, 1, 9000, false, 1000, 9100);
+    expect(!b.p1(), "Stars the mod asked for because of P2 are his.");
+    b.update(1, 1, 9000, true, 1000, 12000);
+    b.update(1, 1, 9000, false, 1000, 13000);
+    expect(b.p1(), "P1 shoots: now it is both, and it stays so.");
+    b.update(0, 1, 9000, false, 1000, 60000);
+    expect(!b.p1(), "Over.");
+    b.update(2, 1, 9000, false, 1000, 90000);
+    expect(b.p1(), "Stars out of nowhere are P1's.");
+    b.update(0, 1, 9000, false, 1000, 100000);
+    b.update(2, 1, 9000, false, 95000, 101000);
+    expect(!b.p1(), "The game gave them right after something P2 did.");
+    b.update(3, 1, 9000, false, 95000, 110000);
+    expect(!b.p1(), "More of them while he goes on.");
+    b.update(4, 1, 9000, false, 95000, 160000);
+    expect(b.p1(), "And more with P2 quiet: P1.");
+
+    expect(order(true, false, false, false, 60, 0) == Order::Shoot && order(false, true, false, true, 20, 0) == Order::Shoot, "A killer, or a gun in their face: they shoot.");
+    expect(order(false, false, false, true, 40, 0) == Order::Come && order(false, false, false, true, 8, 1000) == Order::Hold && order(false, false, false, true, 8, 5000) == Order::Shoot, "Something small: come, talk, and not for long with a gun in his hand.");
+    expect(order(false, false, false, false, 8, 60000) == Order::Hold && order(false, false, true, false, 30, 0) == Order::Shoot && order(false, false, true, false, 60, 0) == Order::Come, "Empty hands are left whole. Running away is not.");
+}
+
+void test_getting_up() {
+    using coop_down::Fall;
+    using Do = Fall::Do;
+    Fall f;
+    expect(!f.nearly_dead(0.9f, 0.1f, 1000) && !f.nearly_dead(0.3f, 0, 1100) && f.nearly_dead(0.2f, 0.1f, 1200) && !f.nearly_dead(0.1f, 0, 1300), "Down with the hit that leaves next to nothing.");
+    Fall big;
+    expect(!big.nearly_dead(0.75f, 0.25f, 1000) && !big.nearly_dead(0.5f, 0.25f, 1300) && big.nearly_dead(0.27f, 0.23f, 1600), "Big hits: before the one that would be too much.");
+    Fall late;
+    expect(!late.nearly_dead(0.6f, 0.4f, 1000) && !late.nearly_dead(0.35f, 0.05f, 9000), "What hit him long ago does not count.");
+    f.fall();
+    std::uint64_t now = 2000;
+    for (int i = 0; i < 20; ++i) expect(f.update(5.0f, 50, now += 50) == Do::Lies, "He lies there.");
+    expect(f.down() && f.left() == 29 && f.helped() == 0, "And waits.");
+    for (int i = 0; i < 30; ++i) f.update(1.0f, 50, now += 50);
+    expect(f.helped() > 0.55f && f.helped() < 0.65f, "The other one is with him.");
+    for (int i = 0; i < 10; ++i) f.update(4.0f, 50, now += 50);
+    expect(f.helped() < 0.25f, "And leaves again.");
+    Do last = Do::Lies;
+    for (int i = 0; i < 60 && last == Do::Lies; ++i) last = f.update(1.0f, 50, now += 50);
+    expect(last == Do::GetsUp && !f.down() && f.safe(now + 1000) && !f.safe(now + 3000), "Up again, and safe for a moment.");
+    expect(!f.nearly_dead(0.1f, 0.1f, now + 3000) && f.nearly_dead(0.1f, 0.1f, now + 13000), "Not twice in a row.");
+    f.fall();
+    for (int i = 0; i < 100; ++i) f.update(9.0f, 0, now += 50);
+    expect(f.left() == 30, "No time passes in a menu.");
+    last = Do::Lies;
+    for (int i = 0; i < 700 && last == Do::Lies; ++i) last = f.update(9.0f, 50, now += 50);
+    expect(last == Do::Dies, "Nobody came.");
+    Fall both;
+    both.fall();
+    expect(both.update(-1.0f, 50, 5000) == Do::Dies, "Nobody is left to come.");
 }
 
 int main(int argc, char** argv) {
@@ -4580,5 +4650,7 @@ int main(int argc, char** argv) {
     test_one_punch();
     test_far_detail();
     test_bullets_on_body();
+    test_what_p2_did();
+    test_getting_up();
     std::puts("All co-op regression checks passed.");
 }
