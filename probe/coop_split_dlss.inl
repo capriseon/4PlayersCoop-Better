@@ -1,6 +1,18 @@
 // Included by coop_split.cpp, inside its private namespace.
 // Steps in where VODKA runs DLSS: P2's frames use a second DLSS feature with its own history, and
 // both players' motion vectors are rewritten to point at their own previous picture.
+namespace fsr {
+struct Flow {
+    Com<ID3D12Resource> depth, motion;
+    UINT width = 0, height = 0, usedWidth = 0, usedHeight = 0;
+    std::uint64_t count = 0; // One more for each of his pictures.
+    coop_dlss::Eye eye{};
+    bool cut = false;        // Nothing leads from his last picture to this one.
+};
+std::array<Flow, 2> flows; // Under sharp::sharpMutex.
+std::atomic<bool> wanted{false}, ready{false};
+} // namespace fsr
+
 namespace sharp {
 
 using namespace coop_dlss;
@@ -51,6 +63,8 @@ cbuffer Frame : register(b0) {
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Motion : register(t1);
 RWTexture2D<float2> Out : register(u0);
+RWTexture2D<float2> Flow : register(u2);  // The same as Out in pixels, for FSR, and how far off everything is.
+RWTexture2D<float> Deep : register(u3);
 RWTexture2D<float4> Kept : register(u1); // How far each thing itself moves in a frame, in pictures, and how far off it is.
 
 float3 carry(float4 rows[3], float3 p) { return float3(dot(rows[0], float4(p, 1)), dot(rows[1], float4(p, 1)), dot(rows[2], float4(p, 1))); }
@@ -97,7 +111,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 going;
     float far;
     const float2 past = look(id.xy, going, far);
-    Out[id.xy] = clamp(past - float2(id.xy) - 0.5, -size * 4, size * 4) / scale;
+    const float2 to = clamp(past - float2(id.xy) - 0.5, -size * 4, size * 4);
+    Out[id.xy] = to / scale;
+    Flow[id.xy] = to;
+    Deep[id.xy] = saturate(0.1 / max(far, 0.1)); // fsr::kNear. 1 right in front, 0 at the end of the world.
     // An edge is a mixture of both sides. It goes with the closer one, or it stays behind as a thin line.
     int2 close = id.xy;
     float most = Depth[close];
@@ -133,7 +150,7 @@ Com<ID3D12PipelineState> pass;
 Com<ID3D12DescriptorHeap> heap;
 Com<ID3D12Resource> motion;
 UINT heapStep = 0, heapNext = 0;
-constexpr UINT kHeapSets = 64;
+constexpr UINT kHeapSets = 64, kPerSet = 6;
 std::uint64_t frames = 0;
 bool resumed = true, refused = false;
 const void* lastHandle = nullptr;
@@ -239,7 +256,7 @@ bool make_pass(ID3D12Resource* sample) {
         log("split screen: motion shader did not compile: %.180s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
         return false;
     }
-    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 2}};
+    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 2}};
     D3D12_ROOT_PARAMETER parameters[2]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants = {0, 0, sizeof(Constants) / 4};
@@ -253,7 +270,7 @@ bool make_pass(ID3D12Resource* sample) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC state{};
     state.pRootSignature = root.get();
     state.CS = {shader->GetBufferPointer(), shader->GetBufferSize()};
-    D3D12_DESCRIPTOR_HEAP_DESC room{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSets * 4, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC room{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSets * kPerSet, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(device->CreateDescriptorHeap(&room, __uuidof(ID3D12DescriptorHeap), heap.out()))) return false;
     heapStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     return SUCCEEDED(device->CreateComputePipelineState(&state, __uuidof(ID3D12PipelineState), pass.out()));
@@ -302,11 +319,34 @@ bool fit_kept(Left& mine, ID3D12Resource* like) {
     return SUCCEEDED(device->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, kKeptState, nullptr, __uuidof(ID3D12Resource), mine.kept.out()));
 }
 
-void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame, ID3D12Resource* kept) {
+bool fit_flow(fsr::Flow& mine, ID3D12Resource* like) {
+    const auto want = like->GetDesc();
+    if (mine.depth && mine.motion && mine.width == want.Width && mine.height == want.Height) return true;
+    for (auto* some : {&mine.depth, &mine.motion})
+        if (*some) old.push_back({frames, std::move(*some)});
+    mine.count = 0;
+    mine.width = static_cast<UINT>(want.Width), mine.height = want.Height;
+    D3D12_HEAP_PROPERTIES place{};
+    place.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = want.Width;
+    desc.Height = want.Height;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    const auto make = [&](DXGI_FORMAT format, Com<ID3D12Resource>& out) {
+        desc.Format = format;
+        return SUCCEEDED(device->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, kKeptState, nullptr, __uuidof(ID3D12Resource), out.out()));
+    };
+    return make(DXGI_FORMAT_R32_FLOAT, mine.depth) && make(DXGI_FORMAT_R16G16_FLOAT, mine.motion);
+}
+
+void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame, ID3D12Resource* kept, const fsr::Flow* flow) {
     const UINT set = heapNext++ % kHeapSets;
     const auto at = [&](UINT index) {
         auto handle = heap->GetCPUDescriptorHandleForHeapStart();
-        handle.ptr += static_cast<SIZE_T>(set * 4 + index) * heapStep;
+        handle.ptr += static_cast<SIZE_T>(set * kPerSet + index) * heapStep;
         return handle;
     };
     D3D12_SHADER_RESOURCE_VIEW_DESC read{};
@@ -323,6 +363,10 @@ void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D1
     device->CreateUnorderedAccessView(motion.get(), nullptr, &write, at(2));
     write.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     device->CreateUnorderedAccessView(kept, nullptr, &write, at(3)); // None is fine: what goes there is dropped.
+    write.Format = DXGI_FORMAT_R16G16_FLOAT;
+    device->CreateUnorderedAccessView(flow ? flow->motion.get() : nullptr, nullptr, &write, at(4));
+    write.Format = DXGI_FORMAT_R32_FLOAT;
+    device->CreateUnorderedAccessView(flow ? flow->depth.get() : nullptr, nullptr, &write, at(5));
 
     const auto open = change(motion.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     const auto shut = change(motion.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -331,16 +375,23 @@ void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D1
         const auto openKept = change(kept, kKeptState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         list->ResourceBarrier(1, &openKept);
     }
+    const auto turn = [&](D3D12_RESOURCE_STATES from, D3D12_RESOURCE_STATES to) {
+        if (!flow) return;
+        const D3D12_RESOURCE_BARRIER both[]{change(flow->motion.get(), from, to), change(flow->depth.get(), from, to)};
+        list->ResourceBarrier(2, both);
+    };
+    turn(kKeptState, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ID3D12DescriptorHeap* heaps[]{heap.get()};
     list->SetDescriptorHeaps(1, heaps);
     list->SetComputeRootSignature(root.get());
     list->SetPipelineState(pass.get());
     list->SetComputeRoot32BitConstants(0, sizeof(Constants) / 4, &frame, 0);
     auto table = heap->GetGPUDescriptorHandleForHeapStart();
-    table.ptr += static_cast<UINT64>(set) * 4 * heapStep;
+    table.ptr += static_cast<UINT64>(set) * kPerSet * heapStep;
     list->SetComputeRootDescriptorTable(1, table);
     list->Dispatch((static_cast<UINT>(frame.size[0]) + 7) / 8, (static_cast<UINT>(frame.size[1]) + 7) / 8, 1);
     list->ResourceBarrier(1, &shut);
+    turn(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kKeptState);
     if (kept) {
         const auto shutKept = change(kept, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kKeptState);
         list->ResourceBarrier(1, &shutKept);
@@ -481,10 +532,18 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
             drawn.push_back({player, *which, {left[0].frame, left[1].frame}, {left[0].eye, left[1].eye}, {{{left[0].used[0], left[0].used[1]}, {left[1].used[0], left[1].used[1]}}}});
         }
     }
+    auto& flow = fsr::flows[static_cast<std::size_t>(player)];
+    const bool flowing = fsr::wanted.load() && list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && fit_flow(flow, asked.told);
+    if (flowing) {
+        ++flow.count;
+        flow.eye = *eye;
+        flow.cut = step.reset;
+        flow.usedWidth = asked.width, flow.usedHeight = asked.height;
+    }
     if (!step.reset) {
         record_motion(list, asked.depth, asked.told,
                       constants(*eye, step.same, own ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
-                                asked.scaleX, asked.scaleY, step.steps, asked.engineReset != 0), keep ? mine.kept.get() : nullptr);
+                                asked.scaleX, asked.scaleY, step.steps, asked.engineReset != 0), keep ? mine.kept.get() : nullptr, flowing ? &flow : nullptr);
         map.set("MotionVectors", motion.get());
         if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * static_cast<float>(step.steps));
     }

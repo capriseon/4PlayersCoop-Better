@@ -636,6 +636,9 @@ void OwnPast(bool on);
 // The players' pictures come in turns. Moves the one whose turn it is not on to where he is by now, so both halves
 // change with every frame. `quick` goes by the newest camera of all, for both.
 void SmoothHalves(bool on, bool quick);
+// The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
+void FsrHalves(bool on);
+bool HasFsrHalves(); // It has started. Until then the halves need the other way.
 // Things keep their detail further out, for both, while the screen is split.
 void MoreDetail(bool on);
 bool HasMoreDetail();

@@ -224,6 +224,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Voice (test).** The character uses its own voice, so some have less to say. If the game closes while this is first tried, it is off the next time.
 
+**FSR frame generation (test).** The same idea with AMD's FSR 3, run once for each player with only his own pictures. It makes the missing picture from the one before and the one after, so edges and people come out cleaner than with Smoother halves. The one after has to be there first, so both of you see everything one frame of the game later: about 40 ms at 25 frames per second. **Split screen → FSR frame generation** turns it off, and Smoother halves takes over. It needs DLSS and the `fsr` folder that comes with VODKA, and about 100 to 140 MB of video memory per player at 1920x1080. VODKA's own frame generation stays off.
+
 **Smoother halves (test).** The game draws the two of you in turns, so each half used to change only with every other frame. With **Split screen → Smoother halves** the missing one is made from that player's last picture, the depth in it and where his camera is by now. It needs DLSS. **Quicker camera** goes by the newest camera of all, a bit like Reflex 2, and is off at first because edges may wobble.
 
 **Mouse aim.** A crosshair in the player's color follows the mouse. The character aims at that spot, locks a person under or next to the crosshair, and otherwise fires freely in that direction. The cursor stays inside the game window while a keyboard player is on foot. Alt+Tab releases it. Turn it off under **Weapons & pickups → Keyboard mouse aim**, or with `mouse_aim = off` in `runtime/shvi/coop.ini`, to use the automatic lock on the mouse buttons too.

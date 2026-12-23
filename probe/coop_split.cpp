@@ -24,6 +24,14 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#pragma GCC diagnostic ignored "-Wattributes"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "ffx/framegeneration/include/ffx_framegeneration.h"
+#include "ffx/api/include/dx12/ffx_api_dx12.h"
+#pragma GCC diagnostic pop
+
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
@@ -74,6 +82,17 @@ void built_for_p2(const View& view);
 extern std::atomic<bool> smooth;
 void onwards(int eye, std::array<coop_dlss::Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept);
 void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own);
+}
+struct Graphics;
+// FSR's frame generation, once per player (coop_split_fsr.inl).
+namespace fsr {
+constexpr float kNear = 0.1f;
+struct Flow; // What the upscaler's pass leaves behind for it.
+extern std::atomic<bool> wanted, ready;
+ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye);
+ID3D12Resource* without_words(); // What FSR was given for it. Its alpha says where words were.
+void rest(Graphics& g);
+void stop();
 }
 namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
 void drop_engine_hooks();
@@ -886,7 +905,7 @@ cbuffer Onward : register(b0) {
     float4 rows1[3], rows2[3]; // From a player's last picture to where he is now.
     float4 lens1, lens2;
     float4 used;
-    float2 since;              // How many frames ago it was. 0 leaves it alone.
+    float2 since;              // How many frames ago it was. 0 leaves it alone, and -1 is a picture that FSR made.
 };
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
@@ -979,6 +998,11 @@ float3 between(bool second, float2 uv) {
                        picture(second, float2(c.x, b.y)) * w3.x * w12.y + picture(second, float2(b.x, c.y)) * w12.x * w3.y;
     return max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), 0);
 }
+// Never the one FSR made.
+float3 real(bool second, float2 uv) {
+    if (second) return since.y < -0.5 ? kept[1].SampleLevel(smooth, uv, 0).rgb : frames[1].SampleLevel(smooth, uv, 0).rgb;
+    return since.x < -0.5 ? kept[0].SampleLevel(smooth, uv, 0).rgb : frames[0].SampleLevel(smooth, uv, 0).rgb;
+}
 float4 ps(P p) : SV_Target {
     if (p.mode < 0.5) return p.color;
     if (p.mode < 2.5) {
@@ -989,9 +1013,17 @@ float4 ps(P p) : SV_Target {
         frames[0].GetDimensions(size.x, size.y);
         const float2 step = 1 / size;
         float2 spot = p.uv;
-        const bool aged = (second ? since.y : since.x) > 0.5;
+        const float age = second ? since.y : since.x;
+        const bool aged = age > 0.5;
         [branch] if (aged) spot = onward(second, p.uv);
         float3 mid = aged ? between(second, spot) : picture(second, spot);
+        // FSR's own picture. What the game wrote on the screen was taken out before (coop_split_fsr.inl) and is put back
+        // from the real one.
+        [branch] if (age < -0.5) {
+            const int3 at = int3(clamp(int2(spot * size), 0, int2(size) - 1), 0);
+            const bool words = (second ? earlier[1].Load(at).a : earlier[0].Load(at).a) > 0.5;
+            if (words) mid = second ? kept[1].Load(at).rgb : kept[0].Load(at).rgb;
+        }
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
             const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
@@ -1037,14 +1069,13 @@ float4 ps(P p) : SV_Target {
         float2 box = float2(p.color.b, 1), at = abs(p.color.rg * 2 - 1) * box * 0.5;
         float2 past = max(at - (box * 0.5 - p.color.a), 0);
         float edge = length(past) - p.color.a;
-        return float4(frames[0].SampleLevel(smooth, p.uv, 0).rgb, saturate(0.5 - edge / max(fwidth(edge), 1e-5)));
+        return float4(real(false, p.uv), saturate(0.5 - edge / max(fwidth(edge), 1e-5)));
     }
     float3 sum = 0;
     [unroll] for (int y = 0; y < 4; ++y)
         [unroll] for (int x = 0; x < 4; ++x) {
             float2 at = p.uv + (float2(x, y) - 1.5) / 4 / float2(32, 18);
-            if (p.color.r > 0.5) sum += saturate(frames[1].SampleLevel(smooth, at, 0).rgb);
-            else sum += saturate(frames[0].SampleLevel(smooth, at, 0).rgb);
+            sum += saturate(real(p.color.r > 0.5, at));
         }
     return float4(sum / 16, 1);
 }
@@ -1456,7 +1487,7 @@ void present(const shvi_present_info* info, void*) {
         Stop();
         now = status.load();
     }
-    if ((now == Status::Idle || now == Status::Failed) && gfx) past::stop(*gfx);
+    if ((now == Status::Idle || now == Status::Failed) && gfx) past::stop(*gfx), fsr::rest(*gfx);
     if (now == Status::Idle || now == Status::Failed) {
         if (session.step == Session::Step::Idle) return;
         if (session.step != Session::Step::Leaving) {
@@ -1655,6 +1686,8 @@ void present(const shvi_present_info* info, void*) {
     const int store = session.step == Step::Learning ? 1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
+    // His picture between the last one and this one. This one follows when it is the other player's turn.
+    auto* const between = session.step == Step::Splitting && session.haveP1 && session.haveP2 && eye >= 0 ? fsr::frame(g, list, eye) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
     if (eye == 0) session.haveP1 = true;
@@ -1767,13 +1800,15 @@ void present(const shvi_present_info* info, void*) {
         if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
         OnwardConstants constants{};
         for (UINT i = 0; i < 2; ++i) {
-            show(i, g.frames[i].get(), format);
-            show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
-            show(5 + i, g.earlier[i].get(), format);
+            show(i, between && static_cast<int>(i) == eye ? between : g.frames[i].get(), format);
+            const bool made = between && static_cast<int>(i) == eye;
+            if (made) show(3 + i, g.frames[i].get(), format);
+            else show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
+            show(5 + i, made ? fsr::without_words() : g.earlier[i].get(), format);
             std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
             std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
             constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
-            constants.since[i] = way[i].frames;
+            constants.since[i] = made ? -1.0f : way[i].frames;
         }
         show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
         list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
@@ -1827,6 +1862,10 @@ void present(const shvi_present_info* info, void*) {
 }
 
 #include "coop_split_dlss.inl"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#include "coop_split_fsr.inl"
+#pragma GCC diagnostic pop
 
 bool registered = false;
 
@@ -2036,6 +2075,13 @@ void SmoothHalves(bool on, bool quick) {
     for (auto& mine : sharp::left) mine.frame = 0;
 }
 
+void FsrHalves(bool on) {
+    if (fsr::wanted.exchange(on) == on || !on) return;
+    std::lock_guard lock(sharp::sharpMutex);
+    for (auto& flow : fsr::flows) flow.count = 0;
+}
+bool HasFsrHalves() { return fsr::wanted.load() && fsr::ready.load(); }
+
 void OwnPast(bool on) { past::wanted = on; }
 
 void MoreDetail(bool on) {
@@ -2104,6 +2150,7 @@ void Release() {
     status = Status::Idle;
     if (std::exchange(registered, false)) host->present_unregister(&present, nullptr);
     // The callback is gone, so nothing else touches these.
+    fsr::stop();
     if (gfx) {
         gfx->queue->Signal(gfx->fence.get(), ++gfx->fenceLast);
         gfx->wait(gfx->fenceLast, 2000);
