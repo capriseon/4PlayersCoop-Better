@@ -1,4 +1,4 @@
-Split screen NEO 4.6, for VODKA 0.9.0
+Split screen NEO 4.7, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,13 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.7
+  FSR 3 frame generation for each half. Every player gets his own, so nothing of the other one gets into it. It starts by
+  itself after a while, and right away from the second time on. You both see everything one frame later.
+  F8, Split screen, "FSR frame generation" turns it off. Then Smoother halves takes over, without the extra frame.
+  It uses the files in VODKA's "fsr" folder. VODKA's own frame generation still has to stay off.
+  It needs 200 to 280 MB of video memory at 1920x1080. DLSS on Quality takes less than Native.
 
 New in NEO 4.6
   The freeze with both players far apart: P2's camera asked the game something it could not answer, and the way out of that
