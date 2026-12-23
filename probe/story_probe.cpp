@@ -6902,7 +6902,7 @@ void run(void*) {
         hasKeepEngine = has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED");
     bool codeNotes = false;
     std::uint64_t peopleMs = 0;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "12");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "14");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6958,7 +6958,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "12");
+        save_coop_setting(coopIni, "code_notes", "14");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -10242,9 +10242,12 @@ void run(void*) {
                 codeNotesDue = false;
                 trial.begin("code_notes", tNow);
                 codeNotes = true;
-                save_coop_setting(coopIni, "code_notes", "12");
             }
-            if (codeNotes && tNow % 4 == 0) codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
+            if (codeNotes && tNow % 4 == 0) {
+                codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
+                // Only now: a session that ends halfway leaves nothing to go by.
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "14");
+            }
             if (tNow >= statusMs) {
                 statusMs = tNow + 15000;
                 char line[256];
