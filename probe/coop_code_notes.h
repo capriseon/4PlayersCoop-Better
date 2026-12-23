@@ -22,11 +22,8 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-// This time: what gets thrown away while a thread still asks it (the crash of 22 December, 18:18, and three more in the
-// same place the night before), and the function that says where the viewer is.
-inline constexpr std::array<Piece, 10> wanted{{
-    {0x26B07AF, 0}, {0xA774A1, 0}, {0xA7673E, 0}, {0xA76CB4, 0}, {0x3069F1, 0}, {0x51CACD5, 0}, {0x297082A, 0}, {0x486106, 0}, {0x12F51C8, 0}, {0x4F2B0E0, 0},
-}};
+// This time only what asks where the viewer is, a little around each place.
+inline constexpr std::array<Piece, 0> wanted{};
 // And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
 // that go to it.
 struct Sought {
@@ -34,9 +31,8 @@ struct Sought {
     bool calls;     // `what` is a function.
     int most;       // How many of the functions that use it go to the log as code. The rest only by address.
 };
-inline constexpr std::array<Sought, 5> sought{{
-    {0x4A04, false, 14}, {0x4A06, false, 4}, {0x4A09, false, 4}, {0x4A0B, false, 4}, // When which layer of the sun's shadows is drawn.
-    {0x4F2B0E0, true, 0},                                                             // Who asks where the viewer is.
+inline constexpr std::array<Sought, 1> sought{{
+    {0x4F2B0E0, true, 300},
 }};
 
 inline std::string base64(const std::uint8_t* data, std::size_t size) {
@@ -55,7 +51,7 @@ inline std::string base64(const std::uint8_t* data, std::size_t size) {
 
 class CodeNotes {
 public:
-    static constexpr std::size_t kMostBytes = 176 * 1024, kLongest = 3072, kLine = 540;
+    static constexpr std::size_t kMostBytes = 330 * 1024, kLongest = 3072, kLine = 540;
 
     explicit operator bool() const { return !waiting_.empty() || !lines_.empty() || searchAt_ < searchEnd_; }
     void start(std::uintptr_t image) {
@@ -137,7 +133,7 @@ private:
                 Entry e{};
                 if (!around(at, e)) continue; // Not in a function: chance.
                 places.push_back(at);
-                if (functions.insert(e.begin).second && static_cast<int>(functions.size()) <= sought[s].most) waiting_.push_back({at, 0});
+                if (functions.insert(e.begin).second && static_cast<int>(functions.size()) <= sought[s].most) waiting_.push_back({at, -1});
             }
             char head[96];
             std::snprintf(head, sizeof(head), "code uses of %X: %zu in %zu functions:", sought[s].what, places.size(), functions.size());
@@ -160,9 +156,10 @@ private:
         const bool first = seen_.insert(e.begin).second;
         // Very long ones: the part around the address asked for.
         std::uintptr_t from = e.begin, size = e.end - e.begin;
-        if (size > kLongest) {
-            if (piece.rva - e.begin > kLongest / 2) from = piece.rva - kLongest / 2;
-            size = std::min<std::uintptr_t>(kLongest, e.end - from);
+        const std::uintptr_t longest = piece.deep < 0 ? 1100 : kLongest;
+        if (size > longest) {
+            if (piece.rva - e.begin > longest / 2) from = piece.rva - longest / 2;
+            size = std::min<std::uintptr_t>(longest, e.end - from);
         }
         std::vector<std::uint8_t> code(size);
         if (!first || !peek(image_ + from, code.data(), size)) return;

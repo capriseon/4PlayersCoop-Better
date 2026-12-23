@@ -52,6 +52,7 @@ struct Pair {
 std::atomic<bool> wanted{false}, watching{false};
 std::atomic<bool> listening{false}; // Only whose frame is sent last (ran_for), whether or not anything is handed over.
 bool handing = false;               // What `wanted` was at the last frame.
+bool handed = false; // The picture just shown had its player's own last frame to go on from.
 std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
 std::atomic<int> cameraTrust{0};    // Goes up while that works, and down when it does not.
 // It may only have been a bad moment, as right after a menu. After a while it is tried again, a few times.
@@ -301,6 +302,7 @@ void turn(void* list7, ID3D12Resource* picture, UINT32 from, UINT32 to) {
 // A frame of `eye`'s is about to be shown: everything it drew has been sent, and nothing of the next one has.
 void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t width, std::uint32_t height) {
     ++presents;
+    handed = false;
     bool hand = wanted.load() && !off;
     if ((!hand && !listening.load()) || eye < 0 || (watching.load() && (width != outWidth || height != outHeight))) {
         stop(g);
@@ -432,6 +434,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
                 ++copied;
             }
             static_cast<IUnknown*>(list7)->Release();
+            handed = over;
         }
         if (++ran == 600) log("split screen: each player's own last frame: %d pictures handed over in %d frames, %llu MB, %zu other queues", copied, ran, bytes >> 20, queues.size());
     }

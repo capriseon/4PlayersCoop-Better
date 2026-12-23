@@ -143,6 +143,7 @@ std::atomic<bool> wanted{false}, stopWarp{false};
 // on to where his camera is now.
 std::atomic<bool> smooth{false}, quick{false};
 Cameras cameras;
+std::atomic<std::uint64_t> camerasTo{0}; // The last frame noted.
 struct Left {                    // What a player's last frame left behind.
     Com<ID3D12Resource> kept;    // Of the motion shader.
     std::uint64_t frame = 0;     // 0: nothing to go by.
@@ -590,6 +591,16 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
 void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own) {
     std::lock_guard lock(sharpMutex);
     cameras.add(frame, p1, p2, own);
+    camerasTo = frame;
+}
+
+// Where a player looked from in the last frame built for him.
+std::optional<Eye> newest_eye(int player) {
+    std::lock_guard lock(sharpMutex);
+    auto frame = camerasTo.load();
+    if (static_cast<int>(frame & 1) != player && frame) --frame;
+    const auto* eye = cameras.at(frame, player);
+    return eye ? std::optional<Eye>(*eye) : std::nullopt;
 }
 
 // False while DLSS is not loaded yet.

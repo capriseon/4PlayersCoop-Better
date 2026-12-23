@@ -22,6 +22,7 @@
 #include "coop_fight.h"
 #include "coop_magazine.h"
 #include "coop_study.h"
+#include "coop_side_by_side.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -6902,7 +6903,19 @@ void run(void*) {
         hasKeepEngine = has("SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED");
     bool codeNotes = false;
     std::uint64_t peopleMs = 0;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "14");
+    struct Side {
+        coop_side::Recorder numbers;
+        coop_study::ActionWatch watch;
+        std::uint64_t shotMs = 0;
+        int shots = 0, kind = -1;
+        unsigned seen = 0;
+        bool shooting = false;
+    };
+    std::array<Side, 2> sides;
+    std::uint64_t sidesMs = 0;
+    int sidesSaid = 0;
+    const bool sideReloads = has("IS_PED_RELOADING");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "15");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -6958,7 +6971,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "14");
+        save_coop_setting(coopIni, "code_notes", "15");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
     for (std::size_t i = 0; i < extras.size(); ++i) {
@@ -9456,6 +9469,7 @@ void run(void*) {
                 if (faces) detail.looksMs = detail.looksMs == UINT64_MAX ? 0 : detail.looksMs;
                 if (split.facesTried) detail.both(faces, player, c.actor, tNow);
                 coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
+                coop_split::SteadyLight(extra(Extra::SteadyLight));
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
                 if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 6 * slotMs) {
                     split.promptsTried = true;
@@ -10246,7 +10260,61 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "14");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "15");
+            }
+            // P1 and P2 side by side, in numbers (coop_side_by_side.h).
+            for (std::size_t who = 0; who < 2; ++who) {
+                const Ref ped = who ? c.actor : player;
+                if (!valid(ped) || !hasEntitySpeed || !hasHeadingGet || (who ? bool(cloneInVehList[0]) : playerInVeh) || (!who && !hasPadValue)) continue;
+                auto& side = sides[who];
+                const Vec3 at = who ? clonePositions[0] : ppos;
+                if (!finite(at)) continue;
+                coop_side::Now n;
+                n.ms = tNow;
+                if (who) {
+                    n.move = std::hypot(keyboardInput.moveFwd, keyboardInput.moveRight) > 0.08f, n.sprint = keyboardInput.sprint, n.aim = keyboardInput.aim, n.fire = keyboardInput.fire;
+                    n.aiming = c.wasAiming;
+                    if (c.lastShotMs != std::exchange(side.shotMs, c.lastShotMs)) ++side.shots;
+                } else {
+                    n.move = std::hypot(A::GET_CONTROL_NORMAL(0, joaat("INPUT_MOVE_LR")), A::GET_CONTROL_NORMAL(0, joaat("INPUT_MOVE_UD"))) > 0.2f;
+                    n.sprint = A::GET_CONTROL_NORMAL(0, joaat("INPUT_SPRINT")) > 0.5f;
+                    n.aim = A::GET_CONTROL_NORMAL(0, 0xF84FA74Fu /* INPUT_AIM */) > 0.3f, n.fire = A::GET_CONTROL_NORMAL(0, 0x07CE1E61u /* INPUT_ATTACK */) > 0.3f;
+                    n.aiming = hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
+                    const bool shooting = hasShootingCheck && A::IS_PED_SHOOTING(player);
+                    if (shooting && !std::exchange(side.shooting, shooting)) ++side.shots;
+                    side.shooting = shooting;
+                }
+                n.reloading = (who && c.magazine.reloading()) || (sideReloads && A::IS_PED_RELOADING(ped) && dispatched());
+                n.shots = side.shots;
+                n.x = at.x, n.y = at.y, n.z = at.z, n.speed = A::GET_ENTITY_SPEED(ped), n.heading = A::GET_ENTITY_HEADING(ped);
+                const auto& eye = who ? split.p2 : split.p1;
+                n.camX = eye.position.x, n.camY = eye.position.y, n.camZ = eye.position.z, n.fov = eye.fov;
+                n.yaw = std::atan2(-eye.forward.x, eye.forward.y), n.pitch = std::asin(std::clamp(eye.forward.z, -1.0f, 1.0f));
+                side.numbers.frame(n);
+                // What the game keeps each of them busy with, once for every kind of moment.
+                if (hasTaskCheck && !doorStudy[who].usual.running() && !doorStudy[who].atDoor.running()) {
+                    const int kind = n.reloading ? 5 : n.fire && n.aiming ? 4 : n.aiming ? (n.speed > 0.6f ? 3 : 2) : n.move && n.speed > 1.0f ? (n.sprint ? 6 : 1) : !n.move && n.speed < 0.1f ? 0 : -1;
+                    if (side.watch.running()) {
+                        if (kind != side.kind) side.watch = {};
+                        else if (side.watch.look([&](int number) { return A::GET_IS_TASK_ACTIVE(ped, number) && dispatched(); })) {
+                            static constexpr const char* moments[]{"stands", "runs", "aims", "aims and walks", "shoots", "reloads", "sprints"};
+                            side.seen |= 1u << kind;
+                            api->log((std::string("story_probe: side by side: P") + (who ? "2 " : "1 ") + moments[kind] + ": actions" + side.watch.words()).c_str());
+                        }
+                    } else if (kind >= 0 && !(side.seen >> kind & 1)) {
+                        side.kind = kind;
+                        side.watch.start();
+                    }
+                }
+            }
+            if (tNow >= sidesMs) {
+                sidesMs = tNow + 30000;
+                const int events = sides[0].numbers.events() + sides[1].numbers.events();
+                if (events >= sidesSaid + 4) {
+                    sidesSaid = events;
+                    for (std::size_t who = 0; who < 2; ++who)
+                        sides[who].numbers.tell(who ? "P2" : "P1", [&](const char* line) { api->log((std::string("story_probe: side by side: ") + line).c_str()); });
+                }
             }
             if (tNow >= statusMs) {
                 statusMs = tNow + 15000;
