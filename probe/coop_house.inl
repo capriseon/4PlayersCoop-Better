@@ -4,9 +4,12 @@
 // that a crash names the right one. Only that one is off afterwards, not the whole feature.
 class FirstSteps {
 public:
+    // What came through here is not tried like something new in every session: each trial holds up the next for eight
+    // seconds, and a shot in the leg did nothing meanwhile. Another build starts over.
+    static constexpr const char* kWorks = "works in 21";
     void load(const std::filesystem::path& ini, std::initializer_list<const char*> names) {
         ini_ = ini;
-        for (const auto* name : names) parts_.push_back({name, coop_setting_is(ini, name, "off"), false});
+        for (const auto* name : names) parts_.push_back({name, coop_setting_is(ini, name, "off"), coop_setting_is(ini, name, kWorks), coop_setting_is(ini, name, kWorks)});
     }
     // The game closed during the first use of this. True when it is one of these.
     bool crashed(const std::string& name) {
@@ -27,6 +30,7 @@ public:
     bool ready(const char* name, bool trialActive, const Begin& begin) {
         auto* p = find(name);
         if (!p || p->off || (!p->tried && trialActive)) return false;
+        if (p->tried && !p->known && !trialActive) p->known = true, save_coop_setting(ini_, p->name, kWorks); // Its eight seconds are over.
         if (!std::exchange(p->tried, true)) {
             begin(p->name);
             shvi::api()->log((std::string("story_probe: first use of ") + p->name).c_str());
@@ -37,7 +41,7 @@ public:
 private:
     struct Part {
         const char* name;
-        bool off, tried;
+        bool off, tried, known;
     };
     Part* find(const std::string& name) {
         const auto it = std::find_if(parts_.begin(), parts_.end(), [&](const Part& p) { return name == p.name; });
@@ -243,7 +247,7 @@ private:
         chasedMs_ = now;
         chased_ = false;
         if (!natives.combat) return false;
-        std::array<Ref, 128> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         for (int i = 0; i < n && !chased_; ++i) {
             const Ref p = peds[static_cast<std::size_t>(i)];

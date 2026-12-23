@@ -72,6 +72,31 @@ private:
     std::array<float, 4> more_{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
+// The pedal is down and nothing happens. First the engine, then the car itself, then a push.
+class Stall {
+public:
+    enum class Do { Nothing, Engine, Wake, Push };
+    Do update(bool pedal, float speed, std::uint64_t now) {
+        if (!pedal || !(speed < 0.5f)) {
+            if (sinceMs_ && speed >= 0.5f && did_) wentMs_ = now;
+            sinceMs_ = 0, did_ = 0;
+            return Do::Nothing;
+        }
+        if (!sinceMs_) sinceMs_ = now;
+        const auto spent = now - sinceMs_;
+        const int due = spent < 250 ? 0 : spent < 900 ? 1 : spent < 1600 ? 2 : 3 + static_cast<int>((spent - 1600) / 800);
+        if (due <= did_) return Do::Nothing;
+        did_ = due;
+        return due == 1 ? Do::Engine : due == 2 ? Do::Wake : Do::Push;
+    }
+    std::uint64_t spent(std::uint64_t now) const { return sinceMs_ ? now - sinceMs_ : 0; }
+    bool went(std::uint64_t now) { return wentMs_ == now && (wentMs_ = 0, true); }
+
+private:
+    std::uint64_t sinceMs_ = 0, wentMs_ = 0;
+    int did_ = 0;
+};
+
 // How well a car goes, the same for both players: the fastest it turned for half a second in a row at each speed, and
 // how long it takes to get going. For the log.
 class CarStudy {

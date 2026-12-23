@@ -91,11 +91,13 @@ std::vector<Shared> sharedMaps;
 // The store of the light that bounces around. It is made anew in every other frame only, and who says so is looked for:
 // the ways there, a few different ones for each of these.
 struct Way { std::array<std::uint32_t, 20> at{}; unsigned deep = 0; };
-struct Maker { std::uint32_t width, height; std::array<Way, 4> ways{}; unsigned count = 0; };
+struct Maker { std::uint32_t width, height; std::array<Way, 4> ways{}; unsigned count = 0; std::uint32_t now = 0, writes = 0; };
 std::array<Maker, 4> makers{{{2304, 576}, {1280, 2560}, {2048, 512}, {1280, 320}}};
-void note_maker(const Shape& shape) { // With `mutex` held.
+void note_maker(const Shape& shape, const void*) { // With `mutex` held.
     for (auto& m : makers) {
-        if (m.width != shape.width || m.height != shape.height || m.count >= m.ways.size()) continue;
+        if (m.width != shape.width || m.height != shape.height) continue;
+        m.now = 1;
+        if (m.count >= m.ways.size()) continue;
         std::array<void*, 40> all{};
         const unsigned deep = RtlCaptureStackBackTrace(1, static_cast<DWORD>(all.size()), all.data(), nullptr);
         Way way;
@@ -125,7 +127,7 @@ void tell_makers() { // With `mutex` held.
                 std::snprintf(one, sizeof(one), " %X", m.ways[w].at[i]);
                 words += one;
             }
-            log("split screen: light store %ux%u is written from%s", m.width, m.height, words.empty() ? " outside the game's own code" : words.c_str());
+            log("split screen: light store %ux%u is written in %08X from%s", m.width, m.height, m.writes, words.empty() ? " outside the game's own code" : words.c_str());
         }
         if (!m.count) log("split screen: light store %ux%u was not seen", m.width, m.height);
     }
@@ -205,8 +207,8 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
             if (said < 2 && shape.width >= 256 && shape.height >= 256 && !of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) && is_write(b.layoutAfter)) {
                 std::lock_guard lock(mutex);
                 auto it = std::find_if(sharedMaps.begin(), sharedMaps.end(), [&](const Shared& m) { return m.at == b.resource; });
-                if (it == sharedMaps.end() && sharedMaps.size() < 96) it = sharedMaps.insert(sharedMaps.end(), Shared{b.resource, shape});
-                if (it != sharedMaps.end()) note_maker(shape);
+                if (it == sharedMaps.end() && sharedMaps.size() < 256) it = sharedMaps.insert(sharedMaps.end(), Shared{b.resource, shape});
+                note_maker(shape, b.resource); // Before the list can be full: that is how it was missed on 23 December.
                 if (it != sharedMaps.end()) it->now = true, it->layout = b.layoutAfter, it->slices |= b.levels && b.slices && b.firstSlice < 32 ? ((b.slices >= 32 ? 0xFFFFFFFFu : (1u << b.slices) - 1) << b.firstSlice) : 0;
             }
             if (!tiny(shape) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
@@ -421,6 +423,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         m.by[static_cast<std::size_t>(eye)] += std::exchange(m.now, false);
     }
     ++sharedFrames[static_cast<std::size_t>(eye)];
+    for (auto& m : makers) m.writes = m.writes << 1 | std::exchange(m.now, 0u);
     const bool over = scaledFor == eye;
     scaledFor = -1;
     sent = scaledAt = 0;

@@ -19,6 +19,7 @@ public:
     FirstSteps steps;
 
     int sent = 0; // Officers sent after P2.
+    bool killed = false; // By P2, since the last look.
     void load(const std::filesystem::path& ini) { steps.load(ini, {"notice_bump", "notice_walk", "notice_turn", "notice_voice", "notice_brake", "notice_police"}); }
 
     template <typename Begin>
@@ -54,7 +55,7 @@ private:
     template <typename First>
     void people(const NoticeFrame& f, const std::vector<CloneSlot>& clones, const Holdups& holdups, const coop_marks::Board& marks, float speed, Vec3 way, bool gun, const First& first) {
         const Ref p2 = f.p2->actor;
-        std::array<Ref, 128> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         Count seen;
         for (int i = 0; i < n; ++i) {
@@ -147,6 +148,7 @@ private:
         if (!same(A::GET_PED_SOURCE_OF_DEATH(p), p2)) return;
         bodyAt_ = at;
         bodyMs_ = f.now;
+        killed = true;
         crime_.done(f.now);
         crimeWanted_ = f.wanted;
     }
@@ -173,7 +175,7 @@ private:
     template <typename First>
     void cars(const NoticeFrame& f, const std::vector<CloneSlot>& clones, const First& first) {
         if (!natives.seats || !natives.brake) return;
-        std::array<Ref, 96> all{};
+        std::array<Ref, 256> all{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_VEHICLE, all.data(), static_cast<int>(all.size())), static_cast<int>(all.size()));
         for (int i = 0; i < n; ++i) {
             const Ref car = all[static_cast<std::size_t>(i)];

@@ -24,7 +24,13 @@ struct Piece {
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
 // Punches, cover and what the game measures its detail from went to the log on 23 December.
-inline constexpr std::array<Piece, 0> wanted{};
+// Now how the game is told of a crime and of something shocking, and what decides how detailed a character is.
+inline constexpr std::array<Piece, 4> wanted{{
+    {0x3C06CA0, 2}, // _CREATE_SHOCKING_EVENT
+    {0x3E8F370, 2}, // REPORT_CRIME
+    {0x4BD97A0, 2}, // 0x438EF01B6A17C8D7, taken for how far characters keep their detail
+    {0x446A220, 1}, // SET_FOCUS_POS_AND_VEL
+}};
 // And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
 // that go to it, and something in memory by whoever reads it. Of those, only the ones that then ask whether it is an even
 // or an odd one: that is how the game does something in every other frame.

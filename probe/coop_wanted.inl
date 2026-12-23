@@ -48,7 +48,7 @@ private:
     template <typename Begin>
     coop_wanted::View look(const CrewFrame& f, Ref p2, int level, const std::vector<CloneSlot>& clones, bool trialActive, const Begin& begin) {
         coop_wanted::View v;
-        std::array<Ref, 160> peds{};
+        std::array<Ref, 384> peds{};
         const int n = std::min<int>(shvi::world_get_all(SHVI_ENTITY_PED, peds.data(), static_cast<int>(peds.size())), static_cast<int>(peds.size()));
         std::vector<Officer> officers;
         for (int i = 0; i < n; ++i) {

@@ -2081,7 +2081,7 @@ void test_split_screen() {
             expect(food.left == Snacks::kMost && healed(100, 200) == 200 && healed(20, 200) == 120 && hungry(100, 200) && !hungry(190, 200) && !hungry(0, 200),
                    "Food heals half, never past full and never the dead.");
             FarAway away;
-            expect(!away.update(80) && away.update(95) && away.update(75) && !away.update(60), "Far away starts and ends without flicker.");
+            expect(!away.update(28) && away.update(32) && away.update(24) && !away.update(21) && !away.update(14, true) && away.update(16, true) && !away.update(10, true), "Far away starts and ends without flicker, and in a car sooner.");
             expect(away.ask(1000) && !away.ask(1050) && away.ask(1100), "Ground is asked for ten times a second.");
             expect(!away.stuck(true, 0.0f, 2000) && away.stuck(true, 0.1f, 2900) == 900 && !away.stuck(true, 5.0f, 3000) && !away.stuck(false, 0.0f, 3100),
                    "Stuck means wanting to go and not moving.");
@@ -3794,6 +3794,33 @@ void test_exclusive_driver_guard() {
             CarStudy car;
             for (float t = 0, v = 0, h = 0; t < 10; t += 0.02f) v = std::min(20.0f, t * 4), h += (v > 10 ? 0.5f : 0.0f) * 0.02f, car.sample(v, h, 0.02f, t > 0);
             expect(car.words().find("at most 72 km/h, to 50 km/h in 3.") != std::string::npos && car.words().find("turns up to 29 deg/s") != std::string::npos, "How a car goes, for the log.");
+        }
+        {
+            Stall stall;
+            using Do = Stall::Do;
+            expect(stall.update(true, 0, 1000) == Do::Nothing && stall.update(true, 0, 1300) == Do::Engine && stall.update(true, 0, 1400) == Do::Nothing && stall.update(true, 0, 1950) == Do::Wake &&
+                   stall.update(true, 0.1f, 2650) == Do::Push && stall.update(true, 0.1f, 2700) == Do::Nothing && stall.update(true, 0.1f, 3450) == Do::Push && stall.spent(3450) == 2450, "A car that does not go: the engine, the car, a push.");
+            expect(stall.update(true, 3, 3500) == Do::Nothing && stall.went(3500) && !stall.went(3516) && stall.update(false, 0, 3600) == Do::Nothing && !stall.went(3600), "And then it goes.");
+            expect(stall.update(true, 0, 4000) == Do::Nothing && stall.update(true, 6, 4200) == Do::Nothing && !stall.went(4200), "A car that sets off by itself is left alone.");
+            using namespace coop_crime;
+            Reports r;
+            expect(!r.open(100) && r.stars() == 0, "Nothing happened.");
+            r.crime(Kind::Threat, 1000);
+            expect(r.open(1100) && r.stars() == 1 && !r.open(8000), "It is worth a call while it is fresh.");
+            r.call(5, 6, 1200);
+            expect(r.calling() && r.is(5, 6) && !r.is(5, 7) && !r.open(1300) && r.update(true, 5000) == Reports::Do::Nothing && r.update(false, 6000) == Reports::Do::HungUp && !r.calling(), "Whoever is stopped in time tells nothing.");
+            r.crime(Kind::Kill, 6500);
+            expect(r.stars() == 2 && !r.open(6600), "The next one needs a moment.");
+            r.crime(Kind::Kill, 19000);
+            expect(r.open(19100), "Then somebody else tries.");
+            r.call(7, 8, 20000);
+            expect(r.update(true, 28900) == Reports::Do::Nothing && r.update(true, 29000) == Reports::Do::Told && r.update(true, 29001) == Reports::Do::Nothing, "After nine seconds they know.");
+            r.crime(Kind::Threat, 30000);
+            expect(!r.open(30100), "The same again is no news.");
+            for (int i = 0; i < 3; ++i) r.crime(Kind::Kill, 31000);
+            expect(r.stars() == 3 && r.open(31100) && r.lately(100000), "A massacre is.");
+            r.crime(Kind::Theft, 200000);
+            expect(r.stars() == 1 && r.open(200100), "Long after, it starts from the beginning.");
         }
         SteerStudy study;
         for (int i = 0; i < 10; ++i) study.sample(20, -0.1f, -0.6f, 0.02f, base);
