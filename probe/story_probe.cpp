@@ -6405,7 +6405,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool moreTried = false, smoothTried = false, smoothKnown = false;
+        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false;
         bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
@@ -6468,6 +6468,7 @@ void run(void*) {
     bool realGunfire = !coop_setting_is(coopIni, "real_gunfire", "off");
     split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
     split.smoothKnown = coop_setting_is(coopIni, "smooth_halves_known", "10");
+    split.fsrKnown = coop_setting_is(coopIni, "fsr_halves_known", "1");
     split.allKnown = split.smoothKnown;
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     split.world = coop_scene::parse(load_coop_setting(coopIni, coop_scene::setting));
@@ -6926,8 +6927,9 @@ void run(void*) {
             if (coop_setting_is(coopIni, name, "off")) save_coop_setting(coopIni, name, "on");
     }
     if (lastTrial == "all_at_once") {
-        split.allKnown = split.smoothKnown = false;
+        split.allKnown = split.smoothKnown = split.fsrKnown = false;
         save_coop_setting(coopIni, "smooth_halves_known", "no");
+        save_coop_setting(coopIni, "fsr_halves_known", "no");
         api->log("story_probe: the game closed while everything was starting together; one after the other this time");
     }
     if (lastTrial == coop_scene::setting) {
@@ -8046,6 +8048,7 @@ void run(void*) {
                         split.facesTried |= index == coop_tactics::at(Extra::Faces);
                         split.moreTried |= index == coop_tactics::at(Extra::MoreDetail);
                         split.smoothTried |= index == coop_tactics::at(Extra::Smooth);
+                        split.fsrTried |= index == coop_tactics::at(Extra::Fsr);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
@@ -9632,7 +9635,15 @@ void run(void*) {
                     split.smoothKnown = true;
                     save_coop_setting(coopIni, "smooth_halves_known", "10");
                 }
-                coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth), false);
+                if (split.sharp && !split.fsrTried && split.fsrKnown) split.fsrTried = true;
+                if (split.sharp) turn_on(split.fsrTried, Extra::Fsr, 10);
+                if (split.fsrTried && !split.fsrKnown && split.liveMs > 11 * (TrialMark::kSurvivedMs + 500) && coop_split::HasFsrHalves()) {
+                    split.fsrKnown = true;
+                    save_coop_setting(coopIni, "fsr_halves_known", "1");
+                }
+                // One of the two, never both. Until FSR has started, and wherever it cannot, the mod's own way goes on.
+                coop_split::FsrHalves(split.sharp && split.fsrTried && extra(Extra::Fsr));
+                coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth) && !coop_split::HasFsrHalves(), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {
                     char line[160];
@@ -9691,7 +9702,7 @@ void run(void*) {
         }
         // Stays through the map and menus: loading everything again each time would show.
         if (split.mode == coop_split::Mode::Off || clones.empty()) coop_split::MoreDetail(false);
-        if (!split.running) coop_split::SmoothHalves(false, false);
+        if (!split.running) coop_split::SmoothHalves(false, false), coop_split::FsrHalves(false);
         const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit && !split.together;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();

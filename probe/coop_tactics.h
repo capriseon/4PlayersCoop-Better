@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -68,6 +68,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"steady_light", "Steady light (test)", "Shadows in corners and bounced light go on from the same player's last frame instead of starting over, so they no longer flicker", Place::Split},
     {"p2_gun_sound", "P2's gun has punch", "Adds the low end and the tail that the game leaves out of anybody's shots but P1's", Place::Teamwork},
     {"p2_quick_feet", "P2 starts and stops like P1 (test)", "He is on his way sooner and stands sooner after you let go of the keys", Place::Teamwork},
+    {"fsr_halves", "FSR frame generation (test)", "AMD's frame generation for each half, instead of Smoother halves. Cleaner edges, but you both see everything one frame later", Place::Split},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }
