@@ -12,6 +12,7 @@
 #include "coop_house.h"
 #include "coop_notice.h"
 #include "coop_crime.h"
+#include "coop_down.h"
 #include "coop_hits.h"
 #include "coop_quality.h"
 #include "coop_wheel.h"
@@ -4119,7 +4120,7 @@ bool update_tackle(CloneSlot& c, bool start, Vec3 pos, float dx, float dy, Ref p
     using coop_actions::Tackle;
     auto& t = c.tackle;
     if (start && t.ready(now) && natives.jump && (natives.knockOut || natives.force)) {
-        const Ref target = find_combat_target(c.actor, pos, dx, dy, 3.2f, player, clones, hasIsDead, friendlyFireEnabled, {}, humansOnly);
+        const Ref target = find_combat_target(c.actor, pos, dx, dy, 4.2f, player, clones, hasIsDead, friendlyFireEnabled, {}, humansOnly);
         if (!valid(target)) return false;
         const Vec3 at = A::GET_ENTITY_COORDS(target, true);
         const float ox = at.x - pos.x, oy = at.y - pos.y, distance = std::hypot(ox, oy);
@@ -4357,6 +4358,7 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 #include "coop_feel.inl"
 #include "coop_notice.inl"
 #include "coop_crime.inl"
+#include "coop_down.inl"
 
 // Walks toward a point without using the navigation mesh, or with it as the last resort.
 void issue_keyboard_walk(CloneSlot& c, coop_keyboard::WalkTrial::Mode mode, Ref anchor, Vec3 dest, float pace) {
@@ -4614,11 +4616,12 @@ struct PedAimFrame {
     }
 };
 
-bool aim_task_moved(Vec3 point, Vec3 previous, bool teammate) {
+// `away` is how far off it is. A metre is nothing at 25 m, and 15 degrees at 4 m: he then held his gun well below what he hit.
+bool aim_task_moved(Vec3 point, Vec3 previous, bool teammate, float away = 25.0f) {
     const float dz = std::fabs(point.z - previous.z);
     // Refresh a posture change without restarting the task for every walking bob.
     return (teammate && dz > 0.15f) ||
-        std::fabs(point.x - previous.x) + std::fabs(point.y - previous.y) + dz > 1.0f;
+        std::fabs(point.x - previous.x) + std::fabs(point.y - previous.y) + dz > std::clamp(away * 0.04f, 0.12f, 1.0f);
 }
 
 bool AimWalkTask::forget(Ref ped) {
@@ -4647,7 +4650,7 @@ void AimWalkTask::update(Ref ped, Vec3 origin, Vec3 aim, Vec3 move, Ref lock, st
     // On a train the place aimed at stays behind, so it has to be told again and again.
     if (!(carried && now - issuedAt >= 200) && valid(actor) && same(target, lock) && walking == moving && weapon == currentWeapon && instant == instantAim &&
         (!moving || pace == movePace) &&
-        !goalMoved && !aim_task_moved(aimSample, point, instantAim && valid(lock)) &&
+        !goalMoved && !aim_task_moved(aimSample, point, instantAim && valid(lock), aimLength) &&
         (!moving || now - issuedAt < walkRefreshMs)) return;
 
     // Aim, reticles and firing still use the current target each tick. Only the
@@ -6432,6 +6435,7 @@ void run(void*) {
         bool farTried = false;
         float carTurning = 0.0f, lastCarHeading = 0.0f; // Of P2's car, for his camera.
         bool carKnown = false;
+        bool storeApart = false; // Far enough for the bounced light to be another one.
         float rushing = 0.0f; // Seconds that somebody has been driving fast, and then how long it still counts.
         int sharpness = 1, fov = 1;
         coop_split::P1Lens p1Lens;
@@ -7086,8 +7090,13 @@ void run(void*) {
     Crimes crimes;
     crimes.load(coopIni);
     crimes.natives = {has("VI_RAISE_PLAYER_WANTED_LEVEL"), hasWantedLevel, has("TASK_FLEE_PED"), hasFleeing, hasPedInCombat, hasCombatPed, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("GET_PED_RELATIONSHIP_GROUP_HASH"),
-                      has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed};
+                      has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed, has("SET_POLICE_IGNORE_PLAYER"),
+                      has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"), has("IS_PED_SHOOTING")};
     if (farSteps.crashed(lastTrial)) set_status("Something for when you are far apart was new when the game closed, so it is now off");
+    Downed downed;
+    downed.load(coopIni);
+    downed.natives = {has("GET_ENTITY_HEALTH"), has("GET_ENTITY_MAX_HEALTH"), has("SET_ENTITY_HEALTH"), has("SET_ENTITY_INVINCIBLE"), has("TASK_KNOCKED_OUT"), has("SET_PED_CAN_RAGDOLL"), hasClearTask, hasIsDead, has("SET_EVERYONE_IGNORE_PLAYER")};
+    if (downed.steps.crashed(lastTrial)) set_status("Getting each other up was new when the game closed, so it is now off");
     if (crimes.steps.crashed(lastTrial)) set_status("People reporting P2 was new when the game closed, so that part is now off");
     Bystanders bystanders;
     bystanders.load(coopIni);
@@ -9790,6 +9799,11 @@ void run(void*) {
                 }
                 coop_split::OwnPast(split.shadowsTried && extra(Extra::OwnShadows));
                 coop_split::SteadyLight(extra(Extra::SteadyLight));
+                {
+                    const float gap = finite(ppos) && finite(at) ? dist_sq(ppos, at) : 0.0f;
+                    split.storeApart = gap > (split.storeApart ? 10.0f * 10.0f : 14.0f * 14.0f);
+                    coop_split::OwnStore(extra(Extra::OwnStore) && split.storeApart);
+                }
                 coop_split::OwnLighting(split.lightTried && extra(Extra::OwnLight));
                 if (!split.promptsTried && split.prompts == coop_prompts::Mode::Automatic && split.liveMs >= 6 * slotMs) {
                     split.promptsTried = true;
@@ -10779,6 +10793,11 @@ void run(void*) {
                 if (std::exchange(presence.threatened, false)) crimes.crime(coop_crime::Kind::Threat, tNow);
             }
             {
+                const Downed::Frame both{{player, f.p2 ? f.p2->actor : Ref{}}, {ppos, f.p2At}, {playerInVeh, f.p2Riding}, extra(Extra::GetUp) && split.live && f.p2, trial.active(), tNow};
+                downed.update(both, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (!downed.toast.empty()) toast = {std::exchange(downed.toast, {}), tNow + 3500, downed.toastBad};
+            }
+            {
                 const bool pointing = f.p2 && f.p2->wasAiming && !f.p2->fists && is_firearm_weapon(f.p2->lastEquippedWeapon);
                 if (std::exchange(bystanders.killed, false)) crimes.crime(coop_crime::Kind::Kill, tNow);
                 const Crimes::Frame seen{f.p2, player, f.p2At, extra(Extra::Crimes), split.live && split.carried.riding(pointing) && !f.p2Riding, pointing, trial.active(),
@@ -10900,6 +10919,13 @@ void run(void*) {
             Vec3 cpos = clonePositions[i];
             bool inVeh = cloneInVehList[i];
 
+            if (!i && downed.down(1)) { // He lies there and waits for P1.
+                c.wasMoving = c.wasAiming = false;
+                c.lastAimLock = {};
+                c.footAimTask = {};
+                c.lastTaskHdgRad = -10.0f;
+                continue;
+            }
             if (c.rejoin.active()) {
                 using Step = coop_actions::Rejoin::Step;
                 const bool riding = inVeh || (hasInVeh && A::IS_PED_IN_ANY_VEHICLE(c.actor, false, false, true));
@@ -12174,7 +12200,7 @@ void run(void*) {
                 const bool blade = weapon_slot(held, hasWpnGroup) == coop_keyboard::WeaponSlot::Melee;
                 const bool bareHands = c.fists || blade || (!c.equip.active && hasGetCurWpn && is_fists(held, hasWpnGroup));
                 const bool dive = tackles && in.sprint && steering && c.wasMoving && !in.aim && !valid(c.brawl.target) &&
-                    (in.interactPressed || (bareHands && in.fire));
+                    (in.interactPressed || in.fire); // With a gun in his hand, too: nobody shoots straight in a full run.
                 if ((dive || c.tackle.running(tNow)) && finite(cpos) &&
                     update_tackle(c, dive, cpos, faceDx, faceDy, player, clones, hasIsDead, friendlyFireEnabled, hasHumanPed, tackleNatives, tNow,
                                   [&] { if (!std::exchange(tackleTried, true)) trial.begin(coop_actions::tackle_setting, tNow); })) continue;
@@ -12911,6 +12937,8 @@ void run(void*) {
                 if (p1Aims) split.p1BusyUntilMs = tNow + 350;
                 frame.p1Busy = tNow < split.p1BusyUntilMs;
                 frame.even = extra(Extra::EvenLight);
+                frame.holdP2 = split.live && wheelShown;
+                frame.p1Dot = !split.live ? 0.0f : p1Aims ? 64.0f : 18.0f;
                 frame.p1Lens = split.p1Wider;
                 frame.sharpness = coop_split::sharp_amounts[static_cast<std::size_t>(split.sharpness)];
                 frame.overlay.reserve(reticles.size());

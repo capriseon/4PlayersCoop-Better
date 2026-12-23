@@ -61,6 +61,7 @@ std::atomic<bool> wanted{false}, watching{false};
 std::atomic<bool> listening{false}; // Only whose frame is sent last (ran_for), whether or not anything is handed over.
 bool handing = false;               // What `wanted` was at the last frame.
 bool handed = false; // The picture just shown had its player's own last frame to go on from.
+std::atomic<bool> storeOwn{false}; // The bounced light is handed over as well.
 std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
 std::atomic<int> cameraTrust{0};    // Goes up while that works, and down when it does not.
 // It may only have been a bad moment, as right after a menu. After a while it is tried again, a few times.
@@ -211,7 +212,7 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
                 note_maker(shape, b.resource); // Before the list can be full: that is how it was missed on 23 December.
                 if (it != sharedMaps.end()) it->now = true, it->layout = b.layoutAfter, it->slices |= b.levels && b.slices && b.firstSlice < 32 ? ((b.slices >= 32 ? 0xFFFFFFFFu : (1u << b.slices) - 1) << b.firstSlice) : 0;
             }
-            if (!tiny(shape) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
+            if (!tiny(shape) && !(storeOwn.load(std::memory_order_relaxed) && coop_past::light_store(shape)) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
             const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
             // No level count: `firstLevel` is one subresource, or all of them.
             const bool whole = all == 1 || (!b.levels ? b.firstLevel == 0xFFFFFFFFu : b.firstLevel == 0 && b.levels >= shape.levels &&

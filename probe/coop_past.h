@@ -41,6 +41,17 @@ inline bool tiny(const Shape& s) {
         if (s.format == format) return true;
     return false;
 }
+// The light that bounces around the world, in little maps of all directions. The game keeps it twice like the rest: every
+// frame goes on from the other copy, which is the other player's (seen on 23 December: one set written in all of P1's
+// frames, a second one of the same shapes in all of P2's). Close together both see the same places and it hardly
+// matters. Far apart nothing in it is of any use to the next frame.
+inline bool light_store(const Shape& s) {
+    if (s.volume || s.depth != 1) return false;
+    struct Kind { std::uint32_t width, height, format; };
+    for (const auto& k : {Kind{1280, 2560, 26}, Kind{1280, 2560, 54}, Kind{2304, 576, 54}, Kind{2048, 512, 42}, Kind{1280, 320, 42}, Kind{2048, 256, 42}, Kind{2048, 256, 54}})
+        if (s.width == k.width && s.height == k.height && s.format == k.format) return true;
+    return false;
+}
 inline bool of_a_view(const Shape& s, float aspect) {
     if (s.width < 80 || s.height < 45 || s.width > 8192 || s.height > 8192) return false;
     if (!s.volume && s.depth > 8) return false;

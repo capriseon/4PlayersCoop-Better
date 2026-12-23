@@ -27,12 +27,15 @@ public:
                 // Right at him, or a narrow beam around the line of fire.
                 if (!same(person, aimed) && (dx * fx + dy * fy) < away * std::cos(std::min(0.45f, 0.9f / away + 0.03f))) continue;
                 // Shopkeepers, friends and everybody else a script of the game's looks after react by that script.
-                if (natives.mission && A::IS_ENTITY_A_MISSION_ENTITY(person)) continue;
-                note(person, from, at, now);
+                if (natives.mission && A::IS_ENTITY_A_MISSION_ENTITY(person)) {
+                    if (same(person, aimed) && scriptLines_++ < 6) shvi::api()->log("story_probe: P2 aims at someone a script of the game looks after, so he is left to it");
+                    continue;
+                }
+                note(person, from, at, same(person, aimed) && !faces(person, from, at), now);
             }
         }
         for (auto& p : people_) {
-            if (p.done == Done::Nothing && p.seen && now - p.sinceMs >= kStareMs) react(p, p2, from, player, holdups, hasIsDead, now, begin);
+            if (p.done == Done::Nothing && p.seen && now >= p.sinceMs + kStareMs) react(p, p2, from, player, holdups, hasIsDead, now, begin);
             else if (p.done == Done::HandsUp && !p.seen && now - p.lastMs >= kLetGoMs) run(p, p2, holdups, now);
         }
         people_.erase(std::remove_if(people_.begin(), people_.end(), [&](const Person& p) {
@@ -66,14 +69,20 @@ private:
         std::uint64_t checkMs = 0;
     };
 
-    void note(Ref who, Vec3 from, Vec3 at, std::uint64_t now) {
+    void note(Ref who, Vec3 from, Vec3 at, bool aimed, std::uint64_t now) {
         for (auto& p : people_)
             if (same(p.who, who)) {
                 p.seen = true, p.lastMs = now;
                 return;
             }
         if (people_.size() >= 8) return;
-        // Somebody further off with his back to P2 has not noticed.
+        // Somebody further off with his back to P2 has not noticed. Whoever P2 follows with it up feels it after a while:
+        // two people walked ahead of his gun for twelve seconds on 23 December and never minded.
+        const std::uint64_t late = aimed && std::sqrt(dist_sq(from, at)) < 14.0f ? 700 : 0;
+        if (late) {
+            people_.push_back({who, now + late, now, true});
+            return;
+        }
         const float away = std::sqrt(dist_sq(from, at));
         if (away > 3.5f && natives.forward) {
             const Vec3 looks = A::GET_ENTITY_FORWARD_VECTOR(who);
@@ -84,8 +93,14 @@ private:
     template <typename Begin>
     void react(Person& p, Ref p2, Vec3 from, Ref player, const Holdups& holdups, bool hasIsDead, std::uint64_t now, const Begin& begin) {
         if (holdups.holds(p.who) || (hasIsDead && A::IS_ENTITY_DEAD(p.who)) || valid(A::GET_VEHICLE_PED_IS_USING(p.who, false)) ||
-            (natives.fleeing && A::IS_PED_FLEEING(p.who)) || (natives.combat && (A::IS_PED_IN_COMBAT(p.who, p2) || A::IS_PED_IN_COMBAT(p.who, player)))) {
+            (natives.fleeing && A::IS_PED_FLEEING(p.who) && A::GET_ENTITY_SPEED(p.who) > 2.6f) || (natives.combat && (A::IS_PED_IN_COMBAT(p.who, p2) || A::IS_PED_IN_COMBAT(p.who, player)))) {
             p.done = Done::Runs; // Busy with something of his own.
+            if (busyLines_++ < 10) {
+                char line[160];
+                std::snprintf(line, sizeof(line), "story_probe: P2 aims at someone who has something else to do: held up %d, dead %d, in a car %d, runs already %d", holdups.holds(p.who), hasIsDead && A::IS_ENTITY_DEAD(p.who),
+                              valid(A::GET_VEHICLE_PED_IS_USING(p.who, false)), natives.fleeing ? A::IS_PED_FLEEING(p.who) : -1);
+                shvi::api()->log(line);
+            }
             return;
         }
         if (natives.sight && !riding_ && !A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(p.who, p2, true, true)) {
@@ -141,9 +156,16 @@ private:
         }
     }
 
+    // Whether P2 is not behind his back.
+    bool faces(Ref who, Vec3 from, Vec3 at) const {
+        if (!natives.forward) return true;
+        const Vec3 looks = A::GET_ENTITY_FORWARD_VECTOR(who);
+        return !finite(looks) || (from.x - at.x) * looks.x + (from.y - at.y) * looks.y >= -0.2f * std::sqrt(dist_sq(from, at));
+    }
+
     std::vector<Person> people_;
     std::vector<Ref> witnesses_;
     std::uint64_t nextMs_ = 0, heardMs_ = 0;
-    int lines_ = 0, shotLines_ = 0;
+    int lines_ = 0, shotLines_ = 0, busyLines_ = 0, scriptLines_ = 0;
     bool riding_ = false; // His own car stands between the two.
 };

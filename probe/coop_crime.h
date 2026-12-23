@@ -42,6 +42,11 @@ public:
         if (now < dueMs_) return Do::Nothing;
         return seen(now), Do::Told;
     }
+    // The police know of something he did, and it is not over yet.
+    bool known() const { return told_ > 0; }
+    void forget() {
+        if (!dueMs_ && told_) *this = {};
+    }
     int stars() const { return stars_; }
     Kind last() const { return last_; }
     std::uint64_t lo() const { return lo_; }

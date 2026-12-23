@@ -921,6 +921,7 @@ cbuffer Onward : register(b0) {
     float4 lens1, lens2;
     float4 used;
     float2 since;              // How many frames ago it was. 0 leaves it alone, and -1 is a picture that FSR made.
+    float dot_;                // How far around the middle P1's crosshair reaches, in pixels at 1080. It is in P2's picture too.
 };
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
@@ -1018,6 +1019,27 @@ float3 real(bool second, float2 uv) {
     if (second) return since.y < -0.5 ? kept[1].SampleLevel(smooth, uv, 0).rgb : frames[1].SampleLevel(smooth, uv, 0).rgb;
     return since.x < -0.5 ? kept[0].SampleLevel(smooth, uv, 0).rgb : frames[0].SampleLevel(smooth, uv, 0).rgb;
 }
+// Thin bright marks in the middle of P2's picture are P1's crosshair. Whatever is beside such a line on both sides goes
+// over it. P2's own is drawn afterwards.
+float3 unmarked(float3 mid, float2 uv, float2 size) {
+    const float unit = size.y / 1080;
+    const float2 off = (uv - 0.5) * size / unit;
+    if (dot_ <= 0 || dot(off, off) > dot_ * dot_) return mid;
+    static const float3 grey = float3(0.3, 0.6, 0.1);
+    static const float2 ways[4] = {float2(1, 0), float2(0, 1), float2(.707, .707), float2(.707, -.707)};
+    const float now = dot(mid, grey);
+    float3 best = mid;
+    float least = now - 0.035;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        [unroll] for (int far = 1; far <= 2; ++far) {
+            const float2 step = ways[i] * far * 4.5 * unit / size;
+            const float3 a = picture(true, uv + step), b = picture(true, uv - step);
+            const float lit = max(dot(a, grey), dot(b, grey));
+            if (lit < least) least = lit, best = (a + b) * 0.5;
+        }
+    }
+    return best;
+}
 float4 ps(P p) : SV_Target {
     if (p.mode < 0.5) return p.color;
     if (p.mode < 2.5) {
@@ -1039,6 +1061,7 @@ float4 ps(P p) : SV_Target {
             const bool words = (second ? earlier[1].Load(at).a : earlier[0].Load(at).a) > 0.5;
             if (words) mid = second ? kept[1].Load(at).rgb : kept[0].Load(at).rgb;
         }
+        [branch] if (second) mid = unmarked(mid, spot, size);
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
             const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
@@ -1098,7 +1121,7 @@ float4 ps(P p) : SV_Target {
 
 constexpr UINT kPictures = 7; // Both players', the letters, what their frames left behind, and both one turn earlier.
 struct OnwardConstants {
-    float rows[2][12], lens[2][4], used[4], since[2];
+    float rows[2][12], lens[2][4], used[4], since[2], dot, spare;
 };
 
 struct Code {
@@ -1424,6 +1447,11 @@ void begin_step(Session::Step step) {
 
 // Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
 coop_light_choice::Steady<std::tuple_size_v<Thumb>> steadyLight;
+// The same question for the bounced light's store (coop_past.h): each player's own, or the one that both write in turns.
+// It only matters while they are apart. "Afresh" means shared here.
+coop_light_choice::Steady<std::tuple_size_v<Thumb>> ownStore;
+std::atomic<bool> storeKept{false}; // What past::storeOwn says.
+std::atomic<bool> storeWanted{false}; // Apart, and not switched off.
 std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
 void judge_light(int player, const Thumb& thumb) {
     static std::array<coop_dlss::Eye, 2> eyes{};
@@ -1435,6 +1463,15 @@ void judge_light(int player, const Thumb& thumb) {
         last = *now;
     }
     steadyLight.sample(player, thumb, still, lightAfresh.load());
+    if (storeWanted.load() && !steadyLight.testing()) {
+        static bool told = false;
+        ownStore.sample(player, thumb, still, !storeKept.load());
+        if (!told && ownStore.known()) {
+            told = true;
+            log("split screen: bounced light while apart flickers %.2f with a store for each player (%d pictures) and %.2f with one for both (%d): %s", ownStore.flicker(false), ownStore.count(false),
+                ownStore.flicker(true), ownStore.count(true), ownStore.worse() ? "one for both from now on" : "one for each");
+        }
+    }
     if (!said && steadyLight.known()) {
         said = true;
         log("split screen: light while a camera stands still flickers %.2f when it goes on from the player's own last frame (%d pictures) and %.2f when it starts afresh (%d): %s", steadyLight.flicker(false),
@@ -1562,7 +1599,8 @@ void present(const shvi_present_info* info, void*) {
 
     using Step = Session::Step;
     Layout layout;
-    bool minimap, swap, whole, even;
+    bool minimap, swap, whole, even, hold;
+    float dot;
     float sharpness;
     std::array<coop_feel::Look, 2> look;
     std::vector<Item> overlay;
@@ -1571,6 +1609,8 @@ void present(const shvi_present_info* info, void*) {
         layout = shared.layout;
         minimap = shared.minimap;
         whole = shared.wholeP1;
+        hold = shared.holdP2;
+        dot = shared.p1Dot;
         even = shared.even;
         sharpness = shared.sharpness;
         look = shared.look;
@@ -1699,13 +1739,22 @@ void present(const shvi_present_info* info, void*) {
     if (session.step == Step::Settling) eye = 0;
     else if (session.step == Step::Splitting) eye = nothingNew ? -1 : session.tracker.eye(session.present);
     // While learning, the second texture is only scratch space for the small copy.
-    const int store = session.step == Step::Learning ? 1 : eye;
+    // While P1 picks a gun, the game draws its wheel over every frame. P2's last picture without it stays up.
+    const bool held = hold && eye == 1 && session.haveP2;
+    const int store = session.step == Step::Learning ? 1 : held ? -1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
-    auto* const between = session.step == Step::Splitting && session.haveP1 && session.haveP2 && eye >= 0 ? fsr::frame(g, list, eye) : nullptr;
+    auto* const between = session.step == Step::Splitting && session.haveP1 && session.haveP2 && eye >= 0 && !held ? fsr::frame(g, list, eye) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
+    if (!nothingNew) {
+        ownStore.frame(session.step == Step::Splitting && past::handed && storeWanted.load());
+        const bool own = storeWanted.load() && !ownStore.afresh();
+        static int said = 0;
+        storeKept = own;
+        if (past::storeOwn.exchange(own) != own && said++ < 12) log("split screen: the bounced light is %s", own ? "kept for each player" : "one for both");
+    }
     if (eye == 0) session.haveP1 = true;
     if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 
@@ -1824,8 +1873,9 @@ void present(const shvi_present_info* info, void*) {
             std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
             std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
             constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
-            constants.since[i] = made ? -1.0f : way[i].frames;
+            constants.since[i] = made ? -1.0f : i == 1 && hold ? 0.0f : way[i].frames;
         }
+        constants.dot = dot;
         show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
         list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
     }
@@ -2128,6 +2178,7 @@ coop_screens::Screen GameScreen() {
 }
 
 void SteadyLight(bool on) { steadyWanted = on; }
+void OwnStore(bool on) { storeWanted = on; }
 bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
     if (!(loud > 0.0f) || !boom::start()) return false;
     boom::mixer.add(gun, loud, pan);

@@ -599,6 +599,8 @@ struct FrameInput {
     bool even = true;     // Even out the brightness of the two pictures.
     float sharpness = 0.0f;
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
+    bool holdP2 = false;  // P1 has the weapon wheel open: P2 keeps his last picture without it.
+    float p1Dot = 0.0f;   // How far around the middle P1's crosshair is looked for in P2's picture, in pixels at 1080.
     std::vector<Item> overlay;
     float p1Lens = 1.0f;  // How much wider than the game P1's view is, on top of what the layout asks for.
 };
@@ -628,6 +630,7 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 void OwnLighting(bool on);
 // But not while each player has his own last frame to go on from (coop_steady_light.h).
 void SteadyLight(bool on);
+void OwnStore(bool on); // While they are apart: the bounced light is kept for each of them.
 // The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
 bool GunPunch(coop_feel::Gun gun, float loud, float pan);
 // Where the game's code is loaded. 0 before the first split.
