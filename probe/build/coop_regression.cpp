@@ -2829,6 +2829,7 @@ void test_crew() {
 #include "coop_contract_tests.inl"
 #include "coop_more_tests.inl"
 #include "coop_things_tests.inl"
+#include "coop_ride_tests.inl"
 
 void test_solo_camera_and_testing() {
     using shvi::ui::Action;
@@ -4580,5 +4581,8 @@ int main(int argc, char** argv) {
     test_one_punch();
     test_far_detail();
     test_bullets_on_body();
+    test_ride();
+    test_strides();
+    test_sway();
     std::puts("All co-op regression checks passed.");
 }

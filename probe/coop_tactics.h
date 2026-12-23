@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -73,6 +73,8 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"far_world", "World for both when far apart (test)", "Beyond 120 m the game keeps the ground loaded between the two of you, not only around P1. P2 gets further before he runs out of road", Place::Split},
     {"get_up", "Get each other up (test)", "Whoever is nearly dead goes down instead and waits for half a minute. Stand by him for a moment and he gets up", Place::Teamwork},
     {"own_store", "Bounced light for each (test)", "Far apart, the light that comes back from walls and ground no longer builds on what the other one sees", Place::Split},
+    {"live_poses", "Smooth people for P2 (test)", "The game moves people only now and then while P1 looks away from them. Whoever is near P2 is moved in every frame", Place::Split},
+    {"step_sway", "P2's camera moves with his steps", "As P1's does. How much is measured from P1's own while you play", Place::Split},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

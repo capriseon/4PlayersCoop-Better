@@ -13,6 +13,8 @@
 #include "coop_notice.h"
 #include "coop_crime.h"
 #include "coop_down.h"
+#include "coop_strides.h"
+#include "coop_sway.h"
 #include "coop_hits.h"
 #include "coop_quality.h"
 #include "coop_wheel.h"
@@ -6435,6 +6437,14 @@ void run(void*) {
         bool farTried = false;
         float carTurning = 0.0f, lastCarHeading = 0.0f; // Of P2's car, for his camera.
         bool carKnown = false;
+        coop_sway::Learner sways;
+        coop_sway::Walker walker;
+        std::uint64_t swaySaidMs = 0;
+        coop_ride::Steps steps;
+        coop_ride::Seat seat;
+        Ref ride{};
+        Vec3 rideGoes{};
+        bool rideKnown = false;
         bool storeApart = false; // Far enough for the bounced light to be another one.
         float rushing = 0.0f; // Seconds that somebody has been driving fast, and then how long it still counts.
         int sharpness = 1, fov = 1;
@@ -6960,9 +6970,12 @@ void run(void*) {
     WalkAnchor walkAnchor;
     walkAnchor.natives = {has("IS_ENTITY_ATTACHED"), has("GET_ENTITY_HEADING"), has("DOES_ENTITY_HAVE_DRAWABLE")};
     EveryFrame everyFrame;
+    LivePoses livePoses;
+    livePoses.canBones = has("GET_ENTITY_BONE_INDEX_BY_NAME") && has("GET_WORLD_POSITION_OF_ENTITY_BONE") && has("GET_ENTITY_SPEED") && has("DOES_ENTITY_HAVE_DRAWABLE");
+    livePoses.canForce = has("FORCE_PED_AI_AND_ANIMATION_UPDATE");
     everyFrame.canTell = has("WAS_PED_SKELETON_UPDATED"), everyFrame.canForce = has("FORCE_PED_AI_AND_ANIMATION_UPDATE");
     FirstSteps walkSteps;
-    walkSteps.load(coopIni, {"walk_anchor", "p2_every_frame"});
+    walkSteps.load(coopIni, {"walk_anchor", "p2_every_frame", "live_poses"});
     coop_keyboard::DetourGuard detour;
     coop_keyboard::WarpGuard warp;
     bool walkLogged = false, crouchLogged = false;
@@ -9600,6 +9613,10 @@ void run(void*) {
                 const GunFeel::Frame f{&c, player, clonePositions[0], cy, sy, -sy, cy, split.carried.vz, aiming, riding, split.camera.sprinting, trial.active(),
                                        hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u, hasMaxHealth, tNow};
                 split.camera.extra = gunFeel.update(split.live && extra(Extra::GunFeel), f, clones, dt, [&](const char* setting) { trial.begin(setting, tNow); });
+                if (split.live && extra(Extra::StepSway)) {
+                    const float pace = split.carried.speed();
+                    split.walker.add(split.camera.extra, split.sways.of(coop_sway::gait(pace, aiming)), pace, riding, dt);
+                }
             }
             const auto kind = hasWpnGroup && is_firearm_weapon(c.lastEquippedWeapon) ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
             const auto gun = kind == joaat("GROUP_SNIPER") ? coop_tactics::Gun::Sniper : kind == joaat("GROUP_RIFLE") ? coop_tactics::Gun::Rifle : coop_tactics::Gun::Other;
@@ -9640,18 +9657,43 @@ void run(void*) {
                     }
                 }
             }
-            const Vec3 at = clonePositions[0];
+            Vec3 at = clonePositions[0];
             split.carried.update(at.x, at.y, at.z, dt);
+            // In a vehicle the camera follows that, at the speed the engine gives it.
+            split.rideKnown = false;
+            if (riding && !same(carrier, c.actor) && hasEntityVelocity) {
+                const Vec3 body = A::GET_ENTITY_COORDS(carrier, true), goes = shvi::invoke<Vec3>(kGetEntityVelocity, carrier.lo, carrier.hi);
+                if (dispatched() && finite(body) && finite(goes) && dist_sq(body, at) < 20.0f * 20.0f) {
+                    const bool stays = same(carrier, split.ride);
+                    split.ride = carrier, split.rideKnown = true, split.rideGoes = goes;
+                    split.steps.sample({body.x, body.y, body.z}, {goes.x, goes.y, goes.z}, dt, stays);
+                    const auto from = split.seat.update({at.x, at.y, at.z}, {body.x, body.y, body.z}, dt, stays);
+                    at = {from.x, from.y, from.z};
+                }
+            }
+            if (!split.rideKnown) split.ride = {}, split.seat.leave();
             split.p1Carried.update(ppos.x, ppos.y, ppos.z, dt);
             split.p2 = split.camera.place({at.x, at.y, at.z}, riding, aiming, dt, wide, look.aspect,
                 [&](coop_split::Point3 from, coop_split::Point3 to) {
-                    return traversalNatives.probe ? probe_free(carrier, from, to, 1 | 16) : 1.0f;
+                    return traversalNatives.probe ? probe_free(carrier, from, to, riding && split.camera.speed > 4.0f ? 1 : 1 | 16) : 1.0f; // Posts and signs fly by.
                 });
             const Vec3 eye = A::GET_GAMEPLAY_CAM_COORD(), turn = A::GET_GAMEPLAY_CAM_ROT(2);
             const float lens = A::GET_GAMEPLAY_CAM_FOV();
             if (finite(eye) && finite(turn) && std::isfinite(lens)) {
                 const bool zooming = hasFreeAimCheck && A::IS_PLAYER_FREE_AIMING(A::GET_PLAYER_INDEX());
                 split.p1Wider = split.p1Lens.update(lens, zooming, across, look.aspect, dt);
+                if (split.live && finite(ppos) && hasPadValue) {
+                    // How P1's camera goes along with him, for P2's to do the same.
+                    const Vec3 off{eye.x - ppos.x, eye.y - ppos.y, eye.z - ppos.z};
+                    const float right = off.x * std::cos(turn.z / 57.2957795f) + off.y * std::sin(turn.z / 57.2957795f);
+                    const bool calm = !playerInVeh && dist_sq(eye, ppos) < 25.0f && !split.filming && !A::IS_PED_SHOOTING(player) &&
+                        std::fabs(A::GET_CONTROL_NORMAL(0, joaat("INPUT_LOOK_LR"))) < 0.03f && std::fabs(A::GET_CONTROL_NORMAL(0, joaat("INPUT_LOOK_UD"))) < 0.03f;
+                    split.sways.sample(coop_sway::gait(split.p1Carried.speed(), zooming), {off.z, right, turn.z, turn.x, turn.y}, calm, dt);
+                    if (split.liveMs > split.swaySaidMs + 60000) {
+                        split.swaySaidMs = split.liveMs;
+                        if (const auto words = split.sways.words(); !words.empty()) api->log(("story_probe: P1's camera while he " + words).c_str());
+                    }
+                }
                 split.p1 = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z, turn.x, coop_split::widen(lens, wide * split.p1Wider), look.aspect);
                 split.decoy = coop_split::View::from_angles({eye.x, eye.y, eye.z}, turn.z + kPi, 1.0f, 55.0f, look.aspect);
             }
@@ -10579,6 +10621,9 @@ void run(void*) {
             const bool seen = away < 1.0f || (to.x * eye.forward.x + to.y * eye.forward.y + to.z * eye.forward.z) / away > 0.62f;
             everyFrame.update(clones[0].actor, finite(ppos) ? std::sqrt(dist_sq(ppos, at)) : NAN, seen, tNow,
                               [&] { return walkSteps.ready("p2_every_frame", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); });
+            const LivePoses::Frame seenBy{clones[0].actor, player, at, {eye.position.x, eye.position.y, eye.position.z}, {eye.forward.x, eye.forward.y, eye.forward.z},
+                                          extra(Extra::LivePoses), coop_split::NextIsP2() ? 1 : 0, dt, tNow};
+            livePoses.update(seenBy, clones, [&] { return walkSteps.ready("live_poses", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); });
         }
         hitParts.update(extra(Extra::HitParts), player, clones, trial.active(), tNow, [&](const char* setting) { trial.begin(setting, tNow); },
                         [&](const char* words) { if (!clones.empty()) show_notice(clones[0], words, tNow); });
@@ -10608,6 +10653,12 @@ void run(void*) {
                 if (mine.study.driven() - mine.said < 25.0f) continue;
                 mine.said = mine.study.driven();
                 api->log((std::string("story_probe: side by side: ") + (who ? "P2" : "P1") + "'s driving: " + mine.study.words()).c_str());
+                if (who) {
+                    char line[240];
+                    std::snprintf(line, sizeof(line), "story_probe: P2's car and camera: its steps fit the frame before within %.0f mm and the same frame within %.0f mm (%d), so %.0f ahead; he sits %.0f mm off, at most %.0f; something behind the car %d times, %d frames closer for it",
+                                  split.steps.before() * 1000.0f, split.steps.within() * 1000.0f, split.steps.count(), split.steps.ahead(), split.seat.shake() * 1000.0f, split.seat.most() * 1000.0f, split.camera.room.times(), split.camera.room.held());
+                    api->log(line);
+                }
             }
             // P1 and P2 side by side, in numbers (coop_side_by_side.h).
             for (std::size_t who = 0; who < 2; ++who) {
@@ -12922,10 +12973,15 @@ void run(void*) {
                 }
                 // The picture is drawn after everything has moved one more step.
                 auto drawn = split.p2;
-                const float ahead = dt * split.carried.share();
-                drawn.position.x += split.carried.vx * ahead;
-                drawn.position.y += split.carried.vy * ahead;
-                drawn.position.z += split.carried.vz * ahead;
+                if (split.rideKnown) {
+                    const float ahead = dt * split.steps.ahead();
+                    drawn.position.x += split.rideGoes.x * ahead, drawn.position.y += split.rideGoes.y * ahead, drawn.position.z += split.rideGoes.z * ahead;
+                } else {
+                    const float ahead = dt * split.carried.share();
+                    drawn.position.x += split.carried.vx * ahead;
+                    drawn.position.y += split.carried.vy * ahead;
+                    drawn.position.z += split.carried.vz * ahead;
+                }
                 // While P1's camera makes its own film there is no map to copy, only a piece of the street.
                 coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap && !split.filming, {}, false, true, 0.0f, wholeP1, {}};
                 if (split.live) {

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "coop_feel.h"
+#include "coop_ride.h"
 #include "coop_scene.h"
 
 struct shvi_api;
@@ -221,6 +222,7 @@ struct FollowCamera {
     // The vehicle: its length and height, and how far its roof is above whoever sits in it. An ordinary car.
     static constexpr float kCarLength = 4.6f, kCarHeight = 1.45f, kCarRoof = 0.75f;
     float length = kCarLength, height = kCarHeight, roof = kCarRoof;
+    coop_ride::Room room; // How far back a wall lets it go.
     Point3 anchor{};
     bool placed = false;
 
@@ -300,14 +302,15 @@ struct FollowCamera {
         View view = View::from_angles(anchor, yaw + sidewards + extra.yaw + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + upwards + extra.pitch, kMinPitch, kMaxPitch),
                                       widen(std::clamp(fov + extra.lens, 10.0f, 110.0f), widening), aspect);
         const auto spot = [&](float back) {
-            return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
-                          anchor.y + view.right.y * shoulder - view.forward.y * back,
-                          anchor.z + view.right.z * shoulder - view.forward.z * back + extra.up};
+            return Point3{anchor.x + view.right.x * (shoulder + extra.side) - view.forward.x * back,
+                          anchor.y + view.right.y * (shoulder + extra.side) - view.forward.y * back,
+                          anchor.z + view.right.z * (shoulder + extra.side) - view.forward.z * back + extra.up};
         };
         // Pull in at once when a wall is behind, and ease back out afterwards.
         const float free = std::clamp(blocked(anchor, spot(reach + 0.25f)), 0.0f, 1.0f);
-        distance = free >= 1.0f ? reach : std::clamp((reach + 0.25f) * free - 0.25f, 0.35f, reach);
-        if (free < 1.0f) back = {distance, 0.0f};
+        const bool moving = vehicle && speed > 4.0f;
+        distance = room.update(reach, free, moving, dt);
+        if (free < 1.0f && !moving) back = {distance, 0.0f};
         view.position = spot(distance + (free >= 1.0f ? std::min(extra.back, 0.2f) : 0.0f)); // Within what was just found free.
         view.roll(extra.roll);
         return view;
