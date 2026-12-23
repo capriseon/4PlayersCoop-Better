@@ -1012,7 +1012,40 @@ float2 onward(bool second, float2 uv) {
         // swings, all of it goes along with that. Otherwise it came into view just now, and what is behind it goes on.
         const float2 swing = turned(second, uv), wide = swing * size;
         from = least < 30 ? nearly : dot(wide, wide) > 60 ? uv - swing : open;
+        // What came into view may have been behind somebody, and there he stands in the old picture: he would be there twice
+        // as soon as the camera swings around him. What is beside him goes on behind him instead, mirrored at his edge.
+        float there;
+        way(second, from, there);
+        [branch] if (least >= 30 && dot(wide, wide) > 60 && there < back * 0.6) {
+            const float2 along = float2(swing.x < 0 ? -1 : 1, 0);
+            float2 beside = from;
+            bool found = false;
+            [loop] for (int n = 1; n <= 14 && !found; ++n) {
+                [unroll] for (int side = -1; side <= 1; side += 2) {
+                    const float2 at = from + along * side * n * 0.012;
+                    if (found || at.x < 0 || at.x > 1) continue;
+                    way(second, at, there);
+                    if (there > back * 0.6) found = true, beside = at;
+                }
+            }
+            if (found) {
+                // Right at his edge, or the steps show as bands.
+                float2 inside = beside - along * sign(dot(beside - from, along)) * 0.012;
+                [unroll] for (int k = 0; k < 5; ++k) {
+                    const float2 middle = (inside + beside) * 0.5;
+                    way(second, middle, there);
+                    if (there > back * 0.6) beside = middle;
+                    else inside = middle;
+                }
+                beside += along * sign(dot(beside - from, along)) * 2 / size.x;
+                const float2 beyond = 2 * beside - from;
+                way(second, beyond, there);
+                from = beyond.x > 0 && beyond.x < 1 && there > back * 0.6 ? beyond : beside;
+            }
+        }
     }
+    // Past the edge of the old picture there is nothing. Its last column drawn out into stripes is worse than its mirror image.
+    from = 1 - abs(1 - abs(from));
     const float2 moved = uv - from, pixels = moved * size;
     if (dot(pixels, pixels) < 0.0025) return uv;
     [branch] if (dot(pixels, pixels) > 4 && (written(second, uv, size) || written(second, from, size))) return uv;
