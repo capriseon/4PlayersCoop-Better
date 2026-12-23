@@ -1,4 +1,4 @@
-Split screen NEO 5.0, for VODKA 0.9.0
+Split screen NEO 5.1, for VODKA 0.9.0
 ====================================
 
 Setup
