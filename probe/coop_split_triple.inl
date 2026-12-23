@@ -167,7 +167,8 @@ struct Scene {
 using IndexFn = UINT(WINAPI*)(IDXGISwapChain3*);
 IndexFn nextIndex = nullptr;
 void* indexAt = nullptr;
-std::uintptr_t hostFrom = 0, hostTo = 0;    // The overlay's code. It asks as well, in the middle of a Present.
+std::uintptr_t gameFrom = 0, gameTo = 0;    // VODKA's own code. The overlay and Windows ask as well, in the middle of a Present.
+std::atomic<bool> stuck{false};             // Two of them waited for each other.
 std::mutex turnMutex;                       // Held while a picture of ours goes up. Whoever asks for the next one waits.
 coop_triple::Turns turns;                   // Under turnMutex.
 IDXGISwapChain3* chain = nullptr;           // The game's. Only compared, or used within a moment of its last frame.
@@ -244,8 +245,17 @@ struct Clock {
 UINT WINAPI on_index(IDXGISwapChain3* self) {
     const auto from = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
     // Ours, and the overlay's, which comes with the overlay's own lock held.
-    if (GetCurrentThreadId() == threadId.load() || (from >= hostFrom && from < hostTo)) return nextIndex(self);
-    std::lock_guard lock(turnMutex);
+    // Windows asks as well, inside a Present and with its own lock held, which the thread of ours may be waiting for: that
+    // froze the game on 23 December. So only VODKA itself is made to wait, and nobody for ever.
+    if (GetCurrentThreadId() == threadId.load() || from < gameFrom || from >= gameTo) return nextIndex(self);
+    std::unique_lock lock(turnMutex, std::try_to_lock);
+    for (const auto since = GetTickCount64(); !lock;) {
+        Sleep(0);
+        if (lock.try_lock()) break;
+        if (GetTickCount64() - since < 400) continue;
+        stuck = true, showing = false;
+        return nextIndex(self);
+    }
     const UINT index = nextIndex(self);
     if (self == chain) turns.asked(index);
     return index;
@@ -319,21 +329,13 @@ DWORD WINAPI run(void*) {
     return 0;
 }
 
-bool attach(IDXGISwapChain3* on, std::uintptr_t caller) {
+bool attach(IDXGISwapChain3* on) {
     if (indexAt) return true;
-    if (!hostTo) {
-        // Which module the overlay is in: whatever calls present().
-        HMODULE module = nullptr;
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(caller), &module) && module) {
-            const auto base = reinterpret_cast<std::uintptr_t>(module);
-            const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-            const auto* head = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
-            hostFrom = base, hostTo = base + head->OptionalHeader.SizeOfImage;
-        }
-        if (!hostTo) {
-            refuse("the overlay is not known");
-            return false;
-        }
+    if (!gameTo) {
+        const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* head = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
+        gameFrom = base, gameTo = base + head->OptionalHeader.SizeOfImage;
     }
     constexpr int kIndexSlot = 36; // IDXGISwapChain3::GetCurrentBackBufferIndex.
     void* const at = (*reinterpret_cast<void***>(on))[kIndexSlot];
@@ -384,7 +386,7 @@ void put_away(Graphics& g) {
 }
 
 // A frame of the game's is about to be put together. Says whether it is one with three pictures to it.
-bool begin(Graphics& g, const shvi_present_info& info, std::uintptr_t caller, bool splitting) {
+bool begin(Graphics& g, const shvi_present_info& info, bool splitting) {
     auto* const on = static_cast<IDXGISwapChain3*>(info.swap_chain);
     const auto ms = clock_ms();
     const float since = lastFrameMs > 0.0 ? static_cast<float>(ms - lastFrameMs) : 0.0f;
@@ -397,7 +399,7 @@ bool begin(Graphics& g, const shvi_present_info& info, std::uintptr_t caller, bo
         }
         return false;
     }
-    if (!attach(on, caller)) return false;
+    if (!attach(on)) return false;
     bool sure;
     int missed;
     {
@@ -417,6 +419,10 @@ bool begin(Graphics& g, const shvi_present_info& info, std::uintptr_t caller, bo
         showing = false;
         if (++waitedFor == 900) log("split screen: FSR 3x is still waiting: the window's next picture was not asked for before %d frames", missed);
         if (waitedFor >= 3000) refuse("it is not known when the game draws to the window");
+        return false;
+    }
+    if (stuck.load()) {
+        refuse("two pictures waited for each other");
         return false;
     }
     if (failed.load() >= 3) {

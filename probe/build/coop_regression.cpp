@@ -3815,6 +3815,29 @@ void test_exclusive_driver_guard() {
         expect(way > 0.9f && way < 1.5f && d.safe(1500) && !d.safe(1530) && !d.ready(1700) && d.ready(1800), "A quick step of about a meter.");
         expect(coop_fight::given_back(20, true, false) == 20 && coop_fight::given_back(20, false, true) == 15 && coop_fight::given_back(1, false, true) == 1 &&
                !coop_fight::given_back(20, false, false) && !coop_fight::given_back(90, true, true) && !coop_fight::given_back(-5, true, true), "What a hit leaves behind.");
+        expect(coop_fight::given_back(20, false, true, true) == 20 && !coop_fight::given_back(90, false, true, true), "A parry gives all of it back.");
+        expect(coop_fight::parries(true, 1000, 1300) && !coop_fight::parries(true, 1000, 1500) && !coop_fight::parries(false, 1000, 1100) && !coop_fight::parries(true, 0, 100), "Only a guard that just went up parries.");
+        {
+            using namespace coop_aim;
+            const auto head = passes({0, 0, 0}, {0, 1, 0}, {0.1f, 10, 0});
+            expect(std::fabs(head.by - 0.1f) < 1e-4f && std::fabs(head.along - 10) < 1e-4f && passes({0, 0, 0}, {0, 1, 0}, {0, -3, 0}).along < 0, "How far the crosshair is beside something.");
+            expect(passes_body({0, 0, 1.6f}, {0, 1, 0}, {0.3f, 2, 1.0f}).by < 0.36f && passes_body({0, 0, 1.6f}, {0, 1, 0}, {0.9f, 2, 1.0f}).by > 0.8f, "And beside somebody, from head to foot.");
+        }
+        {
+            coop_dlss::Spans spans;
+            expect(spans.between(3, 5, 5) == 2.0f, "Nothing known: just the number of frames.");
+            for (std::uint64_t f = 1; f < 60; ++f) spans.note(f, f & 1 ? 0.050f : 0.025f); // P1's frames take twice as long.
+            expect(std::fabs(spans.between(41, 43, 43) - 1.5f) < 1e-4f && std::fabs(spans.between(42, 44, 44) - 3.0f) < 1e-4f, "In the length of the frame it was measured in.");
+            expect(std::fabs(spans.between(43, 44, 43) - 0.5f) < 1e-4f && std::fabs(spans.between(44, 45, 44) - 2.0f) < 1e-4f, "And on to the next one.");
+            expect(spans.between(1, 3, 3) == 2.0f && spans.between(58, 60, 58) == 2.0f, "Long gone, or not there yet.");
+            // A car at 20 m/s stays where it is drawn, whoever's frame it is.
+            float worst = 0;
+            for (std::uint64_t f = 40; f < 58; ++f) {
+                const float moved = 20 * (f & 1 ? 0.050f : 0.025f); // What the game measures in frame f.
+                worst = std::max(worst, std::fabs(moved * spans.between(f - 2, f, f) - 20 * 0.075f));
+            }
+            expect(worst < 1e-3f, "No jumping forwards and back.");
+        }
         coop_fight::FlagWatch flags;
         expect(!flags.look([](int) { return false; }, 100) && flags.look([](int f) { return f == 4; }, 200) && flags.mask() == 4u && flags.look([](int) { return false; }, 500) &&
                flags.before() == 4u && flags.lasted() == 300, "Melee flags, as they change.");

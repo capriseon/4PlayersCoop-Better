@@ -166,7 +166,7 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 | Aim / fire at the cursor | Right / left mouse button |
 | Punch, or hit with a melee weapon | Left mouse button with fists (1) or a melee weapon (8). One click is one punch |
 | Dodge | Space in a fist fight, to the side you hold. Without a direction he steps back. A hit in that moment does nothing |
-| Block | Hold the right mouse button with empty hands in a fist fight. Hits do much less |
+| Block | Empty hands: hold the right mouse button and Space. Hits do much less. Space pressed right before a hit is a parry: it does nothing to P2 and the other one stumbles |
 | Mark an enemy for the team | Middle mouse button on them. Again removes the mark |
 | Take a downed enemy's gun, or one P1 dropped | E next to it |
 | Get a copy of the gun in P1's hands | E right next to P1, if you do not have that gun |

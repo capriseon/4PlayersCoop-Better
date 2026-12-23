@@ -89,7 +89,7 @@ struct Constants {
 static_assert(sizeof(Constants) == 52 * 4);
 
 inline Constants constants(const Eye& now, const Eye& same, const Eye& other, float width, float height,
-                           float scaleX, float scaleY, int steps, bool cut = false) {
+                           float scaleX, float scaleY, float steps, bool cut = false) {
     Constants c{};
     c.sameFromNow = carry(now, same);
     c.otherFromNow = carry(now, other);
@@ -99,7 +99,7 @@ inline Constants constants(const Eye& now, const Eye& same, const Eye& other, fl
     c.before[0] = f(same.sx), c.before[1] = f(same.sy), c.before[2] = f(other.sx), c.before[3] = f(other.sy);
     c.size[0] = width, c.size[1] = height;
     c.scale[0] = scaleX, c.scale[1] = scaleY;
-    c.steps = static_cast<float>(steps);
+    c.steps = steps;
     c.cut = cut ? 1.0f : 0.0f;
     return c;
 }
@@ -318,6 +318,34 @@ private:
     std::array<Seen, 2> last_{};
     std::optional<Eye> last_frame_;
     std::uint64_t frame_ = 0;
+};
+
+// How long the last frames were. The two players' frames take turns and are not equally long, and what moves by itself
+// goes further in a long one: taken for equal, a car jumps forwards and back in both halves, by a third of a metre at
+// 100 km/h. In here everything is counted in the length of the frame it was measured in.
+class Spans {
+public:
+    void note(std::uint64_t frame, float seconds) { at_[frame % at_.size()] = {frame, seconds}; }
+    // The time from after `from` until the end of `to`, in lengths of the frame `unit`. Just the number of frames when it is not known.
+    float between(std::uint64_t from, std::uint64_t to, std::uint64_t unit) const {
+        const float plain = static_cast<float>(to - from), one = of(unit);
+        if (to <= from || to - from > 8 || !(one > 0.0f)) return plain;
+        float sum = 0.0f;
+        for (auto f = from + 1; f <= to; ++f) {
+            const float s = of(f);
+            if (!(s > 0.0f)) return plain;
+            sum += s;
+        }
+        return std::clamp(sum / one, plain * 0.4f, plain * 2.5f);
+    }
+
+private:
+    float of(std::uint64_t frame) const {
+        const auto& s = at_[frame % at_.size()];
+        return s.frame == frame && s.seconds > 0.002f && s.seconds < 0.15f ? s.seconds : 0.0f;
+    }
+    struct Span { std::uint64_t frame = 0; float seconds = 0.0f; };
+    std::array<Span, 32> at_{};
 };
 
 } // namespace coop_dlss

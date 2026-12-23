@@ -140,6 +140,7 @@ struct Old {
 // All of it is used under VODKA's own DLSS lock, and this one as well.
 std::mutex sharpMutex;
 Views views;
+coop_dlss::Spans spans; // Under sharpMutex.
 History history;
 Teller teller;
 std::vector<Twin> twins;
@@ -532,6 +533,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
             drawn.push_back({player, *which, {left[0].frame, left[1].frame}, {left[0].eye, left[1].eye}, {{{left[0].used[0], left[0].used[1]}, {left[1].used[0], left[1].used[1]}}}});
         }
     }
+    // How far his last picture is back, in lengths of this frame.
+    const float back = which && *which > static_cast<std::uint64_t>(step.steps) ? spans.between(*which - static_cast<std::uint64_t>(step.steps), *which, *which) : static_cast<float>(step.steps);
     auto& flow = fsr::flows[static_cast<std::size_t>(player)];
     const bool flowing = fsr::wanted.load() && list->GetType() == D3D12_COMMAND_LIST_TYPE_DIRECT && fit_flow(flow, asked.told);
     if (flowing) {
@@ -543,9 +546,9 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     if (!step.reset) {
         record_motion(list, asked.depth, asked.told,
                       constants(*eye, step.same, own ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
-                                asked.scaleX, asked.scaleY, step.steps, asked.engineReset != 0), keep ? mine.kept.get() : nullptr, flowing ? &flow : nullptr);
+                                asked.scaleX, asked.scaleY, back, asked.engineReset != 0), keep ? mine.kept.get() : nullptr, flowing ? &flow : nullptr);
         map.set("MotionVectors", motion.get());
-        if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * static_cast<float>(step.steps));
+        if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * back);
     }
     // The engine asks for a new start whenever the view jumps, which is now every frame.
     map.set("Reset", reset ? 1 : 0);
@@ -632,6 +635,7 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
         }
         if (const auto way = onward(now.eyes[p], *from, *to, static_cast<int>(show - now.of[p]))) {
             out[p] = *way;
+            out[p].frames = spans.between(now.of[p], show, now.of[p]);
             out[p].used[0] = now.used[p][0], out[p].used[1] = now.used[p][1];
             ++smoothCounts.given;
         } else {
@@ -647,8 +651,20 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
         smoothCounts = {};
     }
 }
-void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own) {
+void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own, float seconds) {
     std::lock_guard lock(sharpMutex);
+    spans.note(frame, seconds);
+    // How unequal the two players' frames are: that is what made cars twitch.
+    static double sum[2]{}, jump = 0.0;
+    static float before = 0.0f;
+    static int count = 0, lines = 0;
+    if (seconds > 0.002f && seconds < 0.15f) {
+        sum[frame & 1] += seconds, jump += before > 0.0f ? std::fabs(seconds - before) : 0.0, before = seconds;
+        if (++count >= 1500) {
+            if (lines++ < 30) log("split screen: frame lengths: P1's %.1f ms, P2's %.1f ms, from one to the next %.1f ms different", sum[0] / (count / 2) * 1000.0, sum[1] / (count / 2) * 1000.0, jump / count * 1000.0);
+            sum[0] = sum[1] = jump = 0.0, count = 0;
+        }
+    }
     cameras.add(frame, p1, p2, own);
     camerasTo = frame;
 }

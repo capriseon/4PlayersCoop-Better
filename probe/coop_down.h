@@ -9,7 +9,7 @@
 namespace coop_down {
 
 inline constexpr float kLow = 0.22f, kMost = 0.50f, kHigh = 0.5f; // Of his health: when he falls at the latest, at the earliest, and what he gets up with.
-inline constexpr float kReach = 2.2f, kFar = 120.0f;              // Metres. From further off nobody makes it in time.
+inline constexpr float kReach = 3.6f, kFar = 120.0f;              // Metres. From further off nobody makes it in time.
 inline constexpr std::uint64_t kWaitMs = 30000, kHelpMs = 2500, kSafeMs = 2500, kAgainMs = 12000, kRecentMs = 3000;
 
 class Fall {

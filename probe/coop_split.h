@@ -604,6 +604,7 @@ struct FrameInput {
     float sharpness = 0.0f;
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
     bool holdP2 = false;  // P1 has the weapon wheel open: P2 keeps his last picture without it.
+    float seconds = 0.0f; // How long the game says this frame is.
     float p1Dot = 0.0f;   // How far around the middle P1's crosshair is looked for in P2's picture, in pixels at 1080.
     std::vector<Item> overlay;
     float p1Lens = 1.0f;  // How much wider than the game P1's view is, on top of what the layout asks for.
@@ -671,6 +672,9 @@ void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);
 bool HasFsrHalves(); // It has started. Until then the halves need the other way.
+bool WatchNeural(Log log); // Looks for DLSS 5. False while it is not loaded.
+void OwnNeural(bool on);   // DLSS 5 remembers each player's picture by itself.
+bool HasOwnNeural();
 void FsrThree(bool on); // 3x instead of 2x. It goes back by itself where that does not work out.
 bool HasFsrThree();
 // Things keep their detail further out, for both, while the screen is split.

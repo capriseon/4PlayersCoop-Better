@@ -70,6 +70,7 @@ void log(const char* format, Args... args) {
 }
 
 std::mutex stateMutex; // Guards everything down to the hooks.
+std::atomic<float> tickSeconds{0.0f};
 FrameInput shared;
 std::string failure;
 bool swapAsked = false;
@@ -86,7 +87,7 @@ namespace sharp {
 void built_for_p2(const View& view);
 extern std::atomic<bool> smooth;
 void onwards(int eye, std::array<coop_dlss::Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept);
-void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own);
+void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own, float seconds);
 }
 struct Graphics;
 // FSR's frame generation, once per player (coop_split_fsr.inl).
@@ -635,7 +636,7 @@ void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted
     if (!usable(p2)) return;
     const auto one = from_engine_input(p1);
     const auto two = eye_from({p2.right, p2.up, {-p2.forward.x, -p2.forward.y, -p2.forward.z}, p2.position}, p2.fov);
-    if (one && two) sharp::note_cameras(plan->frame, *one, *two, own);
+    if (one && two) sharp::note_cameras(plan->frame, *one, *two, own, tickSeconds.load());
 }
 
 void on_apply_view(void* owner, const EngineCameraInput* input) {
@@ -1637,7 +1638,6 @@ void present_extra(const shvi_present_info* info, int which) {
 }
 
 void present(const shvi_present_info* info, void*) {
-    const auto caller = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
     if (const int which = triple::extra()) {
         present_extra(info, which);
         return;
@@ -1861,7 +1861,7 @@ void present(const shvi_present_info* info, void*) {
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
     const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
-    const bool three = triple::begin(g, *info, caller, both && fsr::wanted.load() && fsr::ready.load());
+    const bool three = triple::begin(g, *info, both && fsr::wanted.load() && fsr::ready.load());
     if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
     auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
@@ -2024,6 +2024,7 @@ void present(const shvi_present_info* info, void*) {
 }
 
 #include "coop_split_dlss.inl"
+#include "coop_split_neural.inl"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "coop_split_fsr.inl"
@@ -2067,6 +2068,7 @@ bool Start(const void* api, Log logger, std::string& why) {
 
 void Publish(FrameInput input) {
     std::lock_guard lock(stateMutex);
+    tickSeconds = input.seconds;
     shared = std::move(input);
     publishedAt = GetTickCount64();
 }
@@ -2268,6 +2270,12 @@ void FsrHalves(bool on) {
 bool HasFsrHalves() { return fsr::wanted.load() && fsr::ready.load(); }
 
 void FsrThree(bool on) { triple::wanted = on; }
+bool WatchNeural(Log out) {
+    if (out && !logLine) logLine = out;
+    return neural::attach();
+}
+void OwnNeural(bool on) { neural::wanted = on; }
+bool HasOwnNeural() { return neural::showing.load(); }
 bool HasFsrThree() { return triple::showing.load(); }
 
 void OwnPast(bool on) { past::wanted = on; }
@@ -2381,6 +2389,10 @@ void Shutdown() {
     if (host) {
         Release();
         remove_hooks();
+    }
+    if (neural::attached) {
+        neural::detach();
+        wait_for_hooks();
     }
     if (sharp::attached) {
         sharp::wanted = sharp::stopWarp = false;
