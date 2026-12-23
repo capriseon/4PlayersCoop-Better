@@ -164,4 +164,10 @@ inline Order order(bool bad, bool threatens, bool runs, bool armed, float away, 
     return armed && closeMs > 4000 ? Order::Shoot : Order::Hold;
 }
 
+// An officer who is aimed by hand: how long until his next shot, how far off it goes, and what it takes. Six of them bring
+// P2 down in about half a minute in the open, so there is time to get behind something.
+inline constexpr int kShotHurts = 7;
+inline constexpr std::uint64_t next_shot(int luck) { return 550u + static_cast<std::uint64_t>(luck % 900); }
+inline constexpr float spread(float away) { return 0.30f + away * 0.028f; }
+
 } // namespace coop_crime

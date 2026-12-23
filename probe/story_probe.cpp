@@ -7259,7 +7259,7 @@ void run(void*) {
     crimes.natives = {has("VI_RAISE_PLAYER_WANTED_LEVEL"), hasWantedLevel, has("TASK_FLEE_PED"), hasFleeing, hasPedInCombat, hasCombatPed, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("GET_PED_RELATIONSHIP_GROUP_HASH"),
                       has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed, has("SET_POLICE_IGNORE_PLAYER"),
                       has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"), has("IS_PED_SHOOTING"), has("CLEAR_PLAYER_WANTED_LEVEL"), has("TASK_GO_TO_ENTITY"), has("TASK_TURN_PED_TO_FACE_ENTITY"),
-                      has("GET_ENTITY_SPEED"), has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY")};
+                      has("GET_ENTITY_SPEED"), has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY"), has("TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD"), has("SHOOT_SINGLE_BULLET_BETWEEN_COORDS")};
     presence.load(coopIni);
     presence.natives.leave = has("TASK_LEAVE_VEHICLE") && has("GET_ENTITY_SPEED"), presence.natives.seat = has("GET_PED_IN_VEHICLE_SEAT");
     if (presence.steps.crashed(lastTrial)) set_status("Drivers minding P2's gun was new when the game closed, so that part is now off");

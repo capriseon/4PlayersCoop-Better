@@ -1637,7 +1637,6 @@ void present_extra(const shvi_present_info* info, int which) {
 }
 
 void present(const shvi_present_info* info, void*) {
-    const auto caller = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
     if (const int which = triple::extra()) {
         present_extra(info, which);
         return;
@@ -1861,7 +1860,7 @@ void present(const shvi_present_info* info, void*) {
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
     const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
-    const bool three = triple::begin(g, *info, caller, both && fsr::wanted.load() && fsr::ready.load());
+    const bool three = triple::begin(g, *info, both && fsr::wanted.load() && fsr::ready.load());
     if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
     auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);

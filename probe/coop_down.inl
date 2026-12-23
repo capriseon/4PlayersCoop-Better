@@ -81,7 +81,13 @@ public:
             if (health <= 0) return;
             A::SET_ENTITY_MAX_HEALTH(p2, most + g_floor.kDeep);
             A::SET_ENTITY_HEALTH(p2, health + g_floor.kDeep, Ref{}, false, false);
-            if (A::GET_ENTITY_HEALTH(p2) == health + g_floor.kDeep) {
+            const int got = A::GET_ENTITY_HEALTH(p2), roof = A::GET_ENTITY_MAX_HEALTH(p2, false);
+            if (failed_ == 0 && got != health + g_floor.kDeep) {
+                char line[160];
+                std::snprintf(line, sizeof(line), "story_probe: down: asked for %d of %d, and the game says %d of %d", health + g_floor.kDeep, most + g_floor.kDeep, got, roof);
+                shvi::api()->log(line);
+            }
+            if (got == health + g_floor.kDeep) {
                 g_floor.who = p2;
                 say(1, "has a floor under his health", health, 0.0f);
             } else {

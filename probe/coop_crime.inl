@@ -3,7 +3,7 @@ class Crimes {
 public:
     struct Natives {
         bool stars = false, level = false, flee = false, fleeing = false, combat = false, fight = false, sight = false, groups = false, drawable = false, dead = false, mission = false, armed = false, human = false,
-             ignore = false, block = false, shooting = false, clear = false, go = false, turn = false, speed = false, hurtBy = false;
+             ignore = false, block = false, shooting = false, clear = false, go = false, turn = false, speed = false, hurtBy = false, aimWalk = false, bullet = false;
         bool ready() const { return flee && fleeing && combat && groups && drawable && dead; }
     } natives;
     FirstSteps steps;
@@ -69,6 +69,7 @@ public:
             car_ = {};
         }
         p1Shot_ = p1Shot_ || (natives.shooting && A::IS_PED_SHOOTING(f.player)); // For a frame or two, so in every one.
+        if (f.wanted > 0) shoot_by_hand(f);
         if (f.now < nextMs_) return;
         nextMs_ = f.now + 250;
         run_over(f, clones, begin);
@@ -276,7 +277,49 @@ private:
         Ref who;
         std::uint64_t toldMs = 0, closeMs = 0; // When he got his order, and since when he is close.
         std::optional<coop_crime::Order> order;
+        std::uint64_t fightMs = 0, aimMs = 0, fireMs = 0; // When he was told to shoot, and what is done by hand since.
+        bool byHand = false;
     };
+    // While P1 is wanted as well, the game turns every officer back to him, whatever he is told: on 23 December fifty stood
+    // two to five metres from P2 for minutes and never touched him. Aiming and shooting at a place is no fight to the game,
+    // and nobody takes that away from them.
+    void shoot_by_hand(const Frame& f) {
+        if (!natives.aimWalk || !natives.bullet || f.down) return;
+        const Ref p2 = f.p2->actor;
+        const Vec3 body = A::GET_ENTITY_COORDS(p2, true);
+        if (!finite(body)) return;
+        int busy = 0;
+        for (auto& s : sent_) {
+            if (s.order != coop_crime::Order::Shoot || !s.fightMs || !loaded(s.who) || A::IS_ENTITY_DEAD(s.who) || valid(A::GET_VEHICLE_PED_IS_USING(s.who, false))) continue;
+            if (!s.byHand) {
+                if (A::IS_PED_IN_COMBAT(s.who, p2)) { s.fightMs = f.now; continue; }
+                if (f.now - s.fightMs < 1400) continue;
+                s.byHand = true;
+                if (handLines_++ < 8) say("the game keeps an officer on P1, so he is aimed at P2 by hand");
+            }
+            if (++busy > 6) break;
+            const Vec3 at = A::GET_ENTITY_COORDS(s.who, true);
+            if (!finite(at)) continue;
+            const float away = std::sqrt(dist_sq(at, body));
+            const Vec3 chest{body.x, body.y, body.z + 0.25f};
+            const bool sees = away < 60.0f && A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(s.who, p2, true, true);
+            if (f.now - s.aimMs > 900) {
+                s.aimMs = f.now;
+                const bool closer = away > 16.0f || !sees;
+                A::TASK_GO_TO_COORD_WHILE_AIMING_AT_COORD(s.who, closer ? body : at, chest, closer ? 2.0f : 0.0f, 0.5f, 0, 0, 0, Ref{});
+                if (!s.fireMs) s.fireMs = f.now + 900; // The gun has to come up first.
+            }
+            if (!sees || !s.fireMs || f.now < s.fireMs) continue;
+            s.fireMs = f.now + coop_crime::next_shot(std::rand());
+            const auto held = real_weapon(s.who, true);
+            const float wide = coop_crime::spread(away);
+            const auto off = [&] { return wide * (static_cast<float>(std::rand() % 2001) / 1000.0f - 1.0f); };
+            const float len = std::max(away, 0.6f), start = std::min(0.7f, len * 0.3f);
+            const Vec3 from{at.x + (body.x - at.x) / len * start, at.y + (body.y - at.y) / len * start, at.z + 0.45f};
+            const Vec3 to{chest.x + (body.x - at.x) / len + off(), chest.y + (body.y - at.y) / len + off(), chest.z + off() * 0.7f};
+            A::SHOOT_SINGLE_BULLET_BETWEEN_COORDS(from, to, coop_crime::kShotHurts, true, is_firearm_weapon(held) ? held : joaat("WEAPON_PISTOL"), s.who, false, 250.0f, false);
+        }
+    }
     void let_go(const Sent& s) const {
         if (natives.block && valid(s.who) && A::DOES_ENTITY_EXIST(s.who)) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(s.who, false);
     }
@@ -323,7 +366,8 @@ private:
             const float away = finite(at) ? std::sqrt(dist_sq(at, f.at)) : 1e9f;
             if (away > 70.0f || std::any_of(sent_.begin(), sent_.end(), [&](const Sent& s) { return same(s.who, p); })) continue;
             // When they want both, everybody takes the one who is closer.
-            if (blame_.p1() && finite(other) && dist_sq(at, other) < away * away) continue;
+            // P2 gets some of them in any case.
+            if (blame_.p1() && finite(other) && sent_.size() >= 4 && dist_sq(at, other) < away * away) continue;
             if (valid(A::GET_VEHICLE_PED_IS_USING(p, false)) && (away > 30.0f || (!bad && !threatens && !runs))) continue; // He is still on his way.
             if (away > 12.0f && !told && (asked++ >= 4 || !A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(p, p2, true, true))) continue;
             sent_.push_back({p});
@@ -337,6 +381,9 @@ private:
         if (!s.order && natives.block) A::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(s.who, true);
         if (s.order != order && sentTold_++ < 24) say(order == Order::Shoot ? "an officer near P2 goes after him" : order == Order::Come ? "an officer comes to look for P2" : "an officer keeps P2 there");
         s.order = order, s.toldMs = f.now;
+        if (order != Order::Shoot) s.fightMs = 0, s.byHand = false;
+        else if (!s.fightMs) s.fightMs = f.now;
+        if (s.byHand) return;
         if (order == Order::Shoot) A::TASK_COMBAT_PED(s.who, p2, 0, 0, 0, 0);
         else if (order == Order::Come) A::TASK_GO_TO_ENTITY(s.who, p2, -1, 2.0f, 8.0f);
         else A::TASK_TURN_PED_TO_FACE_ENTITY(s.who, p2, 4000, 0.0f, 0.0f, 0.0f);
@@ -354,6 +401,6 @@ private:
     std::uint64_t takingMs_ = 0, robbedMs_ = 0, shotMs_ = 0, struckMs_ = 0, nextMs_ = 0, askMs_ = 0, policeMs_ = 0, reportedMs_ = 0, seenMs_ = 0, didMs_ = 0, ignoreMs_ = 0;
     std::size_t goods_ = 0;
     bool p1Shot_ = false;
-    int asked_ = 0, level_ = 0, lines_ = 0, fled_ = 0, sentTold_ = 0;
+    int asked_ = 0, level_ = 0, lines_ = 0, fled_ = 0, sentTold_ = 0, handLines_ = 0;
     std::array<int, coop_crime::kKinds> toldKinds_{};
 };

@@ -22,14 +22,15 @@ inline Gait gait(float speed, bool aiming) {
 
 // How far to each side of the middle: metres up and sideways, degrees.
 struct Sway { float up = 0, side = 0, yaw = 0, pitch = 0, roll = 0; };
-// Until P1 has shown it. From a clip of him running straight ahead, 23 December.
+// Until P1 has shown it. Walking is what his log of 23 December says: the camera itself moves, up and to the side, and it
+// hardly turns. The others follow from that.
 inline constexpr std::array<Sway, 6> kUsual{{
-    {0.003f, 0.003f, 0.03f, 0.03f, 0.02f}, {0.011f, 0.010f, 0.06f, 0.05f, 0.05f}, {0.018f, 0.015f, 0.08f, 0.07f, 0.09f},
-    {0.028f, 0.020f, 0.12f, 0.14f, 0.24f}, {0.003f, 0.004f, 0.05f, 0.05f, 0.03f}, {0.009f, 0.011f, 0.08f, 0.07f, 0.09f}}};
+    {0.003f, 0.003f, 0.02f, 0.02f, 0.02f}, {0.031f, 0.044f, 0.03f, 0.03f, 0.03f}, {0.040f, 0.050f, 0.05f, 0.05f, 0.06f},
+    {0.050f, 0.055f, 0.08f, 0.09f, 0.14f}, {0.004f, 0.005f, 0.03f, 0.03f, 0.03f}, {0.018f, 0.026f, 0.04f, 0.04f, 0.05f}}};
 
 class Learner {
 public:
-    static constexpr int kEnough = 180;
+    static constexpr int kEnough = 60;
     // Where P1's camera is, seen from him, and which way it looks. `calm`: nobody turns it by hand, and nothing hits him.
     void sample(Gait how, Sway now, bool calm, float dt) {
         const std::array<float, 5> v{now.up, now.side, now.yaw, now.pitch, now.roll};
