@@ -42,8 +42,10 @@ constexpr Voice voice(coop_feel::Gun gun) {
 }
 
 // One shot, from -1 to 1. `take` changes the noise a little, so that two in a row are never the same.
-inline std::vector<float> make(coop_feel::Gun gun, unsigned take) {
-    const auto v = voice(gun);
+// `whole`: with the crack that the game plays itself when P1 is near.
+inline std::vector<float> make(coop_feel::Gun gun, unsigned take, bool whole = false) {
+    auto v = voice(gun);
+    if (whole) v.crack *= 3.2f, v.crackS *= 2.4f, v.body *= 1.35f, v.tail *= 1.5f;
     std::vector<float> out(static_cast<std::size_t>(v.length * kRate));
     std::uint32_t seed = 0x9E3779B9u * (take + 1) ^ (static_cast<std::uint32_t>(gun) * 7919u + 17u);
     const auto noise = [&] {
@@ -79,16 +81,19 @@ public:
     // Every sound there is, made beforehand.
     void prepare() {
         for (std::size_t g = 0; g < shots_.size(); ++g)
-            for (unsigned take = 0; take < kTakes; ++take) shots_[g][take] = make(static_cast<coop_feel::Gun>(g), take);
+            for (unsigned take = 0; take < kTakes; ++take) {
+                shots_[g][take] = make(static_cast<coop_feel::Gun>(g), take);
+                whole_[g][take] = make(static_cast<coop_feel::Gun>(g), take + kTakes, true);
+            }
         ready_ = true;
     }
     bool ready() const { return ready_.load(); }
     // `pan` from -1, left, to 1, right.
-    void add(coop_feel::Gun gun, float loud, float pan) {
+    void add(coop_feel::Gun gun, float loud, float pan, bool whole = false) {
         if (!ready_.load() || !(loud > 0.0f)) return;
         const auto write = written_.load(std::memory_order_relaxed);
         if (write - read_.load(std::memory_order_acquire) >= queue_.size()) return;
-        queue_[write % queue_.size()] = {&shots_[static_cast<std::size_t>(gun)][take_++ % kTakes], 0, std::min(loud, 2.0f), std::clamp(pan, -1.0f, 1.0f)};
+        queue_[write % queue_.size()] = {&(whole ? whole_ : shots_)[static_cast<std::size_t>(gun)][take_++ % kTakes], 0, std::min(loud, 2.0f), std::clamp(pan, -1.0f, 1.0f)};
         written_.store(write + 1, std::memory_order_release);
     }
     // Adds to `out`, `channels` numbers for every moment. True while something still sounds.
@@ -129,7 +134,7 @@ private:
         std::size_t at = 0;
         float loud = 0.0f, pan = 0.0f;
     };
-    std::array<std::array<std::vector<float>, kTakes>, 6> shots_{};
+    std::array<std::array<std::vector<float>, kTakes>, 6> shots_{}, whole_{};
     std::array<Playing, kVoices> playing_{};
     std::array<Playing, 16> queue_{};
     std::atomic<std::size_t> written_{0}, read_{0};

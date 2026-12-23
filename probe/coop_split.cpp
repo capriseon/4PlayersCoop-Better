@@ -14,6 +14,7 @@
 #include "coop_past.h"
 #include "coop_quality.h"
 #include "coop_boom.h"
+#include "coop_ears.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -316,6 +317,12 @@ namespace far_detail {
 void expect(bool p2, const PackedPosition& at);
 void done();
 }
+namespace ears { // The game's ears (coop_split_ears.inl). `scene.mutex` is held.
+void home(const PackedPosition& mine);
+void rest();
+void placed(const PackedPosition& theirs, const PackedPosition& mine);
+void turn(bool p2);
+}
 
 // Gives P1's place back a set time after P2's frame was built, for the ways that ask for one.
 struct Keeper {
@@ -369,6 +376,7 @@ void on_publish_scene(const EngineCameraInput* input) {
     if (!input || !from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva) || (mode == coop_scene::Mode::Off && !seeEveryone.load()) ||
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
         if (std::lock_guard lock(scene.mutex); scene.placedFor) restore_scene();
+        ears::rest();
         nextPublishScene(input);
         return;
     }
@@ -405,6 +413,8 @@ void on_publish_scene(const EngineCameraInput* input) {
     if (!(frame & 1) || !usable(view) || !(scene.copies.found() || scene.copies.searched())) {
         nextPublishScene(&mine);
         scene.copies.learn(scene.data, input->pose.position, plain_memory);
+        ears::home(input->pose.position);
+        ears::turn(false);
         return;
     }
     scene.view = view;
@@ -423,6 +433,8 @@ void on_publish_scene(const EngineCameraInput* input) {
     }
     nextPublishScene(&adjusted);
     scene.copies.move(input->pose.position, scene.p2);
+    ears::placed(scene.p2, input->pose.position);
+    ears::turn(true);
     scene.placedFor = frame;
     scenePlaced = true;
 }
@@ -498,6 +510,7 @@ void on_build_frame() {
             EngineCameraInput back = scene.p1;
             back.pose.position = scene.p2;
             nextPublishScene(&back);
+            ears::placed(scene.p2, scene.p1.pose.position);
         }
         const double hold = coop_scene::hold_ms(mode, scene.usual, scene.last);
         if (mode == coop_scene::Mode::Off || !scene.copies.found() || (hold > 0.0 && !keeper.after(frame, hold))) restore_scene();
@@ -1525,6 +1538,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
 #include "coop_split_boom.inl"
+#include "coop_split_ears.inl"
 
 void present(const shvi_present_info* info, void*) {
     ++session.present;
@@ -2184,6 +2198,24 @@ bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
     boom::mixer.add(gun, loud, pan);
     return true;
 }
+bool ShotBesideP2(coop_feel::Gun gun, float loud, float pan, bool close) {
+    if (!(loud > 0.0f) || !boom::start()) return false;
+    boom::mixer.add(gun, loud, pan, close);
+    return true;
+}
+SoundNews SteadySound(bool on, bool calm, const std::string& known) {
+    static bool told = false;
+    SoundNews out;
+    if (!on) {
+        if (ears::wanted.exchange(false)) ears::stop(), told = false;
+        return out;
+    }
+    if (!ears::wanted.exchange(true)) ears::start(coop_ears::parse(known));
+    ears::calm = calm && !ears::done.load() && status.load() == Status::Live && alternate.load() && sceneMode.load() != static_cast<int>(coop_scene::Mode::Off);
+    out.toast = ears::news.exchange(nullptr);
+    if (ears::done.load() && !std::exchange(told, true)) out.outcome = ears::outcome, out.found = coop_ears::words(ears::result);
+    return out;
+}
 void OwnLighting(bool on) {
     on = on && lightShouldBeAfresh.load();
     static std::mutex mutex;
@@ -2215,6 +2247,8 @@ void Stop() {
     engage(false);
     alternate = false;
     showDecoy = false;
+    ears::rest();
+    ears::calm = false;
     if (status.load() != Status::Failed) status = Status::Idle;
 }
 
@@ -2242,6 +2276,7 @@ void Release() {
 
 void Shutdown() {
     coop_watch::stop();
+    ears::stop(); // Before the way in that it shares goes.
     if (host) {
         Release();
         remove_hooks();
