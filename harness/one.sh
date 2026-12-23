@@ -15,7 +15,7 @@ case $1 in
   walk) SIM=simact.cpp bash mksplit.sh $S /tmp/sa.exe; mkdir -p /tmp/par/q; cd /tmp/par/q; V=p timeout 120 bash $H/runs.sh /tmp/sa.exe | grep -E "FAIL|ALL OK|exit [^0]";;
   *) bash $1.sh 2>&1 | grep -E "FAIL|ALL OK|NO DEVICE|error:|exit [^0]|told anything|FAILED";;
 esac
-} > /tmp/result.txt 2>&1
+} 2>&1 | grep -v "^ALSA lib" > /tmp/result.txt
 cat /tmp/result.txt
 # One failure is known: hair way 2 moves the sound, and nobody uses it.
 bad=$(grep -E "FAIL|NO DEVICE|error:|exit [1-9]" /tmp/result.txt | grep -vE "way 2: sound wanders|^FAILED 1 *$" | { [ "$1" = bstw ] && grep -v "^exit 1$" || cat; })
