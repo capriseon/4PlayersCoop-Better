@@ -16,6 +16,17 @@ $logs = Join-Path $coop 'logs'
 if (-not (Test-Path -LiteralPath $vodka -PathType Leaf)) {
     throw "vodka.exe is not here. Put Play-NEO.cmd and the 'coop' folder into your VODKA 0.9.0 folder, next to vodka.exe."
 }
+# The mod is made for 0.9.0. An older one starts too, but looks worse, and its logs say nothing about the new one.
+$text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($vodka))
+$made = [regex]::Match($text, 'VODKA-BUILD-ID:[0-9a-f]+-(\d{8})').Groups[1].Value
+$text = $null
+if ($made -and [int]$made -lt 20261222) {
+    Write-Host ''
+    Write-Host "WRONG FOLDER: this one has an older VODKA, made on $($made.Substring(0, 4))-$($made.Substring(4, 2))-$($made.Substring(6, 2))." -ForegroundColor Yellow
+    Write-Host "  $root" -ForegroundColor Yellow
+    Write-Host 'Unzip the mod into your VODKA 0.9.0 folder instead and start Play-NEO.cmd there.' -ForegroundColor Yellow
+    if ((Read-Host 'Type yes to play with the old one anyway, or just press Enter to stop') -ne 'yes') { throw 'Stopped. Nothing was changed.' }
+}
 foreach ($part in 'runtime\neo\coop_neo.asi', 'runtime\shvi\shvi_core.dll', 'runtime\shvi\plugins\story_probe.asi', 'runtime\shvi\natives\1794606036.json') {
     if (-not (Test-Path -LiteralPath (Join-Path $coop $part) -PathType Leaf)) { throw "Missing coop\$part. Extract the whole zip again. If it goes missing by itself, look in your antivirus." }
 }
@@ -185,7 +196,7 @@ $files += Get-ChildItem -File -ErrorAction SilentlyContinue -Path (Join-Path $da
 foreach ($f in $files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $pack } }
 $gpu = try { (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join '; ' } catch { 'unknown' }
 @("NEO 4.8, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
-    "vodka.exe $((Get-FileHash -LiteralPath $vodka -Algorithm SHA256).Hash)") | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $pack 'about.txt')
+    "VODKA made $made, in $(Split-Path -Leaf $root)", "vodka.exe $((Get-FileHash -LiteralPath $vodka -Algorithm SHA256).Hash)") | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $pack 'about.txt')
 $zip = Join-Path $logs "NEO-logs-$stamp.zip"
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip -Force
 Remove-Item -Recurse -Force -LiteralPath $pack
