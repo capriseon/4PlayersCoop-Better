@@ -57,17 +57,6 @@ struct FreeLook {
     float heading(float cameraYaw) const { return active ? yaw : cameraYaw; }
 };
 
-// A running dive at somebody.
-struct Tackle {
-    static constexpr std::uint64_t kReachMs = 180, kMissMs = 640, kDoneMs = 850, kAgainMs = 1600;
-    std::uint64_t startedMs = 0;
-    bool settled = false; // Hit or missed.
-    float dx = 0.0f, dy = 0.0f;
-
-    bool ready(std::uint64_t now) const { return !startedMs || now - startedMs >= kAgainMs; }
-    bool running(std::uint64_t now) const { return startedMs && now - startedMs < kDoneMs; }
-};
-
 // The game keeps the world solid and moving around P1. Far from him a teammate stops dead unless the
 // mod asks for the ground around that teammate as well.
 struct FarAway {

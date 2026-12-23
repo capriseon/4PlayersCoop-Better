@@ -19,7 +19,7 @@ public:
     FirstSteps steps;
 
     int sent = 0; // Officers sent after P2.
-    bool killed = false; // By P2, since the last look.
+    bool killed = false, killedPolice = false; // By P2, since the last look.
     void load(const std::filesystem::path& ini) { steps.load(ini, {"notice_bump", "notice_walk", "notice_turn", "notice_voice", "notice_brake", "notice_police"}); }
 
     template <typename Begin>
@@ -148,7 +148,9 @@ private:
         if (!same(A::GET_PED_SOURCE_OF_DEATH(p), p2)) return;
         bodyAt_ = at;
         bodyMs_ = f.now;
-        killed = true;
+        static const std::uint32_t cop = joaat("cop"), copToo = joaat("rel_player_cop");
+        const auto group = natives.groups ? A::GET_PED_RELATIONSHIP_GROUP_HASH(p) : 0;
+        (group == cop || group == copToo ? killedPolice : killed) = true;
         crime_.done(f.now);
         crimeWanted_ = f.wanted;
     }

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "coop_feel.h"
+#include "coop_ride.h"
 #include "coop_scene.h"
 
 struct shvi_api;
@@ -216,11 +217,13 @@ struct FollowCamera {
     float aimFov = kAimFov, aimDistance = 1.97f; // By weapon: a sniper rifle looks closer.
     float side = 1.0f;     // Which shoulder. -1 is the left one.
     float drop = 0.0f;     // Lower while crouching.
+    float close = 0.0f;    // From 0 to 1 while he has somebody picked out with empty hands: nearer, with both in the picture.
     float normal = 55.0f;  // The lens when nothing special goes on.
     bool behind = false;   // Looks back while driving.
     // The vehicle: its length and height, and how far its roof is above whoever sits in it. An ordinary car.
     static constexpr float kCarLength = 4.6f, kCarHeight = 1.45f, kCarRoof = 0.75f;
     float length = kCarLength, height = kCarHeight, roof = kCarRoof;
+    coop_ride::Room room; // How far back a wall lets it go.
     Point3 anchor{};
     bool placed = false;
 
@@ -268,11 +271,11 @@ struct FollowCamera {
         // A truck needs more room than a car, or its roof is all there is to see.
         const float bigger = std::clamp((length - kCarLength) * 0.7f + (height - kCarHeight) * 1.8f, -1.6f, 7.0f);
         const float over = std::clamp(roof, 0.45f, 2.6f) - kCarRoof;
-        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 2.8f;
-        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.49f : 0.46f) * side;
+        const float wantDistance = vehicle ? (aiming ? 5.0f : 7.2f) + bigger : aiming ? aimDistance : 2.8f - 0.45f * close;
+        const float wantShoulder = (vehicle ? (aiming ? 0.8f : 0.0f) : aiming ? 0.49f : 0.46f + 0.10f * close) * side;
         const float rush = vehicle && std::isfinite(speed) ? std::clamp((speed - 10.0f) * 0.4f, 0.0f, 14.0f) : 0.0f;
-        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f);
-        const float pull = aiming ? (vehicle ? 10.0f : 11.0f) : 8.2f; // As P1's does, going in and coming out.
+        const float wantFov = aiming ? (vehicle ? 50.0f : aimFov) : normal + rush + (sprinting && !vehicle ? 5.0f : 0.0f) - (vehicle ? 0.0f : 7.0f * close);
+        const float pull = aiming ? (vehicle ? 10.0f : 11.0f) : close > 0.0f ? 6.0f : 8.2f; // As P1's does, going in and coming out.
         const float wantLift = vehicle ? (aiming ? 1.5f : 1.15f) + over : (aiming ? 0.52f : 0.62f) - drop; // Over the roof to aim.
         lift = placed ? up.step(wantLift, 11.0f, 1.0f, dt) : (up = {wantLift, 0.0f}).at;
         const Point3 target{at.x, at.y, at.z + lift};
@@ -300,14 +303,15 @@ struct FollowCamera {
         View view = View::from_angles(anchor, yaw + sidewards + extra.yaw + (behind && vehicle && !aiming ? 3.14159265f : 0.0f), std::clamp(pitch + upwards + extra.pitch, kMinPitch, kMaxPitch),
                                       widen(std::clamp(fov + extra.lens, 10.0f, 110.0f), widening), aspect);
         const auto spot = [&](float back) {
-            return Point3{anchor.x + view.right.x * shoulder - view.forward.x * back,
-                          anchor.y + view.right.y * shoulder - view.forward.y * back,
-                          anchor.z + view.right.z * shoulder - view.forward.z * back + extra.up};
+            return Point3{anchor.x + view.right.x * (shoulder + extra.side) - view.forward.x * back,
+                          anchor.y + view.right.y * (shoulder + extra.side) - view.forward.y * back,
+                          anchor.z + view.right.z * (shoulder + extra.side) - view.forward.z * back + extra.up};
         };
         // Pull in at once when a wall is behind, and ease back out afterwards.
         const float free = std::clamp(blocked(anchor, spot(reach + 0.25f)), 0.0f, 1.0f);
-        distance = free >= 1.0f ? reach : std::clamp((reach + 0.25f) * free - 0.25f, 0.35f, reach);
-        if (free < 1.0f) back = {distance, 0.0f};
+        const bool moving = vehicle && speed > 4.0f;
+        distance = room.update(reach, free, moving, dt);
+        if (free < 1.0f && !moving) back = {distance, 0.0f};
         view.position = spot(distance + (free >= 1.0f ? std::min(extra.back, 0.2f) : 0.0f)); // Within what was just found free.
         view.roll(extra.roll);
         return view;
@@ -599,6 +603,8 @@ struct FrameInput {
     bool even = true;     // Even out the brightness of the two pictures.
     float sharpness = 0.0f;
     bool wholeP1 = false; // Show all of P1's frame, small, instead of the middle of it.
+    bool holdP2 = false;  // P1 has the weapon wheel open: P2 keeps his last picture without it.
+    float p1Dot = 0.0f;   // How far around the middle P1's crosshair is looked for in P2's picture, in pixels at 1080.
     std::vector<Item> overlay;
     float p1Lens = 1.0f;  // How much wider than the game P1's view is, on top of what the layout asks for.
 };
@@ -628,12 +634,27 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 void OwnLighting(bool on);
 // But not while each player has his own last frame to go on from (coop_steady_light.h).
 void SteadyLight(bool on);
+void OwnStore(bool on); // While they are apart: the bounced light is kept for each of them.
 // The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
 bool GunPunch(coop_feel::Gun gun, float loud, float pan);
+// The whole of a shot near P2, for when P1 is too far away for the game to play it (coop_ears.h).
+bool ShotBesideP2(coop_feel::Gun gun, float loud, float pan, bool close);
+// The game's ears stay with P1 instead of jumping between the two. What they go by is found out once, while `calm` holds:
+// both apart and split screen running. `known` is what an earlier session found.
+struct SoundNews {
+    const char* toast = nullptr;
+    const char* outcome = nullptr; // Once, when it is over.
+    std::string found;             // To be kept in the settings.
+};
+SoundNews SteadySound(bool on, bool calm, const std::string& known);
 // Where the game's code is loaded. 0 before the first split.
 std::uintptr_t GameImage();
 // Pieces of the game's code for the log (coop_code_notes.h), a few lines with every call. False once it is done.
 bool NoteCode(Log log);
+// Has the game's own scripts show how they report a crime or start a fight (coop_calls.h). Gives back how many of these
+// calls are watched. NextCall() has one of them as a line for the log; the players as the game names them, four numbers each.
+int WatchCalls();
+bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& line);
 // Notes for the log if the game goes down. Gives back the table to call the host through from then on.
 const shvi_api* KeepNotes(const shvi_api* api);
 void DropNotes();
@@ -650,6 +671,8 @@ void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);
 bool HasFsrHalves(); // It has started. Until then the halves need the other way.
+void FsrThree(bool on); // 3x instead of 2x. It goes back by itself where that does not work out.
+bool HasFsrThree();
 // Things keep their detail further out, for both, while the screen is split.
 void MoreDetail(bool on);
 bool HasMoreDetail();

@@ -120,7 +120,7 @@ The menu saves these preferences to `runtime/shvi/coop.ini`. Close the game befo
 | Ammo Display | `ammo_display = on` | Show total ammo and reload status independently of health bars. |
 | Friendly Fire | `friendly_fire = off` | Enable teammate damage and co-op targeting with `on`. |
 | Infinite Ammo | `infinite_ammo = off` | Give P2–P4 unlimited reserve with normal reloads using `on`. |
-| P2-P4 Revive | `clone_revive = manual` | Choose **Revive** on the downed player's page or set `auto` for a five-second delay. |
+| P2-P4 Revive | `clone_revive = manual` | A dead player comes back near P1 with his looks and guns. Choose **Revive** on his page, or set `auto` for a five-second delay. |
 
 ## Controls at a glance
 

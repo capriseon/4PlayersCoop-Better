@@ -9,11 +9,14 @@
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
+#include "coop_calls.h"
 #include "coop_code_notes.h"
 #include "coop_notes.h"
 #include "coop_past.h"
 #include "coop_quality.h"
 #include "coop_boom.h"
+#include "coop_ears.h"
+#include "coop_triple.h"
 
 #include "minhook/include/MinHook.h"
 #include <shvi/shvi.h>
@@ -91,8 +94,8 @@ namespace fsr {
 constexpr float kNear = 0.1f;
 struct Flow; // What the upscaler's pass leaves behind for it.
 extern std::atomic<bool> wanted, ready;
-ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye);
-ID3D12Resource* without_words(); // What FSR was given for it. Its alpha says where words were.
+ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, bool three);
+ID3D12Resource* without_words(std::size_t player); // What FSR was given for it. Its alpha says where words were.
 void rest(Graphics& g);
 void stop();
 }
@@ -316,6 +319,12 @@ namespace far_detail {
 void expect(bool p2, const PackedPosition& at);
 void done();
 }
+namespace ears { // The game's ears (coop_split_ears.inl). `scene.mutex` is held.
+void home(const PackedPosition& mine);
+void rest();
+void placed(const PackedPosition& theirs, const PackedPosition& mine);
+void turn(bool p2);
+}
 
 // Gives P1's place back a set time after P2's frame was built, for the ways that ask for one.
 struct Keeper {
@@ -369,6 +378,7 @@ void on_publish_scene(const EngineCameraInput* input) {
     if (!input || !from_engine(COOP_RETURN_ADDRESS(), kPublishSceneCallRva) || (mode == coop_scene::Mode::Off && !seeEveryone.load()) ||
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
         if (std::lock_guard lock(scene.mutex); scene.placedFor) restore_scene();
+        ears::rest();
         nextPublishScene(input);
         return;
     }
@@ -405,6 +415,8 @@ void on_publish_scene(const EngineCameraInput* input) {
     if (!(frame & 1) || !usable(view) || !(scene.copies.found() || scene.copies.searched())) {
         nextPublishScene(&mine);
         scene.copies.learn(scene.data, input->pose.position, plain_memory);
+        ears::home(input->pose.position);
+        ears::turn(false);
         return;
     }
     scene.view = view;
@@ -423,6 +435,8 @@ void on_publish_scene(const EngineCameraInput* input) {
     }
     nextPublishScene(&adjusted);
     scene.copies.move(input->pose.position, scene.p2);
+    ears::placed(scene.p2, input->pose.position);
+    ears::turn(true);
     scene.placedFor = frame;
     scenePlaced = true;
 }
@@ -498,6 +512,7 @@ void on_build_frame() {
             EngineCameraInput back = scene.p1;
             back.pose.position = scene.p2;
             nextPublishScene(&back);
+            ears::placed(scene.p2, scene.p1.pose.position);
         }
         const double hold = coop_scene::hold_ms(mode, scene.usual, scene.last);
         if (mode == coop_scene::Mode::Off || !scene.copies.found() || (hold > 0.0 && !keeper.after(frame, hold))) restore_scene();
@@ -921,6 +936,7 @@ cbuffer Onward : register(b0) {
     float4 lens1, lens2;
     float4 used;
     float2 since;              // How many frames ago it was. 0 leaves it alone, and -1 is a picture that FSR made.
+    float dot_;                // How far around the middle P1's crosshair reaches, in pixels at 1080. It is in P2's picture too.
 };
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
@@ -996,7 +1012,40 @@ float2 onward(bool second, float2 uv) {
         // swings, all of it goes along with that. Otherwise it came into view just now, and what is behind it goes on.
         const float2 swing = turned(second, uv), wide = swing * size;
         from = least < 30 ? nearly : dot(wide, wide) > 60 ? uv - swing : open;
+        // What came into view may have been behind somebody, and there he stands in the old picture: he would be there twice
+        // as soon as the camera swings around him. What is beside him goes on behind him instead, mirrored at his edge.
+        float there;
+        way(second, from, there);
+        [branch] if (least >= 30 && dot(wide, wide) > 60 && there < back * 0.6) {
+            const float2 along = float2(swing.x < 0 ? -1 : 1, 0);
+            float2 beside = from;
+            bool found = false;
+            [loop] for (int n = 1; n <= 14 && !found; ++n) {
+                [unroll] for (int side = -1; side <= 1; side += 2) {
+                    const float2 at = from + along * side * n * 0.012;
+                    if (found || at.x < 0 || at.x > 1) continue;
+                    way(second, at, there);
+                    if (there > back * 0.6) found = true, beside = at;
+                }
+            }
+            if (found) {
+                // Right at his edge, or the steps show as bands.
+                float2 inside = beside - along * sign(dot(beside - from, along)) * 0.012;
+                [unroll] for (int k = 0; k < 5; ++k) {
+                    const float2 middle = (inside + beside) * 0.5;
+                    way(second, middle, there);
+                    if (there > back * 0.6) beside = middle;
+                    else inside = middle;
+                }
+                beside += along * sign(dot(beside - from, along)) * 2 / size.x;
+                const float2 beyond = 2 * beside - from;
+                way(second, beyond, there);
+                from = beyond.x > 0 && beyond.x < 1 && there > back * 0.6 ? beyond : beside;
+            }
+        }
     }
+    // Past the edge of the old picture there is nothing. Its last column drawn out into stripes is worse than its mirror image.
+    from = 1 - abs(1 - abs(from));
     const float2 moved = uv - from, pixels = moved * size;
     if (dot(pixels, pixels) < 0.0025) return uv;
     [branch] if (dot(pixels, pixels) > 4 && (written(second, uv, size) || written(second, from, size))) return uv;
@@ -1017,6 +1066,28 @@ float3 between(bool second, float2 uv) {
 float3 real(bool second, float2 uv) {
     if (second) return since.y < -0.5 ? kept[1].SampleLevel(smooth, uv, 0).rgb : frames[1].SampleLevel(smooth, uv, 0).rgb;
     return since.x < -0.5 ? kept[0].SampleLevel(smooth, uv, 0).rgb : frames[0].SampleLevel(smooth, uv, 0).rgb;
+}
+// Thin bright marks in the middle of P2's picture are P1's crosshair. Whatever is beside such a line on both sides goes
+// over it. P2's own is drawn afterwards.
+float3 unmarked(float3 mid, float2 uv, float2 size) {
+    const float unit = size.y / 1080;
+    const float2 off = (uv - 0.5) * size / unit;
+    if (dot_ <= 0 || dot(off, off) > dot_ * dot_) return mid;
+    static const float3 grey = float3(0.3, 0.6, 0.1);
+    static const float2 ways[4] = {float2(1, 0), float2(0, 1), float2(.707, .707), float2(.707, -.707)};
+    if (max(mid.r, max(mid.g, mid.b)) < 0.4) return mid; // It is never dark.
+    const float now = dot(mid, grey);
+    float3 best = mid;
+    float least = now - 0.035;
+    [unroll] for (int i = 0; i < 4; ++i) {
+        [unroll] for (int far = 1; far <= 2; ++far) {
+            const float2 step = ways[i] * far * 4.5 * unit / size;
+            const float3 a = picture(true, uv + step), b = picture(true, uv - step);
+            const float lit = max(dot(a, grey), dot(b, grey));
+            if (lit < least) least = lit, best = (a + b) * 0.5;
+        }
+    }
+    return best;
 }
 float4 ps(P p) : SV_Target {
     if (p.mode < 0.5) return p.color;
@@ -1039,6 +1110,7 @@ float4 ps(P p) : SV_Target {
             const bool words = (second ? earlier[1].Load(at).a : earlier[0].Load(at).a) > 0.5;
             if (words) mid = second ? kept[1].Load(at).rgb : kept[0].Load(at).rgb;
         }
+        [branch] if (second) mid = unmarked(mid, spot, size);
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
             const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
@@ -1098,7 +1170,7 @@ float4 ps(P p) : SV_Target {
 
 constexpr UINT kPictures = 7; // Both players', the letters, what their frames left behind, and both one turn earlier.
 struct OnwardConstants {
-    float rows[2][12], lens[2][4], used[4], since[2];
+    float rows[2][12], lens[2][4], used[4], since[2], dot, spare;
 };
 
 struct Code {
@@ -1288,7 +1360,7 @@ std::unique_ptr<Graphics> make_graphics(ID3D12Device* device, ID3D12CommandQueue
         return {};
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    heap.NumDescriptors = kPictures * static_cast<UINT>(kSlots); // A set for each frame under way, so none in use is rewritten.
+    heap.NumDescriptors = kPictures * static_cast<UINT>(kSlots) * 3; // A set for each frame under way and the two after it, so none in use is rewritten.
     heap.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(device->CreateDescriptorHeap(&heap, __uuidof(ID3D12DescriptorHeap), g->srvs.out()))) return {};
     heap = {};
@@ -1424,6 +1496,11 @@ void begin_step(Session::Step step) {
 
 // Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
 coop_light_choice::Steady<std::tuple_size_v<Thumb>> steadyLight;
+// The same question for the bounced light's store (coop_past.h): each player's own, or the one that both write in turns.
+// It only matters while they are apart. "Afresh" means shared here.
+coop_light_choice::Steady<std::tuple_size_v<Thumb>> ownStore;
+std::atomic<bool> storeKept{false}; // What past::storeOwn says.
+std::atomic<bool> storeWanted{false}; // Apart, and not switched off.
 std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
 void judge_light(int player, const Thumb& thumb) {
     static std::array<coop_dlss::Eye, 2> eyes{};
@@ -1435,6 +1512,15 @@ void judge_light(int player, const Thumb& thumb) {
         last = *now;
     }
     steadyLight.sample(player, thumb, still, lightAfresh.load());
+    if (storeWanted.load() && !steadyLight.testing()) {
+        static bool told = false;
+        ownStore.sample(player, thumb, still, !storeKept.load());
+        if (!told && ownStore.known()) {
+            told = true;
+            log("split screen: bounced light while apart flickers %.2f with a store for each player (%d pictures) and %.2f with one for both (%d): %s", ownStore.flicker(false), ownStore.count(false),
+                ownStore.flicker(true), ownStore.count(true), ownStore.worse() ? "one for both from now on" : "one for each");
+        }
+    }
     if (!said && steadyLight.known()) {
         said = true;
         log("split screen: light while a camera stands still flickers %.2f when it goes on from the player's own last frame (%d pictures) and %.2f when it starts afresh (%d): %s", steadyLight.flicker(false),
@@ -1487,9 +1573,75 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_quality.inl"
 #include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
+#include "coop_split_calls.inl"
 #include "coop_split_boom.inl"
+#include "coop_split_ears.inl"
+
+#include "coop_split_triple.inl"
+
+// Both halves and everything over them. `made` are the pictures FSR made, and without one it is a player's real one.
+void put_together(Graphics& g, ID3D12GraphicsCommandList* list, UINT set, const std::array<ID3D12Resource*, 2>& made, const std::array<ID3D12Resource*, 2>& kept, OnwardConstants constants) {
+    list->SetGraphicsRootSignature(g.root.get());
+    ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
+    list->SetDescriptorHeaps(1, heaps);
+    auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
+    table.ptr += static_cast<UINT64>(set) * kPictures * g.srvStep;
+    const auto show = [&](UINT i, ID3D12Resource* picture, DXGI_FORMAT as) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC none{};
+        none.Format = as;
+        none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        none.Texture2D.MipLevels = 1;
+        g.device->CreateShaderResourceView(picture, &none, cpu(g.srvs.get(), set * kPictures + i, g.srvStep));
+    };
+    for (UINT i = 0; i < 2; ++i) {
+        show(i, made[i] ? made[i] : g.frames[i].get(), g.format);
+        if (made[i]) show(3 + i, g.frames[i].get(), g.format);
+        else show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
+        show(5 + i, made[i] ? fsr::without_words(i) : g.earlier[i].get(), g.format);
+        if (made[i]) constants.since[i] = -1.0f;
+    }
+    show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
+    list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
+    list->SetGraphicsRootDescriptorTable(0, table);
+    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+void draw_to(Graphics& g, ID3D12GraphicsCommandList* list, UINT index, float width, float height) {
+    const auto rtv = cpu(g.rtvs.get(), index, g.rtvStep);
+    const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
+    const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
+    list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+    list->RSSetViewports(1, &viewport);
+    list->RSSetScissorRects(1, &scissor);
+}
+
+// One of the two pictures after the game's frame: the same once more, with the next picture in one of the halves.
+void present_extra(const shvi_present_info* info, int which) {
+    const auto& again = triple::scene;
+    if (!gfx || !again.ready) return;
+    auto& g = *gfx;
+    auto* list = static_cast<ID3D12GraphicsCommandList*>(info->command_list);
+    auto* chain = static_cast<IDXGISwapChain3*>(info->swap_chain);
+    Com<ID3D12Resource> back;
+    if (!list || !chain || FAILED(chain->GetBuffer(info->back_buffer_index, __uuidof(ID3D12Resource), back.out()))) return;
+    g.device->CreateRenderTargetView(back.get(), nullptr, cpu(g.rtvs.get(), 0, g.rtvStep));
+    const auto slot = static_cast<UINT>(again.present % kSlots);
+    put_together(g, list, slot + static_cast<UINT>(kSlots) * static_cast<UINT>(which), {triple::pick(which, 0, again.eye), triple::pick(which, 1, again.eye)}, {}, again.constants);
+    const D3D12_VERTEX_BUFFER_VIEW view{g.vertices[slot].resource->GetGPUVirtualAddress(), static_cast<UINT>((again.first + again.count) * sizeof(Vertex)), sizeof(Vertex)};
+    list->IASetVertexBuffers(0, 1, &view);
+    draw_to(g, list, 0, static_cast<float>(info->width), static_cast<float>(info->height));
+    list->SetPipelineState(g.screenPass.get());
+    list->DrawInstanced(again.count, 1, again.first, 0);
+    triple::card.mark(g, list, again.present, which);
+    ++triple::went;
+}
 
 void present(const shvi_present_info* info, void*) {
+    const auto caller = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
+    if (const int which = triple::extra()) {
+        present_extra(info, which);
+        return;
+    }
     ++session.present;
     Status now = status.load();
     // The pause menu and the map want the whole screen, at once. The script may not run while they are up.
@@ -1562,7 +1714,8 @@ void present(const shvi_present_info* info, void*) {
 
     using Step = Session::Step;
     Layout layout;
-    bool minimap, swap, whole, even;
+    bool minimap, swap, whole, even, hold;
+    float dot;
     float sharpness;
     std::array<coop_feel::Look, 2> look;
     std::vector<Item> overlay;
@@ -1571,6 +1724,8 @@ void present(const shvi_present_info* info, void*) {
         layout = shared.layout;
         minimap = shared.minimap;
         whole = shared.wholeP1;
+        hold = shared.holdP2;
+        dot = shared.p1Dot;
         even = shared.even;
         sharpness = shared.sharpness;
         look = shared.look;
@@ -1699,13 +1854,25 @@ void present(const shvi_present_info* info, void*) {
     if (session.step == Step::Settling) eye = 0;
     else if (session.step == Step::Splitting) eye = nothingNew ? -1 : session.tracker.eye(session.present);
     // While learning, the second texture is only scratch space for the small copy.
-    const int store = session.step == Step::Learning ? 1 : eye;
+    // While P1 picks a gun, the game draws its wheel over every frame. P2's last picture without it stays up.
+    const bool held = hold && eye == 1 && session.haveP2;
+    const int store = session.step == Step::Learning ? 1 : held ? -1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
-    auto* const between = session.step == Step::Splitting && session.haveP1 && session.haveP2 && eye >= 0 ? fsr::frame(g, list, eye) : nullptr;
+    const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
+    const bool three = triple::begin(g, *info, caller, both && fsr::wanted.load() && fsr::ready.load());
+    if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
+    auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
     if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
+    if (!nothingNew) {
+        ownStore.frame(session.step == Step::Splitting && past::handed && storeWanted.load());
+        const bool own = storeWanted.load() && !ownStore.afresh();
+        static int said = 0;
+        storeKept = own;
+        if (past::storeOwn.exchange(own) != own && said++ < 12) log("split screen: the bounced light is %s", own ? "kept for each player" : "one for both");
+    }
     if (eye == 0) session.haveP1 = true;
     if (eye == 1 && !std::exchange(session.haveP2, true)) session.splitAt = GetTickCount64();
 
@@ -1796,56 +1963,29 @@ void present(const shvi_present_info* info, void*) {
         }
     }
 
-    list->SetGraphicsRootSignature(g.root.get());
-    ID3D12DescriptorHeap* heaps[]{g.srvs.get()};
-    list->SetDescriptorHeaps(1, heaps);
-    auto table = g.srvs->GetGPUDescriptorHandleForHeapStart();
-    {
-        const auto set = static_cast<UINT>(session.present % kSlots) * kPictures; // Its frame is over: see the wait above.
-        table.ptr += static_cast<UINT64>(set) * g.srvStep;
-        const auto show = [&](UINT i, ID3D12Resource* picture, DXGI_FORMAT as) {
-            D3D12_SHADER_RESOURCE_VIEW_DESC none{};
-            none.Format = as;
-            none.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            none.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            none.Texture2D.MipLevels = 1;
-            device->CreateShaderResourceView(picture, &none, cpu(g.srvs.get(), set + i, g.srvStep));
-        };
-        std::array<coop_dlss::Onward, 2> way;
-        std::array<ID3D12Resource*, 2> kept{};
-        if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
-        OnwardConstants constants{};
-        for (UINT i = 0; i < 2; ++i) {
-            show(i, between && static_cast<int>(i) == eye ? between : g.frames[i].get(), format);
-            const bool made = between && static_cast<int>(i) == eye;
-            if (made) show(3 + i, g.frames[i].get(), format);
-            else show(3 + i, kept[i], DXGI_FORMAT_R16G16B16A16_FLOAT);
-            show(5 + i, made ? fsr::without_words() : g.earlier[i].get(), format);
-            std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
-            std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
-            constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
-            constants.since[i] = made ? -1.0f : way[i].frames;
-        }
-        show(2, g.letters.get(), DXGI_FORMAT_R8_UNORM);
-        list->SetGraphicsRoot32BitConstants(1, sizeof(constants) / 4, &constants, 0);
+    std::array<coop_dlss::Onward, 2> way;
+    std::array<ID3D12Resource*, 2> kept{}, made{};
+    if (session.step == Step::Splitting && eye >= 0) sharp::onwards(eye, way, kept);
+    if (between) made[static_cast<std::size_t>(eye)] = between;
+    // Nothing new: what the last of the three pictures of the frame before had.
+    if (three)
+        for (int i = 0; i < 2; ++i) made[static_cast<std::size_t>(i)] = triple::pick(eye >= 0 ? 0 : 2, i, eye >= 0 ? eye : triple::scene.eye);
+    OnwardConstants constants{};
+    for (std::size_t i = 0; i < 2; ++i) {
+        std::memcpy(constants.rows[i], way[i].carry.data(), sizeof(constants.rows[i]));
+        std::memcpy(constants.lens[i], way[i].lens, sizeof(constants.lens[i]));
+        constants.used[i * 2] = way[i].used[0], constants.used[i * 2 + 1] = way[i].used[1];
+        constants.since[i] = i == 1 && hold ? 0.0f : way[i].frames;
     }
-    list->SetGraphicsRootDescriptorTable(0, table);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    constants.dot = dot;
+    put_together(g, list, static_cast<UINT>(session.present % kSlots), made, kept, constants); // The set's last frame is over: see the wait above.
     const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
     list->IASetVertexBuffers(0, 1, &view);
-    const auto target = [&](UINT index, float width, float height) {
-        const auto rtv = cpu(g.rtvs.get(), index, g.rtvStep);
-        const D3D12_VIEWPORT viewport{0, 0, width, height, 0, 1};
-        const D3D12_RECT scissor{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-        list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
-        list->RSSetViewports(1, &viewport);
-        list->RSSetScissorRects(1, &scissor);
-    };
 
     if (store >= 0) {
         for (auto& read : g.readbacks) {
             if (read.pending) continue;
-            target(1, static_cast<float>(kThumbWidth), static_cast<float>(kThumbHeight));
+            draw_to(g, list, 1, static_cast<float>(kThumbWidth), static_cast<float>(kThumbHeight));
             list->SetPipelineState(g.thumbPass.get());
             list->DrawInstanced(thumbVertices, 1, 0, 0);
             const auto toCopy = change(g.thumb.get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -1866,10 +2006,16 @@ void present(const shvi_present_info* info, void*) {
             break;
         }
     }
-    target(0, static_cast<float>(info->width), static_cast<float>(info->height));
+    draw_to(g, list, 0, static_cast<float>(info->width), static_cast<float>(info->height));
     if (batch.count > thumbVertices) {
         list->SetPipelineState(g.screenPass.get());
         list->DrawInstanced(batch.count - thumbVertices, 1, thumbVertices, 0);
+    }
+    if (three) triple::card.mark(g, list, session.present, 0);
+    if (three && eye >= 0) {
+        for (auto& since : constants.since) since = 0.0f; // Those are for the game's own frame.
+        triple::scene = {true, session.present, eye, thumbVertices, batch.count - thumbVertices, constants};
+        triple::end(*info);
     }
     if (session.step == Step::Splitting && session.haveP2 && status.load() == Status::Starting) {
         auto expected = Status::Starting;
@@ -2092,6 +2238,16 @@ bool NoteCode(Log logger) {
     return !places.empty();
 }
 
+int WatchCalls() { return calls::attach(); }
+bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& line) {
+    std::lock_guard hold(calls::lock);
+    if (calls::seen.empty()) return false;
+    const auto id = [](const std::uint32_t* from) { return from ? coop_calls::Id{from[0], from[1], from[2], from[3]} : coop_calls::Id{}; };
+    line = coop_calls::words(calls::seen.front(), id(p1), id(p2));
+    calls::seen.pop_front();
+    return true;
+}
+
 void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
 
 void SmoothHalves(bool on, bool quick) {
@@ -2111,6 +2267,9 @@ void FsrHalves(bool on) {
 }
 bool HasFsrHalves() { return fsr::wanted.load() && fsr::ready.load(); }
 
+void FsrThree(bool on) { triple::wanted = on; }
+bool HasFsrThree() { return triple::showing.load(); }
+
 void OwnPast(bool on) { past::wanted = on; }
 
 void MoreDetail(bool on) {
@@ -2128,10 +2287,29 @@ coop_screens::Screen GameScreen() {
 }
 
 void SteadyLight(bool on) { steadyWanted = on; }
+void OwnStore(bool on) { storeWanted = on; }
 bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
     if (!(loud > 0.0f) || !boom::start()) return false;
     boom::mixer.add(gun, loud, pan);
     return true;
+}
+bool ShotBesideP2(coop_feel::Gun gun, float loud, float pan, bool close) {
+    if (!(loud > 0.0f) || !boom::start()) return false;
+    boom::mixer.add(gun, loud, pan, close);
+    return true;
+}
+SoundNews SteadySound(bool on, bool calm, const std::string& known) {
+    static bool told = false;
+    SoundNews out;
+    if (!on) {
+        if (ears::wanted.exchange(false)) ears::stop(), told = false;
+        return out;
+    }
+    if (!ears::wanted.exchange(true)) ears::start(coop_ears::parse(known));
+    ears::calm = calm && !ears::done.load() && status.load() == Status::Live && alternate.load() && sceneMode.load() != static_cast<int>(coop_scene::Mode::Off);
+    out.toast = ears::news.exchange(nullptr);
+    if (ears::done.load() && !std::exchange(told, true)) out.outcome = ears::outcome, out.found = coop_ears::words(ears::result);
+    return out;
 }
 void OwnLighting(bool on) {
     on = on && lightShouldBeAfresh.load();
@@ -2164,6 +2342,8 @@ void Stop() {
     engage(false);
     alternate = false;
     showDecoy = false;
+    ears::rest();
+    ears::calm = false;
     if (status.load() != Status::Failed) status = Status::Idle;
 }
 
@@ -2177,9 +2357,15 @@ std::string Failure() {
 void Release() {
     Stop();
     status = Status::Idle;
+    triple::stop();
     if (std::exchange(registered, false)) host->present_unregister(&present, nullptr);
     // The callback is gone, so nothing else touches these.
     fsr::stop();
+    triple::card.drop();
+    triple::nudge = {};
+    for (auto& mine : triple::thirds)
+        for (auto& one : mine)
+            if (one && gfx) gfx->retired.emplace_back(gfx->fenceLast + 1, std::move(one));
     if (gfx) {
         gfx->queue->Signal(gfx->fence.get(), ++gfx->fenceLast);
         gfx->wait(gfx->fenceLast, 2000);
@@ -2191,6 +2377,7 @@ void Release() {
 
 void Shutdown() {
     coop_watch::stop();
+    ears::stop(); // Before the way in that it shares goes.
     if (host) {
         Release();
         remove_hooks();
@@ -2206,6 +2393,7 @@ void Shutdown() {
         wait_for_hooks();
     }
     ticks::detach();
+    if (calls::detach()) wait_for_hooks();
     if (far_detail::hookedAt) {
         far_detail::detach();
         wait_for_hooks();

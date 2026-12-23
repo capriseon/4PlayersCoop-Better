@@ -1,8 +1,10 @@
+#include "../coop_triple.h"
 #include "../coop_tactics.h"
 #include <map>
 #include "../coop_prompts.h"
 #include "../coop_past.h"
 #include "../coop_quality.h"
+#include "../coop_calls.h"
 #include "../story_probe.cpp"
 #include <functional>
 
@@ -2085,10 +2087,6 @@ void test_split_screen() {
             expect(away.ask(1000) && !away.ask(1050) && away.ask(1100), "Ground is asked for ten times a second.");
             expect(!away.stuck(true, 0.0f, 2000) && away.stuck(true, 0.1f, 2900) == 900 && !away.stuck(true, 5.0f, 3000) && !away.stuck(false, 0.0f, 3100),
                    "Stuck means wanting to go and not moving.");
-            Tackle dive;
-            expect(dive.ready(5000) && !dive.running(5000), "A tackle is ready at first.");
-            dive.startedMs = 5000;
-            expect(dive.running(5500) && !dive.running(5860) && !dive.ready(6000) && dive.ready(6700), "It takes a moment, and a breath.");
 using Way = coop_scene::Mode;
             for (const auto mode : {Way::Most, Way::More, Way::Nearly, Way::Deep, Way::Off})
                 expect(coop_scene::parse(coop_scene::keys[static_cast<unsigned>(mode)]) == mode, "Every way is saved by its own name.");
@@ -2828,7 +2826,9 @@ void test_crew() {
 #include "coop_house_tests.inl"
 #include "coop_contract_tests.inl"
 #include "coop_more_tests.inl"
+#include "coop_ears_tests.inl"
 #include "coop_things_tests.inl"
+#include "coop_ride_tests.inl"
 
 void test_solo_camera_and_testing() {
     using shvi::ui::Action;
@@ -3802,25 +3802,6 @@ void test_exclusive_driver_guard() {
                    stall.update(true, 0.1f, 2650) == Do::Push && stall.update(true, 0.1f, 2700) == Do::Nothing && stall.update(true, 0.1f, 3450) == Do::Push && stall.spent(3450) == 2450, "A car that does not go: the engine, the car, a push.");
             expect(stall.update(true, 3, 3500) == Do::Nothing && stall.went(3500) && !stall.went(3516) && stall.update(false, 0, 3600) == Do::Nothing && !stall.went(3600), "And then it goes.");
             expect(stall.update(true, 0, 4000) == Do::Nothing && stall.update(true, 6, 4200) == Do::Nothing && !stall.went(4200), "A car that sets off by itself is left alone.");
-            using namespace coop_crime;
-            Reports r;
-            expect(!r.open(100) && r.stars() == 0, "Nothing happened.");
-            r.crime(Kind::Threat, 1000);
-            expect(r.open(1100) && r.stars() == 1 && !r.open(8000), "It is worth a call while it is fresh.");
-            r.call(5, 6, 1200);
-            expect(r.calling() && r.is(5, 6) && !r.is(5, 7) && !r.open(1300) && r.update(true, 5000) == Reports::Do::Nothing && r.update(false, 6000) == Reports::Do::HungUp && !r.calling(), "Whoever is stopped in time tells nothing.");
-            r.crime(Kind::Kill, 6500);
-            expect(r.stars() == 2 && !r.open(6600), "The next one needs a moment.");
-            r.crime(Kind::Kill, 19000);
-            expect(r.open(19100), "Then somebody else tries.");
-            r.call(7, 8, 20000);
-            expect(r.update(true, 28900) == Reports::Do::Nothing && r.update(true, 29000) == Reports::Do::Told && r.update(true, 29001) == Reports::Do::Nothing, "After nine seconds they know.");
-            r.crime(Kind::Threat, 30000);
-            expect(!r.open(30100), "The same again is no news.");
-            for (int i = 0; i < 3; ++i) r.crime(Kind::Kill, 31000);
-            expect(r.stars() == 3 && r.open(31100) && r.lately(100000), "A massacre is.");
-            r.crime(Kind::Theft, 200000);
-            expect(r.stars() == 1 && r.open(200100), "Long after, it starts from the beginning.");
         }
         SteerStudy study;
         for (int i = 0; i < 10; ++i) study.sample(20, -0.1f, -0.6f, 0.02f, base);
@@ -4123,6 +4104,292 @@ void test_fight_feel() {
         expect(a.on(), "Switched off and on again: starts over.");
     }
     expect(coop_past::tiny({1, 1, 1, 1, 41, 0}) && !coop_past::tiny({64, 64, 1, 1, 41, 0}) && !coop_past::tiny({1, 1, 1, 1, 28, 0}), "How bright it was is kept per player.");
+}
+
+void test_what_p2_did() {
+    using namespace coop_crime;
+    Reports r;
+    expect(!r.open(r.fresh(100), 100) && r.stars() == 0 && !r.known(), "Nothing happened.");
+    r.crime(Kind::Threat, false, 1000);
+    expect(r.fresh(1100) == bit(Kind::Threat) && !r.fresh(1100, true) && r.open(r.fresh(1100), 1100) && !r.fresh(8000), "It is worth a call while it is fresh, for whoever saw it.");
+    r.call(5, 6, r.fresh(1200), 1200);
+    expect(r.calling() && r.is(5, 6) && !r.is(5, 7) && !r.open(r.fresh(1300), 1300) && r.update(true, 5000) == Reports::Do::Nothing && r.update(false, 6000) == Reports::Do::HungUp && !r.calling() && !r.known(),
+           "Whoever is stopped in time tells nothing.");
+    r.crime(Kind::Robbery, false, 6500);
+    expect(!r.open(r.fresh(6600), 6600), "The next one needs a moment.");
+    r.crime(Kind::Robbery, false, 19000);
+    r.crime(Kind::Shots, true, 19000);
+    expect(r.fresh(19100, true) == bit(Kind::Shots), "Shots are heard, a robbery has to be seen.");
+    r.call(7, 8, bit(Kind::Robbery), 20000);
+    expect(r.update(true, 28900) == Reports::Do::Nothing && r.update(true, 29000) == Reports::Do::Told && r.update(true, 29001) == Reports::Do::Nothing, "After nine seconds he has told it.");
+    expect(r.seen(r.caller(), 29000) == bit(Kind::Robbery) && r.known() == bit(Kind::Robbery) && r.stars() == 1, "The police know what he saw, and nothing of the shots.");
+    r.crime(Kind::Robbery, false, 30000);
+    expect(!r.open(r.fresh(30100), 30100), "The same again is no news.");
+    r.crime(Kind::Kill, false, 31000);
+    expect(r.open(r.fresh(31100), 31100) && r.seen(r.fresh(31100), 31100) == bit(Kind::Kill) && r.stars() == 2 && worst(r.known()) == Kind::Kill && words(r.known()) == "murder, armed robbery", "Something worse is, and it is added.");
+    for (int i = 0; i < 3; ++i) r.crime(Kind::Kill, false, 33000);
+    expect(r.open(r.fresh(33100), 33100) && !r.seen(r.fresh(33100), 33100) && r.stars() == 3 && r.count(Kind::Kill) == 4, "A massacre brings one star more.");
+    r.crime(Kind::Officer, true, 200000);
+    expect(r.known() & bit(Kind::Robbery), "As long as they look for him they forget nothing.");
+    r.forget();
+    expect(!r.known() && !r.stars() && !r.count(Kind::Kill) && !r.fresh(200100), "When it is over they do.");
+    r.crime(Kind::CarTheft, false, 300000);
+    r.call(1, 2, r.fresh(300100), 300100);
+    r.sees(bit(Kind::RunOver));
+    r.forget();
+    expect(r.calling() && r.caller() == (bit(Kind::CarTheft) | bit(Kind::RunOver)), "Whoever is on the phone meanwhile goes on.");
+
+    Blame b;
+    b.update(0, 0, 0, false, 0, 1000);
+    b.update(1, 1, 9000, false, 1000, 9100);
+    expect(!b.p1(), "Stars the mod asked for because of P2 are his.");
+    b.update(1, 1, 9000, true, 1000, 12000);
+    b.update(1, 1, 9000, false, 1000, 13000);
+    expect(b.p1(), "P1 shoots: now it is both, and it stays so.");
+    b.update(0, 1, 9000, false, 1000, 60000);
+    expect(!b.p1(), "Over.");
+    b.update(2, 1, 9000, false, 1000, 90000);
+    expect(b.p1(), "Stars out of nowhere are P1's.");
+    b.update(0, 1, 9000, false, 1000, 100000);
+    b.update(2, 1, 9000, false, 95000, 101000);
+    expect(!b.p1(), "The game gave them right after something P2 did.");
+    b.update(3, 1, 9000, false, 95000, 110000);
+    expect(!b.p1(), "More of them while he goes on.");
+    b.update(4, 1, 9000, false, 95000, 160000);
+    expect(b.p1(), "And more with P2 quiet: P1.");
+
+    expect(order(true, false, false, false, 60, 0) == Order::Shoot && order(false, true, false, true, 20, 0) == Order::Shoot, "A killer, or a gun in their face: they shoot.");
+    expect(order(false, false, false, true, 40, 0) == Order::Come && order(false, false, false, true, 8, 1000) == Order::Hold && order(false, false, false, true, 8, 5000) == Order::Shoot, "Something small: come, talk, and not for long with a gun in his hand.");
+    expect(order(false, false, false, false, 8, 60000) == Order::Hold && order(false, false, true, false, 30, 0) == Order::Shoot && order(false, false, true, false, 60, 0) == Order::Come, "Empty hands are left whole. Running away is not.");
+}
+
+void test_getting_up() {
+    using coop_down::Fall;
+    using Do = Fall::Do;
+    Fall f;
+    expect(!f.nearly_dead(0.9f, 0.1f, 1000) && !f.nearly_dead(0.3f, 0, 1100) && f.nearly_dead(0.2f, 0.1f, 1200) && !f.nearly_dead(0.1f, 0, 1300), "Down with the hit that leaves next to nothing.");
+    Fall big;
+    expect(!big.nearly_dead(0.75f, 0.25f, 1000) && !big.nearly_dead(0.5f, 0.25f, 1300) && big.nearly_dead(0.27f, 0.23f, 1600), "Big hits: before the one that would be too much.");
+    Fall late;
+    expect(!late.nearly_dead(0.6f, 0.4f, 1000) && !late.nearly_dead(0.35f, 0.05f, 9000), "What hit him long ago does not count.");
+    f.fall();
+    std::uint64_t now = 2000;
+    for (int i = 0; i < 20; ++i) expect(f.update(5.0f, 50, now += 50) == Do::Lies, "He lies there.");
+    expect(f.down() && f.left() == 29 && f.helped() == 0, "And waits.");
+    for (int i = 0; i < 30; ++i) f.update(1.0f, 50, now += 50);
+    expect(f.helped() > 0.55f && f.helped() < 0.65f, "The other one is with him.");
+    for (int i = 0; i < 10; ++i) f.update(4.0f, 50, now += 50);
+    expect(f.helped() < 0.25f, "And leaves again.");
+    Do last = Do::Lies;
+    for (int i = 0; i < 60 && last == Do::Lies; ++i) last = f.update(1.0f, 50, now += 50);
+    expect(last == Do::GetsUp && !f.down() && f.safe(now + 1000) && !f.safe(now + 3000), "Up again, and safe for a moment.");
+    expect(!f.nearly_dead(0.1f, 0.1f, now + 3000) && f.nearly_dead(0.1f, 0.1f, now + 13000), "Not twice in a row.");
+    f.fall();
+    for (int i = 0; i < 100; ++i) f.update(9.0f, 0, now += 50);
+    expect(f.left() == 30, "No time passes in a menu.");
+    last = Do::Lies;
+    for (int i = 0; i < 700 && last == Do::Lies; ++i) last = f.update(9.0f, 50, now += 50);
+    expect(last == Do::Dies, "Nobody came.");
+    Fall both;
+    both.fall();
+    expect(both.update(-1.0f, 50, 5000) == Do::Dies, "Nobody is left to come.");
+}
+
+void test_tackle() {
+    using coop_tackle::Tackle;
+    using Step = Tackle::Step;
+    // Someone who runs away at 5 m/s, 4 m ahead and a little to the side.
+    for (const float dt : {0.016f, 0.034f, 0.07f}) {
+        Tackle t;
+        expect(t.ready(5000) && !t.running(), "A tackle is ready at first.");
+        float x = 0, y = 0, hx = 0.6f, hy = 3.4f;
+        t.start(0.17f, 0.98f, 5000);
+        std::uint64_t now = 5000;
+        Step step = Step::Flies;
+        for (int i = 0; i < 200 && step == Step::Flies; ++i) {
+            now += static_cast<std::uint64_t>(dt * 1000), hy += 3.0f * dt;
+            step = t.update(hx - x, hy - y, true, false, now);
+            const float speed = Tackle::speed(std::hypot(hx - x, hy - y));
+            x += t.dx * speed * dt, y += t.dy * speed * dt;
+        }
+        expect(step == Step::Hits && now < 5800, "He catches somebody who runs away.");
+        expect(t.update(0.5f, 0, true, true, now + 700) == Step::Lies && t.update(0.5f, 0, true, true, now + 1500) == Step::Lies, "He stays down as long as the game has him down.");
+        expect(t.update(0.5f, 0, true, false, now + 1600) == Step::Done && !t.running(), "Then he is up again.");
+        expect(!t.ready(5000 + 1000) && t.ready(5000 + 5000), "It takes a breath.");
+    }
+    Tackle t;
+    t.start(0, 1, 1000);
+    expect(t.update(0, 4.0f, true, false, 1040) == Step::Flies && t.update(0, 1.0f, true, false, 1050) == Step::Flies && t.update(0, 1.0f, true, false, 1100) == Step::Hits, "Nobody falls before the leap.");
+    expect(t.update(0, 1, true, true, 1100 + Tackle::kHelpMs) == Step::StuckDown && t.update(0, 1, true, true, 1200 + Tackle::kHelpMs) == Step::Done, "Nobody stays down for good.");
+    t.start(0, 1, 9000);
+    expect(t.update(0, 5.0f, true, false, 9100) == Step::Flies && t.update(0, 4.5f, true, false, 9800) == Step::Misses && !t.running(), "Too far is a miss.");
+    t.start(0, 1, 20000);
+    expect(t.update(NAN, NAN, false, false, 20050) == Step::Misses, "Someone who is gone is a miss.");
+    t.start(0, 1, 30000);
+    expect(t.update(0.2f, -0.5f, true, false, 30200) == Step::Hits, "Flying over him counts, when it was close.");
+}
+
+void test_gun_pose() {
+    using namespace coop_gun_pose;
+    // The order is given again by angle, near and far alike.
+    Settle s;
+    std::uint64_t now = 1000;
+    s.again({0, 10, 0}, {0, 10, 0}, now);
+    expect(!s.again({0, 4, 0}, {0, 4, -0.1f}, now += 10) && s.again({0, 4, 0}, {0, 4, -0.2f}, now += 10) && !s.again({0, 40, 0}, {0, 40, -1.0f}, now += 10), "A little waits, more does not.");
+    expect(!s.again({0, 4, 0}, {0, 4, -0.1f}, now += 10) && s.again({0, 4, 0}, {0, 4, -0.1f}, now += 200) && !s.again({0, 4, -0.1f}, {0, 4, -0.1f}, now += 200), "Once the mouse rests the last bit is made good, once.");
+    s.raises(now);
+    expect(!s.again({0, 10, 0}, {0, 10, 1}, now + 10) && s.again({0, 10, 0}, {0, 10, 2}, now + 20) && s.again({0, 10, 0}, {0, 10, 1}, now + 400), "The gun comes up in peace.");
+    s.hurt(now + 1000);
+    expect(!s.again({0, 10, 0}, {0, 10, 1}, now + 1100) && s.again({0, 10, 0}, {0, 10, 1}, now + 1300), "Whoever is hit flinches first.");
+
+    // Half behind instead of all behind, at 60 degrees a second.
+    Lead lead;
+    const auto at = [](float degrees) { return V{std::cos(degrees / 57.29578f) * 10, std::sin(degrees / 57.29578f) * 10, 0}; };
+    for (int i = 0; i <= 40; ++i) lead.update(at(static_cast<float>(i) * 2.0f), 1000 + static_cast<std::uint64_t>(i) * 33);
+    const float ahead = degrees_apart(at(80), lead.ahead(at(80)));
+    expect(ahead > 2.5f && ahead < 4.2f && degrees_apart(at(84), lead.ahead(at(80))) < 1.6f, "The gun leads the way the mouse goes.");
+    for (int i = 1; i <= 12; ++i) lead.update(at(80), 2320 + static_cast<std::uint64_t>(i) * 33);
+    expect(degrees_apart(at(80), lead.ahead(at(80))) == 0.0f, "And not when it rests.");
+    Lead wild;
+    wild.update(at(0), 1000), wild.update(at(170), 1016);
+    expect(degrees_apart(at(170), wild.ahead(at(170))) < 5.2f, "Never far.");
+
+    // Hips: the arms first, then all the way, never faster than a person.
+    Hips hips;
+    expect(hips.update(15, false, false, 0.03f) == 0.0f, "Standing, the arms do a little by themselves.");
+    float off = 90;
+    float fastest = 0;
+    int ticks = 0;
+    for (; ticks < 200 && std::fabs(off) >= Hips::kThere; ++ticks) {
+        const float step = hips.update(off, false, false, 0.033f);
+        fastest = std::max(fastest, std::fabs(step) / 0.033f);
+        off -= step;
+    }
+    expect(ticks > 6 && ticks < 25 && fastest <= Hips::kMostRate + 1 && off >= 0 && hips.update(1.0f, false, false, 0.03f) == 0.0f, "A quarter turn takes a moment, and ends.");
+    Hips fast;
+    expect(fast.update(-15, true, false, 0.03f) < 0.0f && fast.update(NAN, true, true, 0.03f) == 0.0f, "Walking they follow at once.");
+
+    expect(walks_on(0, 5, 0, 1) && !walks_on(0, 1, 0, 1) && !walks_on(5, 0, 0, 1) && !walks_on(0, -5, 0, 1) && walks_on(0.5f, 5, 0, 1), "One order lasts for metres.");
+
+    // A gun that points 4 degrees too low, in a game that does what it is told.
+    Level level;
+    level.take(7);
+    const auto pitched = [](float degrees) { return V{0, std::cos(degrees / 57.29578f), std::sin(degrees / 57.29578f)}; };
+    for (int i = 0; i < 200; ++i) level.sample(pitched(-4.0f + level.lift), {0, 10, 0});
+    expect(level.done && std::fabs(level.lift - 4.0f) < Level::kGood, "The gun is raised to where it shoots.");
+    level.take(8);
+    expect(level.lift == 0.0f && !level.done, "Another gun, another measure.");
+    for (int i = 0; i < 200; ++i) level.sample(pitched(-4.0f), {0, 10, 0});
+    expect(level.done && level.lift == 0.0f, "One that does not follow is left alone.");
+    level.take(9);
+    for (int i = 0; i < 200; ++i) level.sample({0, 0, 1}, {0, 10, 0});
+    expect(!level.done && level.lift == 0.0f, "A shape that makes no sense changes nothing.");
+    const V up = raised({0, 0, 1}, {0, 10, 1}, 5.0f);
+    expect(std::fabs(up.z - 1.875f) < 0.01f && up.y == 10 && raised({0, 0, 0}, {0, 0.1f, 1}, 5.0f).z == 1, "Raised by degrees.");
+    expect(barrel({0, 1, 0}, {1, 0, 0}, {-3, 0.2f, 0}).x == -1, "The barrel is the side that looks there.");
+    Look look;
+    expect(look.update(70) && look.update(85) && !look.update(95) && !look.update(80), "A neck turns only so far.");
+
+    // The task itself: an order in one piece while he walks on, and not one for every metre.
+    KeyboardMock mock;
+    keyboardMock = &mock;
+    AimWalkTask task{};
+    const Ref me{77, 1};
+    std::uint64_t t = 1000;
+    float y = 0;
+    for (int i = 0; i < 60; ++i, t += 33, y += 0.05f) task.update(me, {0, y, 0}, {0, y + 30, 0.45f}, {0, 1, 0}, {}, 51, true, t, 3500, 1.0f, false, true);
+    expect(mock.aimPace.size() == 1, "Two seconds straight ahead are one order.");
+    task.update(me, {0, y, 0}, {0, y + 30, 0.45f}, {1, 0, 0}, {}, 51, true, t, 3500, 1.0f, false, true);
+    expect(mock.aimPace.size() == 2, "Another way is another order.");
+    keyboardMock = nullptr;
+}
+
+void test_watched_calls() {
+    using namespace coop_calls;
+    for (const auto& w : watched) {
+        std::vector<std::uint8_t> code(0x60, 0x90);
+        const std::uint8_t load[]{0x48, 0x8B, 0x08, 0xE8};
+        std::memcpy(code.data() + 0x21, load, 4);
+        const auto jump = static_cast<std::int32_t>(static_cast<std::intptr_t>(w.inner) - static_cast<std::intptr_t>(w.entry + 0x21 + 8));
+        std::memcpy(code.data() + 0x25, &jump, 4);
+        expect(!is_it(code.data(), code.size(), w), "Without its name it is not the one.");
+        std::memcpy(code.data() + 0x40, &w.hash, 8);
+        expect(is_it(code.data(), code.size(), w), "The code that was read is known again.");
+        code[0x25] ^= 1;
+        expect(!is_it(code.data(), code.size(), w), "Nor when it goes elsewhere.");
+    }
+    Seen s;
+    s.which = 0, s.nth = 2, s.bytes = 0x40;
+    s.words[2] = 5, s.words[3] = 6, s.words[4] = 7, s.words[5] = 8, s.words[7] = 0x3F800000, s.words[8] = 0xFFFFFFFF;
+    const auto line = words(s, {5, 6, 7, 8}, {});
+    expect(line.find("REPORT_CRIME 2, 64 bytes, P1 at 8:") != std::string::npos && line.find("1C=1.000") != std::string::npos && line.find("20=FFFFFFFF") != std::string::npos && line.find("P2") == std::string::npos,
+           "The line says who is where.");
+}
+
+void test_three_pictures() {
+    using namespace coop_triple;
+    // What each half shows, in thirds of the way from a player's last picture to his new one, over two frames of the game.
+    int shown[2][6]{};
+    for (int step = 0; step < 6; ++step) {
+        const int frame = step / 3, tick = step % 3, eye = frame & 1;
+        for (int player = 0; player < 2; ++player) {
+            const Part what = part(tick, player == eye);
+            // P1's new picture comes with step 0, and P2's with step 3.
+            shown[player][(step + (player ? 3 : 0)) % 6] = what == Part::Early ? 1 : what == Part::Late ? 2 : 3;
+        }
+    }
+    for (const auto& half : shown) expect(half[0] == 1 && half[1] == 1 && half[2] == 2 && half[3] == 2 && half[4] == 3 && half[5] == 3, "Every half goes on by a third with every other picture.");
+
+    // Everything sent comes out late, behind what the game had sent already.
+    Pacer pacer;
+    expect(pacer.send(1) < pacer.send(2), "The first goes first.");
+    for (int i = 0; i < 200; ++i) pacer.learn(std::min(pacer.send(1) + 0.2f, 1.0f), std::min(pacer.send(2) + 0.2f, 1.0f));
+    expect(std::fabs(pacer.send(1) + 0.2f - 1.0f / 3.0f) < 0.02f && std::fabs(pacer.send(2) + 0.2f - 2.0f / 3.0f) < 0.02f, "They are sent sooner until they come out on time.");
+    pacer.recount();
+    for (int i = 0; i < 60; ++i) pacer.learn(1.0f / 3.0f, 2.0f / 3.0f);
+    expect(pacer.widest() < 0.36f, "Evenly spread.");
+    const float before = pacer.send(1);
+    pacer.learn(NAN, 0.5f), pacer.learn(0.6f, 0.4f), pacer.learn(-1.0f, 0.5f);
+    expect(pacer.send(1) == before, "Readings that make no sense change nothing.");
+    for (int i = 0; i < 500; ++i) pacer.learn(0.9f, 0.95f);
+    expect(pacer.send(1) >= 0.03f && pacer.send(2) >= pacer.send(1) + 0.079f && pacer.widest() > 0.8f, "What cannot be evened out stays in bounds, and is known to be uneven.");
+
+    const auto asked = [&](float with, int went, const Pacer& how) {
+        Judge judge;
+        int frames = 0;
+        while (!judge.frame(judge.on() ? 30.0f * with : 30.0f, judge.on() ? went : 0, how) && frames < 5000) ++frames;
+        expect(frames < 700, "It takes less than 700 frames.");
+        return judge;
+    };
+    Pacer even;
+    for (int i = 0; i < 100; ++i) even.learn(0.3f, 0.7f);
+    expect(!Judge{}.on(), "It starts with 2x.");
+    expect(asked(1.03f, 2, even).answer() == Judge::Answer::Yes, "Good and cheap: 3x.");
+    expect(asked(1.2f, 2, even).answer() == Judge::Answer::Slower, "It slows the game down: 2x.");
+    expect(asked(1.0f, 1, even).answer() == Judge::Answer::NoRoom, "Half of them find no room: 2x.");
+    expect(asked(1.0f, 2, pacer).answer() == Judge::Answer::Uneven, "They come out in a bunch: 2x.");
+    {
+        auto judge = asked(1.0f, 2, even);
+        for (int i = 0; i < 3000; ++i) judge.frame(30.0f, 2, even);
+        expect(judge.on(), "It stays while it goes well.");
+        for (int i = 0; i < 2000; ++i) judge.frame(30.0f, 2, pacer);
+        expect(!judge.on() && judge.answer() == Judge::Answer::Uneven, "And goes when it no longer does.");
+        judge.again();
+        expect(judge.answer() == Judge::Answer::Asking, "It can be asked again.");
+    }
+
+    Turns turns;
+    for (int i = 0; i < Turns::kSure; ++i) {
+        expect(!turns.sure(), "Not sure yet.");
+        turns.asked(static_cast<std::uint32_t>(i % 3));
+        expect(turns.open(), "The game is drawing.");
+        turns.shows(static_cast<std::uint32_t>(i % 3));
+    }
+    expect(turns.sure() && !turns.open(), "The game asks for every frame.");
+    turns.shows(1);
+    expect(!turns.sure() && turns.missed() == 1, "It did not ask this time, so it cannot be relied on.");
+    turns.asked(0), turns.shows(2);
+    expect(!turns.sure() && turns.missed() == 2, "It drew on another one than it was told.");
 }
 
 int main(int argc, char** argv) {
@@ -4580,5 +4847,16 @@ int main(int argc, char** argv) {
     test_one_punch();
     test_far_detail();
     test_bullets_on_body();
+    test_ride();
+    test_strides();
+    test_sway();
+    test_focus();
+    test_what_p2_did();
+    test_getting_up();
+    test_tackle();
+    test_gun_pose();
+    test_watched_calls();
+    test_ears();
+    test_three_pictures();
     std::puts("All co-op regression checks passed.");
 }
