@@ -1,4 +1,4 @@
-Split screen NEO 4.10, for VODKA 0.9.0
+Split screen NEO 5.0, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -16,8 +16,34 @@ New version
 Settings
   NEO keeps its own copy of VODKA's settings. Yours come back when the game closes. If that window or the PC went down
   first, start Play-NEO.cmd once more and close the game: that puts them back.
-  These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
-  Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+  These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur
+  and first-person view. DLSS 5 (Neural Rendering) may be on. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 5.0
+  The freeze after P2 died is gone at the root: the game's own way of bringing him back, which sometimes never returned, is
+  no longer used.
+  P2's car camera holds still. Posts and signs behind the car no longer push it, and it no longer swings with frames of
+  unequal length.
+  P2's camera moves with his steps, about as much as P1's does. That is measured from P1's own camera while you play.
+  P2 and the people near him are moved in every frame, also when P1 looks away from them.
+  Right mouse with empty hands: P2 picks somebody out. The camera comes round, he looks at him, and hits go there. A flick of
+  the mouse takes the next one. V greets and B insults. Once somebody is angry, V calms him down and B provokes him.
+  P1's crosshair and weapon wheel no longer show in P2's half.
+  Far apart, each player keeps his own bounced light. The mod compares it with the old way and keeps what flickers less.
+  Fast turns: nobody is in the picture twice any more, and the edges no longer smear into stripes (Smoother halves).
+  FSR 3x: two more pictures between two of the game's. It compares with 2x for a while and keeps what is smoother. It needs
+  "FSR frame generation" to be on in F8, Split screen.
+  Looks for different cards, DLSS 5 included: coop\preset.txt. "auto" picks one by your card, once.
+  Nobody dies at once while the other one is up. He goes down for half a minute; stand by him for a moment and he gets up.
+  The police know what P2 did, as far as somebody saw it, and whether he is on foot or drives. They go for him even when he
+  does not shoot, and leave P1 alone until he does something himself.
+  People mind P2's gun in their back, too, and drivers flee or get out.
+  P2 tackles: E or a click while sprinting, with a gun in his hand as well. Both go down, and he is up first.
+  P2's gun comes up with the game's own movement and points where he shoots. He turns like a person, and his head follows
+  the mouse.
+  Sound for both: the game listens from P1 instead of jumping between you, and shots around P2 are heard however far he is.
+  To find out how, it measures how loud the PC is for a minute or two the first time you are apart. Only the loudness, and
+  nothing is recorded.
 
 New in NEO 4.10
   People mind what P2 does. Whoever sees him threaten, shoot, kill or steal a car runs, and one of them calls the police:
