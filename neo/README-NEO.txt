@@ -1,4 +1,4 @@
-Split screen NEO 4.4, for VODKA 0.9.0
+Split screen NEO 4.5, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -19,6 +19,17 @@ Settings
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
 
+New in NEO 4.5
+  P2's aim, the kick of his gun, and how fast he starts and stops now follow what was measured on P1.
+  Pistols fire as fast as P2 clicks. His shots got the low end and the tail that the game leaves out.
+  One click is one punch. P2 no longer fights on by himself, and right mouse really is a guard.
+  Cover: P2 walks along the wall, leans out to shoot, and one wall that fails no longer spoils all the others.
+  A new crosshair for P2, like P1's.
+  In deep water the crouch key dives and Space goes up. He no longer walks on the sea floor.
+  A dropped frame no longer makes the bounced light start over, and it takes about half the video memory.
+  F8, Teamwork: "P2's gun has punch" and "P2 starts and stops like P1" turn those off. How loud: p2_gun_punch = soft, medium or strong in coop.ini.
+  Once per version the game slows down for two seconds, to measure something for the log.
+
 New in NEO 4.4
   Bounced light and shadows in corners build up again for each player, so they should no longer flicker.
   F8, Split screen, "Steady light" turns that off.
@@ -27,7 +38,6 @@ New in NEO 4.4
 New in NEO 4.3
   Split screen comes back after the map, a menu, alt-tab or the cinematic camera. It could stay on one still picture.
   When P1's camera goes cinematic, P2 keeps his half.
-  P1's camera no longer goes cinematic by itself while he waits in split screen.
 
 New in NEO 4.2
   P1's half no longer jumps and tears while P2 moves.
