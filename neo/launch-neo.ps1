@@ -115,19 +115,62 @@ if (Test-Path -LiteralPath $settings -PathType Leaf) {
     $first = -not (Test-Path -LiteralPath $ours -PathType Leaf)
     $text = [IO.File]::ReadAllText($(if ($first) { $settings } else { $ours }))
     # These have to be so for split screen. The others are only a start, and F10 changes them.
-    $must = [ordered]@{ frame_generation = 'off'; frame_warp = 'off'; motion_blur = 'off'; neural_rendering = 'off'; first_person = 'off'; upscaler = 'dlss' }
-    $start = [ordered]@{ upscaler_mode = 'quality'; ray_reconstruction = 'on'; reflex = 'off'; frame_rate = '60' }
-    $changes = [ordered]@{}
-    foreach ($k in $must.Keys) { $changes[$k] = $must[$k] }
-    if ($first) { foreach ($k in $start.Keys) { $changes[$k] = $start[$k] } }
-    foreach ($k in $changes.Keys) {
-        $line = "(?m)^[ \t]*$k[ \t]*=[^\r\n]*"
-        if ([regex]::IsMatch($text, $line)) { $text = [regex]::Replace($text, $line, "$k = $($changes[$k])") }
-        else { $text = [regex]::Replace($text, '(?m)^\[picture\][ \t]*(\r?\n)', "[picture]`$1$k = $($changes[$k])`$1", 1) }
+    $must = [ordered]@{ frame_generation = 'off'; frame_warp = 'off'; motion_blur = 'off'; first_person = 'off'; upscaler = 'dlss'; ray_reconstruction = 'on'; hdr = 'off'; depth_of_field = 'off' }
+    # Looks for cards of different strength. The first is what looked best on an RTX 4070 Ti at 1920x1080.
+    $looks = [ordered]@{
+        cinematic = @{ picture = [ordered]@{ upscaler_mode = 'balanced'; neural_rendering = 'on'; neural_rendering_style = 'cinematic'; neural_rendering_preset = 'A'; neural_rendering_passes = '2x'
+                neural_rendering_scale = '100%'; neural_rendering_strength = '80%'; neural_rendering_skin_detail = '50%'; neural_rendering_local_tone = '0%'; full_reflections = 'on'
+                texture_detail = '2 levels down'; upscaler_sharpener = 'rcas'; upscaler_sharpening = '1'; crowd_density = '75%'; traffic_density = '75%'; reflex = 'boost'; frame_rate = '120' }
+            untested = [ordered]@{ local_shadow_quality = 'low'; rt_lod_light_shadows = 'on'; shadow_alpha_tinted_shadows = 'on'; shadow_long_shadows = 'on'; vrs_enabled = 'on'; map_msaa = 'on' } }
+        high = @{ picture = [ordered]@{ upscaler_mode = 'balanced'; neural_rendering = 'on'; neural_rendering_style = 'cinematic'; neural_rendering_preset = 'B'; neural_rendering_passes = '1x'
+                neural_rendering_scale = '75%'; neural_rendering_strength = '80%'; full_reflections = 'off'; texture_detail = '2 levels down'; crowd_density = '65%'; traffic_density = '65%'; reflex = 'boost'; frame_rate = '120' }
+            untested = [ordered]@{ local_shadow_quality = 'low'; vrs_enabled = 'on' } }
+        medium = @{ picture = [ordered]@{ upscaler_mode = 'balanced'; neural_rendering = 'off'; full_reflections = 'off'; texture_detail = '2 levels down'; crowd_density = '60%'; traffic_density = '60%'; reflex = 'boost'; frame_rate = '120' }
+            untested = [ordered]@{ local_shadow_quality = 'low'; vrs_enabled = 'on' } }
+        low = @{ picture = [ordered]@{ upscaler_mode = 'performance'; neural_rendering = 'off'; full_reflections = 'off'; texture_detail = '2 levels down'; crowd_density = '45%'; traffic_density = '45%'; reflex = 'boost'; frame_rate = '120' }
+            untested = [ordered]@{ local_shadow_quality = 'low'; vrs_enabled = 'on' } }
     }
+    $wishFile = Join-Path $coop 'preset.txt'
+    $wishFirst = Join-Path $coop 'preset.default.txt' # Yours stays when a new version is unpacked over it.
+    if (-not (Test-Path -LiteralPath $wishFile) -and (Test-Path -LiteralPath $wishFirst)) { Copy-Item -LiteralPath $wishFirst -Destination $wishFile }
+    $wish = if (Test-Path -LiteralPath $wishFile -PathType Leaf) { (Get-Content -LiteralPath $wishFile | Where-Object { $_ -match '^\s*(auto|cinematic|high|medium|low)\s*$' } | Select-Object -First 1) }
+    $wish = if ($wish) { $wish.Trim().ToLowerInvariant() } else { 'auto' }
+    $look = $wish
+    if ($wish -eq 'auto') {
+        # By the card's name and memory. Without an answer it is the one in the middle.
+        $look = 'medium'
+        $ask = if ($env:NEO_TEST_CARD) { $env:NEO_TEST_CARD } elseif ($env:SystemRoot) {
+            $tool = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+            if (Test-Path -LiteralPath $tool -PathType Leaf) { try { (& $tool '--query-gpu=name,memory.total' '--format=csv,noheader,nounits' | Select-Object -First 1) } catch { '' } }
+        }
+        if ("$ask" -match 'RTX\s+(\d)0(\d)0.*,\s*(\d+)') {
+            $series = [int]$Matches[1]; $class = [int]$Matches[2]; $gb = [int]$Matches[3] / 1024
+            $look = if ($gb -ge 11.5 -and $series -ge 4 -and $class -ge 7) { 'cinematic' }
+                elseif ($gb -ge 11.5 -and $class -ge 7) { 'high' }
+                elseif ($gb -ge 7.5) { 'medium' } else { 'low' }
+        }
+    }
+    # Once for each choice. What F10 says afterwards stays.
+    $marker = Join-Path $shvi 'settings-5.0.txt'
+    $had = if (Test-Path -LiteralPath $marker -PathType Leaf) { (Get-Content -Raw -LiteralPath $marker).Trim() } else { '' }
+    $fresh = $had -ne "$wish $look"
+    function Put([string]$all, [string]$section, [string]$k, [string]$v) {
+        $line = "(?m)^[ \t]*$k[ \t]*=[^\r\n]*"
+        if ([regex]::IsMatch($all, $line)) { return [regex]::Replace($all, $line, "$k = $v") }
+        if (-not [regex]::IsMatch($all, "(?m)^\[$section\]")) { $all = $all.TrimEnd() + "`r`n`r`n[$section]`r`n" }
+        ([regex]"(?m)^\[$section\][ \t]*(\r?\n)").Replace($all, "[$section]`$1$k = $v`$1", 1)
+    }
+    if ($fresh) {
+        foreach ($section in 'picture', 'untested') { foreach ($k in $looks[$look][$section].Keys) { $text = Put $text $section $k $looks[$look][$section][$k] } }
+    }
+    foreach ($k in $must.Keys) { $text = Put $text 'picture' $k $must[$k] }
     Copy-Item -Force -LiteralPath $settings -Destination $yours
     $swapped = $true
     [IO.File]::WriteAllText($settings, $text)
+    if ($fresh) {
+        Set-Content -Encoding UTF8 -LiteralPath $marker -Value "$wish $look"
+        Write-Host "Set up for split screen with the look '$look'. F10 changes it, and it stays that way. Other looks: coop\preset.txt"
+    }
 } else {
     Write-Host 'No VODKA settings yet, so it starts with its own.'
 }

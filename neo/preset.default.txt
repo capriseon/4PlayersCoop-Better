@@ -1,0 +1,12 @@
+How the game looks with NEO. Leave one word on a line of its own, then start Play-NEO.cmd.
+
+auto
+
+  auto       picks one of these by your graphics card
+  cinematic  DLSS 5 in full, for an RTX 4070 or better with 12 GB
+  high       DLSS 5 in its lighter form, for 12 GB cards that are a little slower
+  medium     without DLSS 5, for 8 to 10 GB
+  low        for less than that, or when frames matter more than looks
+
+It is put in once. Whatever you change with F10 afterwards stays, until you pick another word here.
+DLSS 5 needs its files once: VODKA's launcher, System page.
