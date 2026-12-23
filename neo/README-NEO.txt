@@ -1,4 +1,4 @@
-Split screen NEO 4.2, for VODKA 0.9.0
+Split screen NEO 4.3, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,11 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.3
+  Split screen comes back after the map, a menu, alt-tab or the cinematic camera. It could stay on one still picture.
+  When P1's camera goes cinematic, P2 keeps his half.
+  P1's camera no longer goes cinematic by itself while he waits in split screen.
 
 New in NEO 4.2
   P1's half no longer jumps and tears while P2 moves.
