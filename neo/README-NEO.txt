@@ -1,4 +1,4 @@
-Split screen NEO 4.9, for VODKA 0.9.0
+Split screen NEO 4.10, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,16 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.10
+  People mind what P2 does. Whoever sees him threaten, shoot, kill or steal a car runs, and one of them calls the police:
+  nine seconds, with a red "Calling the police" over his head. Stop him and nobody comes. The stars are P1's.
+  P2's gun also counts when he points it out of a car, and people far from P1 are no longer left out.
+  A car that does not go when P2 steps on it gets its engine turned on, is woken up, and in the end pushed.
+  What keeps P2 and his car awake far from P1 now starts at 30 m, not at 90, and in a car at 15 m.
+  Beyond 120 m the game keeps the ground between the two of you, not only around P1. F8, Split screen, turns it off.
+  People near P2 are asked to keep their detail, too.
+  Something new holds up other new things for eight seconds only until it has worked once on your PC, not in every session.
 
 New in NEO 4.9
   Play-NEO.cmd stops and says so when it is in a folder with an older VODKA.
