@@ -1997,6 +1997,33 @@ void test_split_screen() {
         camera.trail(0.5f, true, 0.016f);
     }
     expect(std::fabs(camera.yaw - 0.5f) < 0.05f, "While driving it swings back behind the car.");
+    {
+        // Into a corner it looks ahead a little, more so when fast, and never swings at once.
+        const auto drive = [&](float speed, float turning, float seconds) {
+            FollowCamera car;
+            car.start(0.0f);
+            car.speed = speed;
+            float heading = 0.0f, most = 0.0f, last = car.yaw;
+            for (float t = 0.0f; t < seconds; t += 0.033f) {
+                heading += turning * 0.033f;
+                car.look(0, 0, 1, false, 0.033f);
+                car.trail(heading, true, 0.033f, turning);
+                most = std::max(most, std::fabs(car.yaw - last)), last = car.yaw;
+            }
+            return std::pair{std::remainder(heading - car.yaw, 6.2831853f), most};
+        };
+        const auto [lagFast, jerkFast] = drive(30.0f, 0.5f, 5.0f);
+        const auto [lagSlow, jerkSlow] = drive(6.0f, 0.5f, 5.0f);
+        expect(lagFast > -0.05f && lagFast < 0.10f && lagSlow > lagFast + 0.05f && lagSlow < 0.4f, "Fast, the view keeps up with a corner.");
+        expect(jerkFast < 0.06f && jerkSlow < 0.06f, "It never jumps to get there.");
+        FollowCamera car;
+        car.start(1.0f);
+        car.speed = 20.0f;
+        for (int i = 0; i < 10; ++i) car.look(3, 0, 1, false, 0.033f), car.trail(0.0f, true, 0.033f, 0.0f);
+        const float held = car.yaw;
+        for (int i = 0; i < 16; ++i) car.look(0, 0, 1, false, 0.033f), car.trail(0.0f, true, 0.033f, 0.0f);
+        expect(std::fabs(car.yaw - held) < 0.001f, "For a moment after the mouse it stays where the player looked.");
+    }
 
     for (const auto layout : {Layout::Sides, Layout::Stacked}) {
         const auto map = map_inset(layout);
@@ -4508,6 +4535,7 @@ int main(int argc, char** argv) {
     test_p2_feel();
     test_turns_that_slip();
     test_one_punch();
+    test_far_detail();
     test_bullets_on_body();
     std::puts("All co-op regression checks passed.");
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <shvi/vi_ui.hpp>
+#include "coop_far.h"
 #include "coop_tactics.h"
 #include "coop_crew.h"
 #include "coop_house.h"
@@ -37,7 +38,7 @@ enum class Operation {
     ToggleInfiniteAmmo, CyclePhoneCamera, CycleMenuShortcut, ToggleMouseAim, ToggleLookAim, CycleAimAssist, ToggleVibration,
     CycleTeammateTags, ToggleTeammateBlips, ToggleTeammateXray,
     CycleSplitMode, CycleSplitLayout, ToggleSplitMap, CycleSplitMouse, SwapSplitPictures,
-    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
+    ToggleSplitAim, ToggleSplitSharp, ToggleStopWarp, ToggleSplitCar, ToggleRealGunfire, ToggleVoice, CycleCarPower, ToggleSplitHud, CycleSplitWorld, CycleFarDetail, CyclePrompts, CycleSplitFov, WatchReaders, ToggleHoldups, ToggleTackles,
     ToggleExtra, HouseOrder, ContractOrder, TrackOrder, CycleRole, CycleSharpness, CycleFrameCap
 };
 enum class SlotState { Empty, Creating, Waiting, Untracked, Active, Dead, Removing, Failed };
@@ -120,6 +121,7 @@ struct View {
     bool splitMap = true;
     int splitMouse = 100;
     coop_scene::Mode splitWorld = coop_scene::Mode::Deep;
+    coop_far::Way farDetail = coop_far::Way::First;
     coop_tactics::Switches extras{};
     coop_crew::Role role = coop_crew::Role::None;
     coop_house::Shown house;
@@ -152,7 +154,7 @@ struct View {
             teammateXray == other.teammateXray &&
             splitMode == other.splitMode && splitLayout == other.splitLayout && splitMap == other.splitMap &&
             splitMouse == other.splitMouse && splitAim == other.splitAim &&
-            splitWorld == other.splitWorld && extras == other.extras && role == other.role && house == other.house && contracts == other.contracts && tracks == other.tracks && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
+            splitWorld == other.splitWorld && farDetail == other.farDetail && extras == other.extras && role == other.role && house == other.house && contracts == other.contracts && tracks == other.tracks && sharpness == other.sharpness && prompts == other.prompts && splitFov == other.splitFov && frameCap == other.frameCap && holdups == other.holdups && tackles == other.tackles && splitSharp == other.splitSharp && splitCar == other.splitCar && splitHud == other.splitHud && realGunfire == other.realGunfire && voice == other.voice && carPower == other.carPower && stopWarp == other.stopWarp && splitProblem == other.splitProblem &&
             friendlyFireEnabled == other.friendlyFireEnabled &&
             autoReviveClones == other.autoReviveClones &&
             testingEnabled == other.testingEnabled && testingAvailable == other.testingAvailable &&
@@ -360,6 +362,9 @@ public:
         Button(split, "P2 hair fix (test)", {Operation::CycleSplitWorld})
             .Tag(coop_scene::labels[static_cast<unsigned>(view.splitWorld)], view.splitWorld == coop_scene::Mode::Off ? kTagMuted : kTagOn)
             .Hint("Way 4 is known to work, but bends the sound. Ways 1 to 3 give P1's place back just before that: try 3 first, then 2 and 1");
+        Button(split, "Detail far apart (test)", {Operation::CycleFarDetail})
+            .Tag(coop_far::labels[static_cast<unsigned>(view.farDetail)], view.farDetail == coop_far::Way::Off ? kTagMuted : kTagOn)
+            .Hint("Faces and detail when the two of you are far apart. Stand 60 m or more away from each other and try the ways: which one keeps your faces?");
         Button(split, "Sound check (test)", {Operation::WatchReaders})
             .Hint("With Way 4 on, writes down for two seconds which part of the game makes the sound wander. Send the log afterwards");
         Button(split, "P1's prompts", {Operation::CyclePrompts})
@@ -769,6 +774,7 @@ private:
             case Operation::CycleSplitMouse:
             case Operation::CycleCarPower:
             case Operation::CycleSplitWorld:
+            case Operation::CycleFarDetail:
             case Operation::CyclePrompts:
             case Operation::CycleSplitFov:
             case Operation::CycleRole:

@@ -88,6 +88,28 @@ struct Shared {
     std::array<int, 2> by{};
 };
 std::vector<Shared> sharedMaps;
+// The store of the light that bounces around. It is made anew in every other frame only, and who says so is looked for:
+// the way there, once for each of these.
+struct Maker { std::uint32_t width, height; std::array<void*, 28> way{}; unsigned deep = 0; };
+std::array<Maker, 4> makers{{{2304, 576}, {1280, 2560}, {2048, 512}, {1280, 320}}};
+void note_maker(const Shape& shape) {
+    for (auto& m : makers)
+        if (m.width == shape.width && m.height == shape.height && !m.deep) m.deep = RtlCaptureStackBackTrace(1, static_cast<DWORD>(m.way.size()), m.way.data(), nullptr);
+}
+void tell_makers() {
+    for (const auto& m : makers) {
+        if (!m.deep) continue;
+        std::string words;
+        for (unsigned i = 0; i < m.deep; ++i) {
+            const auto at = reinterpret_cast<std::uintptr_t>(m.way[i]);
+            if (at < image || at >= image + 0x10000000) continue;
+            char one[16];
+            std::snprintf(one, sizeof(one), " %llX", static_cast<unsigned long long>(at - image));
+            words += one;
+        }
+        log("split screen: light store %ux%u is written from%s", m.width, m.height, words.empty() ? " outside the game's own code" : words.c_str());
+    }
+}
 std::array<int, 2> sharedFrames{};
 int calm = 0, most = 0, copied = 0, ran = 0, said = 0;
 std::uint64_t presents = 0, bytes = 0;
@@ -164,6 +186,7 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
                 std::lock_guard lock(mutex);
                 auto it = std::find_if(sharedMaps.begin(), sharedMaps.end(), [&](const Shared& m) { return m.at == b.resource; });
                 if (it == sharedMaps.end() && sharedMaps.size() < 96) it = sharedMaps.insert(sharedMaps.end(), Shared{b.resource, shape});
+                if (it != sharedMaps.end()) note_maker(shape);
                 if (it != sharedMaps.end()) it->now = true, it->layout = b.layoutAfter, it->slices |= b.levels && b.slices && b.firstSlice < 32 ? ((b.slices >= 32 ? 0xFFFFFFFFu : (1u << b.slices) - 1) << b.firstSlice) : 0;
             }
             if (!tiny(shape) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
@@ -395,10 +418,11 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         if (said <= 2) {
             int maps = 0;
             for (const auto& m : sharedMaps)
-                if (++maps <= 40)
+                if ((m.writes & 0xFFFF) == 0xAAAA || (m.writes & 0xFFFF) == 0x5555 || ++maps <= 24)
                     log("split screen: shared map %ux%ux%u levels %u format %u%s, layout %u, parts %X, writes %08X, in %d of P1's %d frames and %d of P2's %d", m.shape.width, m.shape.height, m.shape.depth, m.shape.levels,
                         m.shape.format, m.shape.volume ? " volume" : "", m.layout, m.slices, m.writes, m.by[0], sharedFrames[0], m.by[1], sharedFrames[1]);
         }
+        if (said <= 2) tell_makers();
         sharedMaps.clear();
         sharedFrames = {};
         int lines = 0;

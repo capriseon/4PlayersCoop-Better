@@ -224,6 +224,8 @@ Toggle **Dynamic camera** in the menu or with **F6**, **Ctrl+6** or **LB/L1 + R3
 
 **Voice (test).** The character uses its own voice, so some have less to say. If the game closes while this is first tried, it is off the next time.
 
+**Detail far apart (test).** The game picks how much detail people, cars and things get by where the camera was last, and with two players in turns that is always the other one. Far apart both of you lose your faces in your own half. **Split screen → Detail far apart** tells the game where the player of the next frame is. Way 1 does it for what the game itself measures from, Way 2 also for whoever works out a distance, Way 3 for everybody. If hair floats beside somebody, that way goes too far.
+
 **FSR frame generation (test).** The same idea with AMD's FSR 3, run once for each player with only his own pictures. It makes the missing picture from the one before and the one after, so edges and people come out cleaner than with Smoother halves. The one after has to be there first, so both of you see everything one frame of the game later: about 40 ms at 25 frames per second. **Split screen → FSR frame generation** turns it off, and Smoother halves takes over. It needs DLSS and the `fsr` folder that comes with VODKA, and about 100 to 140 MB of video memory per player at 1920x1080. VODKA's own frame generation stays off.
 
 **Smoother halves (test).** The game draws the two of you in turns, so each half used to change only with every other frame. With **Split screen → Smoother halves** the missing one is made from that player's last picture, the depth in it and where his camera is by now. It needs DLSS. **Quicker camera** goes by the newest camera of all, a bit like Reflex 2, and is off at first because edges may wobble.
