@@ -204,6 +204,8 @@ int main() {
     CHECK(!wrongHandle && evals == 40, "each player keeps to one feature (%d wrong of %d)", wrongHandle, evals);
     CHECK(!resets && !unchanged, "no new starts, all motion rewritten (%d, %d)", resets, unchanged);
     CHECK(fabsf(gotMs - 32) < .01f, "frame time covers both turns (%.1f ms)", gotMs);
+    { const float was = gotMs; auto tell = [&] { in.seconds = tick & 1 ? .024f : .040f; }; std::map<int, float> told; auto draw = onDraw; onDraw = [&](int who, int n2) { draw(who, n2); told[who] = gotMs; }; measure = false; for (int i = 0; i < 30; ++i) { tell(); go(1); }
+      printf("     frame times as told: %.1f and %.1f ms\n", told[0], told[1]); CHECK(fabsf(told[1] - 42.67f) < .3f || fabsf(told[1] - 25.6f) < .3f, "frames of unequal length: each counts what its own is worth"); CHECK(fabsf(told[0] - 32) < .1f, "a frame that is not recognised counts as before"); onDraw = draw; in.seconds = 0; go(6); gotMs = was; measure = true; }
     CHECK(nStatic > 100000 && worstStatic < .6 && over * 1000 < nStatic, "still things: %ld points, worst %.2f px off, %ld over half", nStatic, worstStatic, over);
     { const auto keep1 = p1; const auto keep2 = in.p2; const double cx = -1243, cy = 768;
       for (double apart : {0.35, 0.8, 1.4}) { double all = 0, none = 0; long n = 0; 
@@ -233,6 +235,17 @@ int main() {
       CHECK((void*)par.v.at("GBuffer.SpecularMvec") == mirrored, "the reflection motion is put back"); (void)sawMirror;
       { frozen = true; measure = false; go(30); wrongHandle = 0; worstStatic = 0; nStatic = 0; measure = true; go(16); CHECK(!wrongHandle && worstStatic < .6 && nStatic > 20000, "the engine's camera stuck: Ray Reconstruction's own is used (%d wrong, %.2f px)", wrongHandle, worstStatic); frozen = false; measure = false; go(30); }
       pset<int>(&par, "DLSS.Denoise.Mode", 0); first = plain; resets = 0; go(4); CHECK(resets == 2 && made() == m0 + 1, "switching back starts both over once (%d)", resets); }
+    { // DLSS 5: a feature on the finished picture, with a memory of its own.
+      CHECK(!WatchNeural(logfn), "DLSS 5 is not there yet"); HMODULE nr = LoadLibraryA("nvngx_dlssnr.dll"); CHECK(nr != nullptr, "stand-in DLSS 5 loaded"); CHECK(WatchNeural(logfn), "and found");
+      auto nrEval = (unsigned (*)(void*, const void*, const void*, const void*))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_EvaluateFeature"); auto nrMake = (unsigned (*)(void*, int, void*, void**))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_CreateFeature"); auto nrRelease = (unsigned (*)(void*))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_ReleaseFeature");
+      auto nrMade = (int (*)())(void*)GetProcAddress(nr, "Made"); auto nrLive = (int (*)())(void*)GetProcAddress(nr, "Live"); static const void* lit; static int litReset; ((void (*)(void*))(void*)GetProcAddress(nr, "SetEval"))((void*)+[](void*, const void* h, const void* p) { lit = h; auto* q = (const Par*)p; litReset = q->v.count("DLSSNR.Reset") ? (int)q->v.at("DLSSNR.Reset") : 0; });
+      Par np; np.vt = pv; pset<int>(&np, "DLSSNR.Reset", 0); void* light = nullptr; nrMake(el, 1, &np, &light); int wrong = 0, resets2 = 0, seen2[2]{}; bool twice = false; std::map<const void*, int> of; auto before = onDraw;
+      onDraw = [&](int who, int n2) { before(who, n2); if (twice) before(who, n2); ea->Reset(); el->Reset(ea, nullptr); nrEval(el, light, &np, nullptr); if (twice) nrEval(el, light, &np, nullptr); el->Close(); resets2 += litReset; if (who < 2) { ++seen2[who]; if (of.count(lit) && of[lit] != who) ++wrong; of[lit] = who; } };
+      go(10); CHECK(nrMade() == 1 && !HasOwnNeural(), "off: left alone"); of.clear(); wrong = 0; seen2[0] = seen2[1] = resets2 = 0; OwnNeural(true); go(40);
+      CHECK(nrMade() == 2 && HasOwnNeural() && of.size() == 2 && !wrong && seen2[0] > 10 && seen2[1] > 10, "each player's picture is lit from his own memory (%d made, %d wrong of %d and %d)", nrMade(), wrong, seen2[0], seen2[1]);
+      CHECK(resets2 == 1 && !np.v.at("DLSSNR.Reset"), "P2's starts empty, once (%d)", resets2);
+      twice = true; of.clear(); go(6); CHECK(of.size() == 1 && of.count(light), "two pictures at once: nobody is guessed"); twice = false;
+      OwnNeural(false); go(2); of.clear(); go(6); CHECK(of.size() == 1 && of.count(light), "off again: VODKA's own"); nrRelease(light); CHECK(nrLive() == 0, "both are let go of"); onDraw = before; go(4); }
     const int l0 = live(); release(first); CHECK(live() == l0 - 2, "letting go of one lets go of both");
     CHECK(SUCCEEDED(dev->GetDeviceRemovedReason()), "device still fine");
     Shutdown(); { Par warp; warp.vt = pv; pset<unsigned>(&warp, "Latewarp.FrameID", 7); int was = warps; evaluate(el, first, &warp, nullptr); CHECK(warps == was + 1, "after unloading, DLSS is untouched"); }
