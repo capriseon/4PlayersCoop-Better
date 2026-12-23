@@ -1,4 +1,4 @@
-Split screen NEO 4.8, for VODKA 0.9.0
+Split screen NEO 4.9, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,13 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.9
+  Play-NEO.cmd stops and says so when it is in a folder with an older VODKA.
+  P2's car turned only a third to a half as far as his wheels should make it. While he holds A or D, the mod now asks for
+  what is missing, as long as the car does not slide.
+  The log compares P1's and P2's driving, and finds more about what refreshes the bounced light in one go. For that it
+  reads the game's memory for a while during the first minutes, once.
 
 New in NEO 4.8
   The crash while P2 aims (4.7, after about a minute) is caught and the game goes on.
