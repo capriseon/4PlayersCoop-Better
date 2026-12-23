@@ -1,4 +1,4 @@
-Split screen NEO 4.3, for VODKA 0.9.0
+Split screen NEO 4.4, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,11 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.4
+  Bounced light and shadows in corners build up again for each player, so they should no longer flicker.
+  F8, Split screen, "Steady light" turns that off.
+  The log compares P1 and P2: starting, stopping, aiming, shooting, reloading and what the camera does.
 
 New in NEO 4.3
   Split screen comes back after the map, a menu, alt-tab or the cinematic camera. It could stay on one still picture.
