@@ -19,6 +19,17 @@ Settings
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur
   and first-person view. DLSS 5 (Neural Rendering) may be on. The upscaler has to be DLSS. Everything else is yours to change with F10.
 
+New in NEO 5.1
+  The freeze with FSR 3x is found and fixed. If its pictures ever wait for each other again, it goes back to 2x by itself.
+  P2 hits people right in front of him, and heads that look out over what they hide behind.
+  P2 blocks with right mouse and Space, with empty hands. Space right before the hit is a parry. Right mouse alone only
+  picks somebody out, and Space does not jump meanwhile.
+  Cars and what moves no longer jump forwards and back when the two players' frames take unequally long.
+  DLSS 5 remembers each player's picture by itself, so the light should hold still. It needs more video memory, and is tried
+  out after a while. F8, Split screen, "DLSS 5 for each (test)".
+  Officers whom the game keeps on P1 shoot at P2 as well, and nobody minds P1 while only P2 is wanted.
+  You can get each other up from 3.6 m away instead of 2.2 m.
+
 New in NEO 5.0
   The freeze after P2 died is gone at the root: the game's own way of bringing him back, which sometimes never returned, is
   no longer used.
