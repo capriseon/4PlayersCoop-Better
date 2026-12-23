@@ -6591,6 +6591,8 @@ void run(void*) {
         bool rideKnown = false;
         bool earsOn = false;     // The game's ears are kept with P1.
         std::uint64_t earsFromMs = 0;
+        std::uint64_t wheelUntilMs = 0; // P2's half stands still until then: P1's weapon wheel is in every picture.
+        std::uint64_t thirdMs = 0; // How long FSR 3x has really been on.
         bool storeApart = false; // Far enough for the bounced light to be another one.
         float rushing = 0.0f; // Seconds that somebody has been driving fast, and then how long it still counts.
         int sharpness = 1, fov = 1;
@@ -6609,7 +6611,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false;
+        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, thirdKnown = false, thirdMarked = false;
         bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
@@ -6673,6 +6675,7 @@ void run(void*) {
     split.sharp = !coop_setting_is(coopIni, coop_dlss::setting, "off");
     split.smoothKnown = coop_setting_is(coopIni, "smooth_halves_known", "10");
     split.fsrKnown = coop_setting_is(coopIni, "fsr_halves_known", "1");
+    split.thirdKnown = coop_setting_is(coopIni, "fsr_3x_known", "1");
     split.allKnown = split.smoothKnown;
     split.stopWarp = !coop_setting_is(coopIni, coop_split::warp_setting, "off");
     split.world = coop_scene::parse(load_coop_setting(coopIni, coop_scene::setting));
@@ -7146,9 +7149,10 @@ void run(void*) {
             if (coop_setting_is(coopIni, name, "off")) save_coop_setting(coopIni, name, "on");
     }
     if (lastTrial == "all_at_once") {
-        split.allKnown = split.smoothKnown = split.fsrKnown = false;
+        split.allKnown = split.smoothKnown = split.fsrKnown = split.thirdKnown = false;
         save_coop_setting(coopIni, "smooth_halves_known", "no");
         save_coop_setting(coopIni, "fsr_halves_known", "no");
+        save_coop_setting(coopIni, "fsr_3x_known", "no");
         api->log("story_probe: the game closed while everything was starting together; one after the other this time");
     }
     if (lastTrial == coop_scene::setting) {
@@ -8312,6 +8316,7 @@ void run(void*) {
                         split.moreTried |= index == coop_tactics::at(Extra::MoreDetail);
                         split.smoothTried |= index == coop_tactics::at(Extra::Smooth);
                         split.fsrTried |= index == coop_tactics::at(Extra::Fsr);
+                        split.thirdTried |= index == coop_tactics::at(Extra::Third);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
@@ -9984,6 +9989,17 @@ void run(void*) {
                 }
                 // One of the two, never both. Until FSR has started, and wherever it cannot, the mod's own way goes on.
                 coop_split::FsrHalves(split.sharp && split.fsrTried && extra(Extra::Fsr));
+                // Only on top of that, and once that has gone well.
+                if (split.fsrKnown && !split.thirdTried && split.thirdKnown) split.thirdTried = true;
+                if (split.sharp && split.fsrKnown && coop_split::HasFsrHalves()) turn_on(split.thirdTried, Extra::Third, 12);
+                // It compares first, so what is new only starts a while later.
+                if (coop_split::HasFsrThree() && !split.thirdKnown && !std::exchange(split.thirdMarked, true)) trial.begin("fsr_3x", tNow);
+                if (coop_split::HasFsrThree()) split.thirdMs += static_cast<std::uint64_t>(dt * 1000.0f);
+                if (split.thirdTried && !split.thirdKnown && split.thirdMs > TrialMark::kSurvivedMs) {
+                    split.thirdKnown = true;
+                    save_coop_setting(coopIni, "fsr_3x_known", "1");
+                }
+                coop_split::FsrThree(split.thirdTried && extra(Extra::Third));
                 coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth) && !coop_split::HasFsrHalves(), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {
@@ -13294,7 +13310,9 @@ void run(void*) {
                 if (p1Aims) split.p1BusyUntilMs = tNow + 350;
                 frame.p1Busy = tNow < split.p1BusyUntilMs;
                 frame.even = extra(Extra::EvenLight);
-                frame.holdP2 = split.live && wheelShown;
+                // Shown pictures are a frame or two behind, and the wheel takes a moment to go.
+                if (wheelShown) split.wheelUntilMs = tNow + 220;
+                frame.holdP2 = split.live && tNow < split.wheelUntilMs;
                 frame.p1Dot = !split.live ? 0.0f : p1Aims ? 64.0f : 18.0f;
                 frame.p1Lens = split.p1Wider;
                 frame.sharpness = coop_split::sharp_amounts[static_cast<std::size_t>(split.sharpness)];

@@ -145,7 +145,7 @@ std::atomic<Step> step{Step::None};
 std::unique_ptr<Contexts> making;           // Only the worker's until it says Made or Refused.
 std::unique_ptr<Contexts> now;              // Only touched where pictures are shown.
 std::vector<std::pair<std::uint64_t, std::unique_ptr<Contexts>>> leaving;
-Com<ID3D12Resource> clean;                  // His new picture without the words in it.
+std::array<Com<ID3D12Resource>, 2> clean;   // Each player's new picture without the words in it.
 Com<ID3D12Resource> between;                // The picture in between, for as long as it takes to put it on the screen.
 std::array<std::uint64_t, 2> seen{}, given{}; // The upscaler's count for the last picture, and FSR's own.
 std::array<double, 2> lastMs{};
@@ -242,7 +242,8 @@ DWORD WINAPI make(void*) {
 
 void put_away(Graphics& g) {
     if (now) leaving.emplace_back(g.fenceLast + 1, std::move(now));
-    for (auto* some : {&between, &clean})
+    triple::put_away(g);
+    for (auto* some : {&between, &clean[0], &clean[1]})
         if (*some) g.retired.emplace_back(g.fenceLast + 1, std::move(*some));
 }
 
@@ -316,7 +317,7 @@ bool fit(Graphics& g, const Flow& flow) {
 
 const auto kRead = static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 bool fit_between(Graphics& g) {
-    if (between && clean) return true;
+    if (between && clean[0] && clean[1]) return true;
     D3D12_HEAP_PROPERTIES place{};
     place.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{};
@@ -326,15 +327,15 @@ bool fit_between(Graphics& g) {
     desc.Format = g.format;
     desc.SampleDesc.Count = 1;
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-    for (auto* some : {&between, &clean})
+    for (auto* some : {&between, &clean[0], &clean[1]})
         if (FAILED(g.device->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, kRead, nullptr, __uuidof(ID3D12Resource), some->out()))) return false;
     return true;
 }
-ID3D12Resource* without_words() { return clean.get(); }
+ID3D12Resource* without_words(std::size_t p) { return clean[p].get(); }
 
 // `eye`'s new picture has just been kept. Gives the one between it and his last one, or nothing when there is none:
-// at the start, after a cut, or when one of his went missing.
-ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye) {
+// at the start, after a cut, or when one of his went missing. With `three` it is the first of two, and triple:: has both.
+ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, bool three) {
     tidy(g);
     if (!wanted.load()) idle(g);
     if (!wanted.load() || refused || eye < 0) return nullptr;
@@ -384,7 +385,7 @@ ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye) {
     ffxDispatchDescFrameGeneration make{};
     make.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATION;
     make.commandList = list;
-    make.presentColor = as_resource(clean.get(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    make.presentColor = as_resource(clean[p].get(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     make.outputs[0] = as_resource(between.get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
     make.numGeneratedFrames = 1;
     make.reset = afresh;
@@ -396,11 +397,11 @@ ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye) {
     {
         // The two kept pictures are only ready for drawing with.
         const auto kDraw = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-        const D3D12_RESOURCE_BARRIER open[]{change(g.frames[p].get(), kDraw, kRead), change(g.earlier[p].get(), kDraw, kRead), change(clean.get(), kRead, kWrite)};
-        const D3D12_RESOURCE_BARRIER shut[]{change(g.frames[p].get(), kRead, kDraw), change(g.earlier[p].get(), kRead, kDraw), change(clean.get(), kWrite, kRead),
+        const D3D12_RESOURCE_BARRIER open[]{change(g.frames[p].get(), kDraw, kRead), change(g.earlier[p].get(), kDraw, kRead), change(clean[p].get(), kRead, kWrite)};
+        const D3D12_RESOURCE_BARRIER shut[]{change(g.frames[p].get(), kRead, kDraw), change(g.earlier[p].get(), kRead, kDraw), change(clean[p].get(), kWrite, kRead),
                                             change(between.get(), kRead, kWrite)};
         list->ResourceBarrier(3, open);
-        words.record(list, g.frames[p].get(), g.earlier[p].get(), clean.get(), g.format, g.width, g.height);
+        words.record(list, g.frames[p].get(), g.earlier[p].get(), clean[p].get(), g.format, g.width, g.height);
         list->ResourceBarrier(4, shut);
     }
     const auto shut = change(between.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
@@ -421,6 +422,7 @@ ID3D12Resource* frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye) {
         if (lines++ < 10) log("split screen: FSR for each half: 1200 pictures made, %d times started afresh, %d of them because pictures were missing", counts.fresh, counts.late);
         counts = {};
     }
+    if (three && triple::thirds[p][0]) return triple::spread(g, list, eye, between.get(), {flow.motion.get(), flow.depth.get(), static_cast<float>(flow.usedWidth), static_cast<float>(flow.usedHeight)});
     return between.get();
 }
 
