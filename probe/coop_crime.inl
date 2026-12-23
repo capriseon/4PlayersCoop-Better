@@ -3,7 +3,7 @@ class Crimes {
 public:
     struct Natives {
         bool stars = false, level = false, flee = false, fleeing = false, combat = false, fight = false, sight = false, groups = false, drawable = false, dead = false, mission = false, armed = false, human = false,
-             ignore = false, block = false, shooting = false, clear = false, go = false, turn = false, speed = false, hurtBy = false, aimWalk = false, bullet = false;
+             ignore = false, block = false, shooting = false, clear = false, go = false, turn = false, speed = false, hurtBy = false, aimWalk = false, bullet = false, everyone = false;
         bool ready() const { return flee && fleeing && combat && groups && drawable && dead; }
     } natives;
     FirstSteps steps;
@@ -135,8 +135,14 @@ private:
             if (!ignored_player()) say("only P2 did it: the police leave P1 alone");
             ignored_ = player_, ignoreMs_ = nextMs_ + 2000;
             A::SET_POLICE_IGNORE_PLAYER(ignored_, true);
+            // That alone did not keep them off him: three officers fought P1 for half a minute after it.
+            if (natives.everyone) A::SET_EVERYONE_IGNORE_PLAYER(ignored_, true), everyone_ = true;
         } else if (!on && ignored_player()) {
-            if (A::DOES_ENTITY_EXIST(ignored_)) A::SET_POLICE_IGNORE_PLAYER(ignored_, false);
+            if (A::DOES_ENTITY_EXIST(ignored_)) {
+                A::SET_POLICE_IGNORE_PLAYER(ignored_, false);
+                if (everyone_) A::SET_EVERYONE_IGNORE_PLAYER(ignored_, false);
+            }
+            everyone_ = false;
             ignored_ = {};
             say("the police mind P1 again");
         }
@@ -398,6 +404,7 @@ private:
     std::vector<Sent> sent_;
     std::vector<Ref> hitBefore_;
     Ref car_{}, driver_{}, robbed_{}, stolen_{}, player_{}, ignored_{};
+    bool everyone_ = false;
     std::uint64_t takingMs_ = 0, robbedMs_ = 0, shotMs_ = 0, struckMs_ = 0, nextMs_ = 0, askMs_ = 0, policeMs_ = 0, reportedMs_ = 0, seenMs_ = 0, didMs_ = 0, ignoreMs_ = 0;
     std::size_t goods_ = 0;
     bool p1Shot_ = false;

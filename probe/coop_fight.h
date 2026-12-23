@@ -24,11 +24,14 @@ struct Dodge {
 };
 
 // How much of the health a hit took comes back.
-constexpr int given_back(int lost, bool dodged, bool guarded) {
+constexpr int given_back(int lost, bool dodged, bool guarded, bool parried = false) {
     // More than this is no punch.
     if (lost <= 0 || lost > 60) return 0;
-    return dodged ? lost : guarded ? (lost * 3 + 3) / 4 : 0;
+    return dodged || parried ? lost : guarded ? (lost * 3 + 3) / 4 : 0;
 }
+// His arms up for only a moment when the hit comes: it is turned away, and the other one stumbles.
+inline constexpr std::uint64_t kParryMs = 420;
+constexpr bool parries(bool guards, std::uint64_t sinceMs, std::uint64_t now) { return guards && sinceMs && now - sinceMs <= kParryMs; }
 
 // One click, one punch. The game's own mind throws them, and once it has started it goes on until somebody is down; it
 // also hits back when he is hit. This says when it has to stop.

@@ -252,7 +252,7 @@ UINT WINAPI on_index(IDXGISwapChain3* self) {
     for (const auto since = GetTickCount64(); !lock;) {
         Sleep(0);
         if (lock.try_lock()) break;
-        if (GetTickCount64() - since < 120) continue;
+        if (GetTickCount64() - since < 400) continue;
         stuck = true, showing = false;
         return nextIndex(self);
     }

@@ -28,6 +28,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - F twice as the driver gets out fast and leaves the engine running. Sprinting into a door busts it open (test).
 - People P2 points a gun at put their hands up and run once he looks away, and armed people fight back (test).
 - Split screen: characters keep their detail when the two players are far apart (test).
+- P2 parries with Space right before a hit, and shoots people right in front of him or looking out over cover.
+- Split screen: DLSS 5 remembers each player's picture by itself (test).
 - Keyboard players push past things nobody can see, such as the rest of a broken window, and are told when Space would climb over.
 - Notes for the log: pieces of the game's code, once, and a line about both players every 15 seconds.
 - New look for the menu, messages, health and ammo and the key list. Long menu hints are no longer cut off.
@@ -47,7 +49,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: waits count the whole session, the log says why there is one picture, and invisible bodies are not dragged.
 - Split screen: each player has his own last frame for shadows, fog and the like (test).
 - P2 feels a fight: his camera flinches from hits, near misses and explosions, guns kick by kind, aiming zooms in with a spring, the crosshair opens, and his half blurs, turns red on the side of a hit and loses its colour when he is badly hurt.
-- P2 dodges with Space and blocks with the right mouse button in a fist fight.
+- P2 dodges with Space, and blocks with the right mouse button and Space in a fist fight.
 - Guards mind P2 (test): they look at him when he hangs around with a gun, and go for him when he stays or points it at them.
 - Split screen: more detail for both (test). Objects, cars, trees and textures keep their detail further out.
 - F11 lets both players work P1 on one full picture, to take turns at pool and other games. P2 can work out next to P1 with Shift+U (test).

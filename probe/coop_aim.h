@@ -135,6 +135,20 @@ inline Point3 on_body(Point3 at, Point3 body, Point3 speed) {
     const float fast = std::hypot(speed.x, speed.y), lead = fast > 0.4f && fast < 12.0f ? kFlightS : 0.0f;
     return {body.x + ox * part + speed.x * lead, body.y + oy * part + speed.y * lead, body.z + height};
 }
+// How far the line from `eye` along `way` (of length 1) passes by `at`, and how far along it that is.
+struct Pass { float by = 1e9f, along = -1.0f; };
+inline Pass passes(Point3 eye, Point3 way, Point3 at) {
+    const float x = at.x - eye.x, y = at.y - eye.y, z = at.z - eye.z, along = x * way.x + y * way.y + z * way.z;
+    const float dx = x - way.x * along, dy = y - way.y * along, dz = z - way.z * along;
+    return {std::sqrt(dx * dx + dy * dy + dz * dz), along};
+}
+// How far it passes by somebody who stands at `body`, up and down along him.
+inline Pass passes_body(Point3 eye, Point3 way, Point3 body) {
+    Pass best;
+    for (int i = 0; i <= 8; ++i)
+        if (const auto p = passes(eye, way, {body.x, body.y, body.z - 0.85f + 0.19f * static_cast<float>(i)}); p.by < best.by) best = p;
+    return best;
+}
 // How somebody moves, from where he was.
 struct Track {
     std::uint64_t lo = 0, hi = 0, ms = 0;
