@@ -1342,6 +1342,7 @@ struct Session {
     int flips = 0;
     int tries = 0;       // Learning again, because the first time did not say enough.
     int swaps = 0, doubts = 0;
+    std::uint64_t scaledAt = 0; // The last picture for which the upscaler was heard.
     bool byHand = false, again = false;
     float whole = 0.0f;  // How far P1's half has opened to his whole picture.
     std::uint64_t shownMs = 0;
@@ -1540,6 +1541,7 @@ void present(const shvi_present_info* info, void*) {
         }
     }
     const int scaledTimes = scaledCount.exchange(0);
+    if (scaledTimes > 0) session.scaledAt = session.present;
     // Whose picture this is. The upscaler has just worked on it and knows the camera it was drawn with, so every frame
     // says it for itself. Counting turns goes wrong with each frame that is left out, and it then took a second to see.
     int told = -1;
@@ -1556,7 +1558,12 @@ void present(const shvi_present_info* info, void*) {
             told = asked;
         }
         if (told >= 0) session.doubts = 0;
-        nothingNew = told < 0 && scaledTimes == 0 && eyeCheck.knows(); // The last picture once more.
+        // The last picture once more. But only while the upscaler is being listened to at all: that starts when both
+        // pictures are up, and waiting for it before that left P1's last picture on the screen for good, every time
+        // split screen came back after the map, the menu or another camera.
+        nothingNew = told < 0 && scaledTimes == 0 && eyeCheck.knows() && session.haveP2 && session.scaledAt && session.present - session.scaledAt <= 4;
+        // Whatever goes wrong with telling them apart, P2's first picture has to come.
+        if (!session.haveP2 && session.present - session.since > 40) told = -1;
         session.tracker.hold(told >= 0 || nothingNew || asked >= 0);
         if (told >= 0 && told != session.tracker.eye(session.present)) {
             session.tracker.swap();

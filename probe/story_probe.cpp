@@ -9169,14 +9169,15 @@ void run(void*) {
         const bool cinematicView = (hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING()) ||
             (hasIdleCamera && A::IS_CINEMATIC_IDLE_CAM_RENDERING());
         const bool normalView = gameplayView || cinematicView;
-        // The game's crash camera is P1's alone. It is no reason to take P2's picture away.
-        const bool crashView = split.live && playerInVeh && hasCinematicView && A::IS_CINEMATIC_CAM_RENDERING();
+        // The game's crash camera is P1's alone, and so is the one that comes when he has not touched anything for a while,
+        // or that he picks in a car. It is no reason to take P2's picture away.
+        const bool crashView = split.live && cinematicView;
         if (!crashView) split.crashSinceMs = 0;
         else if (!split.crashSinceMs) {
             split.crashSinceMs = tNow;
-            api->log("story_probe: P1's crash camera, both pictures stay");
+            api->log(playerInVeh ? "story_probe: P1's crash or film camera, both pictures stay" : "story_probe: P1's idle camera, both pictures stay");
         }
-        const bool splitView = (gameplayView && !cinematicView) || (crashView && tNow - split.crashSinceMs < 8000);
+        const bool splitView = (gameplayView && !cinematicView) || crashView;
         const bool sharedVehicle = coopCam.selected && allInSameVeh && !(split.running && split.sameCar);
         const bool cameraReady = coopCam.selected && tNow >= recovery.cameraAt && finite(ppos) &&
             (clones.empty() || groupPositions.size() >= 2);
@@ -9596,6 +9597,27 @@ void run(void*) {
                 }
             }
             coopCam.nextAttemptMs = tNow + 3000;
+        }
+        // The same for split screen: P1 waiting while P2 does something must not turn his half into a film. Only when he
+        // has let go of everything, so nothing he does is touched.
+        if (split.running && !coopCam.active && hasSetCtrlVal && !playerInVeh) {
+            const auto still = [&] {
+                if (protActiveDev == InputDevice::Keyboard || protActiveDev == InputDevice::None || !hasControlNormal) return true;
+                return std::fabs(A::GET_CONTROL_NORMAL(0, joaat("INPUT_LOOK_LR"))) < 0.05f && std::fabs(A::GET_CONTROL_NORMAL(0, joaat("INPUT_LOOK_UD"))) < 0.05f;
+            };
+            if (idleCamPokeCounterPulse > 0) {
+                A::SET_CONTROL_VALUE_NEXT_FRAME(0, joaat("INPUT_LOOK_LR"), -0.20f);
+                --idleCamPokeCounterPulse;
+            } else if (split.p1Carried.known && split.p1Carried.speed() > 0.3f) {
+                lastIdleCamPokeMs = tNow; // He is walking.
+            } else if ((cinematicView && tNow - lastIdleCamPokeMs >= 1500) || tNow - lastIdleCamPokeMs >= 15000) {
+                lastIdleCamPokeMs = tNow;
+                if (tNow >= split.p1BusyUntilMs && still()) {
+                    log_first_use("keeping P1's own camera while he waits");
+                    A::SET_CONTROL_VALUE_NEXT_FRAME(0, joaat("INPUT_LOOK_LR"), 0.20f);
+                    idleCamPokeCounterPulse = 1;
+                }
+            }
         }
         if (coopCam.active) {
             // Prevent cinematic black horizontal bars (idle cam / cinematic cam button) during Dynamic camera.
