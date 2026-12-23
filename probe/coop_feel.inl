@@ -29,7 +29,7 @@ public:
             health_ = -1;
             return {};
         }
-        if (!std::exchange(on_, true)) fight = {}, shotMs_ = f.p2->lastShotMs;
+        if (!std::exchange(on_, true)) fight = {}, shotMs_ = f.p2->firedMs;
         const auto first = [&](const char* name) { return steps.ready(name, f.trialActive, begin); };
         const Ref p2 = f.p2->actor;
         const float luck = static_cast<float>(std::rand() % 2001) / 1000.0f - 1.0f;
@@ -78,7 +78,7 @@ public:
 
     // A shot of his. Gives back how far the camera climbs.
     std::optional<coop_feel::Recoil> shot(const CloneSlot& c, std::uint32_t group, std::uint64_t now) {
-        if (c.lastShotMs == std::exchange(shotMs_, c.lastShotMs) || now - c.lastShotMs >= 120) return {};
+        if (c.firedMs == std::exchange(shotMs_, c.firedMs) || now - c.firedMs >= 120) return {};
         const float luck = static_cast<float>(std::rand() % 2001) / 1000.0f - 1.0f;
         return fight.shot(kind(group), c.crouch.on, std::fabs(luck) < 0.25f ? (luck < 0 ? -0.25f : 0.25f) : luck);
     }

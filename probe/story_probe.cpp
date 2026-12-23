@@ -472,6 +472,13 @@ struct CloneSlot {
     Ref leftCar{};
     std::uint64_t doorProbeMs = 0, doorMs = 0;
     std::uint64_t lastShotMs = 0;
+    std::uint64_t firedMs = 0; // When the gun really went off, a frame or two after it was asked to.
+    coop_aim::Track aimedAt{};
+    struct LateHit { // A hit that was helped along, and the health it left: does the real one still come?
+        Ref who{};
+        int health = 0;
+        std::uint64_t ms = 0;
+    } lateHit{};
     std::uint64_t lastMeleeTaskMs = 0, lastDriveWeaponAttemptMs = 0;
     bool retriedAssignedSeat = false;
     bool aimStickHeld = false;
@@ -528,6 +535,7 @@ struct CloneSlot {
         coop_keyboard::WeaponSlot slot = coop_keyboard::WeaponSlot::None;
         std::uint64_t startedMs = 0, nextMs = 0;
         int tries = 0;
+        bool shown = false; // Asked for without forcing it into his hand, so that the game shows him drawing it.
     } equip{};
     coop_keyboard::Footwork feet{};
     struct Swim { // In deep water.
@@ -2678,6 +2686,16 @@ int copy_weapons_from_protagonist(Ref player, CloneSlot& c, std::uint64_t now,
 }
 
 // A zero target puts the weapon away.
+// Whether the game draws a gun by itself when it is only asked to: P1 puts one away and takes the other, and P2's used to
+// jump into his hand. If it never comes that way it is forced as before.
+struct DrawTry {
+    static constexpr std::uint64_t kWaitMs = 1100;
+    int works = 0, fails = 0;
+    bool use() const { return fails < 3 || fails <= works; }
+};
+DrawTry g_draws;
+bool draws_shown(const CloneSlot& c) { return c.device == InputDevice::Keyboard && g_draws.use() && !valid(c.brawl.target); }
+
 void equip_arsenal_weapon(CloneSlot& c, std::uint32_t target, int index, const std::vector<std::uint32_t>& owned,
                           bool hasGiveCollection, bool hasSetWeapon, bool hasWpnGroup, std::uint64_t now) {
     if (c.lastEquippedWeapon != target) c.previousWeapon = c.lastEquippedWeapon;
@@ -2695,7 +2713,7 @@ void equip_arsenal_weapon(CloneSlot& c, std::uint32_t target, int index, const s
         c.pendingEquipUntilMs = now + 6000;
     }
     if (hasSetWeapon) {
-        A::SET_CURRENT_PED_WEAPON(c.actor, target ? target : joaat("WEAPON_UNARMED"), true, 0, false, false, 4);
+        A::SET_CURRENT_PED_WEAPON(c.actor, target ? target : joaat("WEAPON_UNARMED"), !draws_shown(c), 0, false, false, draws_shown(c) ? 0 : 4);
     }
 
     char msg[96];
@@ -2824,7 +2842,8 @@ void begin_equip(CloneSlot& c, bool hasWpnGroup, std::uint64_t now) {
     if (target) c.equip.loadout = saved != c.arsenal.end() && saved->loadoutHash ? saved->loadoutHash
                                                                                  : loadout_for_weapon_group(target, hasWpnGroup);
     c.equip.startedMs = now;
-    c.equip.nextMs = now + 350;
+    c.equip.shown = draws_shown(c);
+    c.equip.nextMs = now + (c.equip.shown ? 60 : 350);
     c.fists = !target;
     // Repeating the request every tick restarts the draw animation and never lets it finish.
     c.pendingEquipUntilMs = 0;
@@ -2846,6 +2865,15 @@ void update_equip(CloneSlot& c, const EquipNatives& natives, std::uint64_t now) 
     // After asking for the loadout, any weapon of the right kind is the one it came with.
     if (wantsFists ? is_fists(holding, natives.group) : holding == e.target || (sameKind && e.tries >= 2)) {
         log_equip(c, "ok", holding);
+        if (std::exchange(e.shown, false)) {
+            ++g_draws.works;
+            static int lines = 0;
+            if (++lines <= 20) {
+                char line[96];
+                std::snprintf(line, sizeof(line), "story_probe: P2 drew it by himself, in his hand after %llu ms", static_cast<unsigned long long>(now - e.startedMs));
+                shvi::api()->log(line);
+            }
+        }
         if (!wantsFists && holding != e.target) {
             remember_arsenal_weapon(c, holding, e.loadout);
             c.lastEquippedWeapon = holding;
@@ -2853,6 +2881,13 @@ void update_equip(CloneSlot& c, const EquipNatives& natives, std::uint64_t now) 
         }
         e.active = false;
         return;
+    }
+    if (e.shown) {
+        e.nextMs = now + 40;
+        if (now - e.startedMs < (c.wasAiming ? DrawTry::kWaitMs / 2 : DrawTry::kWaitMs)) return;
+        e.shown = false;
+        ++g_draws.fails;
+        shvi::api()->log("story_probe: P2 did not draw it by himself, it is put into his hand");
     }
     if (e.tries >= 9) {
         log_equip(c, "FAILED", holding);
@@ -4942,18 +4977,25 @@ bool native_hit(Ref actor, const PendingShot& shot) {
 // If it missed him at close range all the same, he takes the damage without a second bullet: those were in
 // the air during several crashes.
 void settle_clone_shot(CloneSlot& c, bool hasDamage, bool hasSightTo, std::uint64_t now) {
-    if (!c.checkShot.type || now - c.lastShotMs < 130) return;
+    static int real = 0, helped = 0, late = 0, looked = 0;
+    // Was the help too early? Then the real hit still comes, and the next ones get more time.
+    if (valid(c.lateHit.who) && now - c.lateHit.ms > 350) {
+        const auto hit = std::exchange(c.lateHit, {});
+        if (A::DOES_ENTITY_EXIST(hit.who) && !A::IS_ENTITY_DEAD(hit.who)) ++looked, late += A::GET_ENTITY_HEALTH(hit.who) < hit.health;
+    }
+    const std::uint64_t wait = looked >= 4 && late * 2 > looked ? 260 : 130;
+    if (!c.checkShot.type || now - c.lastShotMs < wait) return;
     const auto shot = c.checkShot;
     c.checkShot = {};
     if (!hasDamage || !valid(shot.target) || !A::DOES_ENTITY_EXIST(shot.target) || A::IS_ENTITY_DEAD(shot.target) || !dispatched()) return;
     const int health = A::GET_ENTITY_HEALTH(shot.target);
     const bool hit = health < shot.health || (!shot.hitBefore && A::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(shot.target, c.actor, true, true));
-    static int real = 0, helped = 0;
     if (hit) {
         ++real;
     } else if (health > 0 && (!hasSightTo || A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(c.actor, shot.target, true, true))) {
         ++helped;
         A::APPLY_DAMAGE_TO_PED(shot.target, 35, 0, c.actor, false, shot.weapon);
+        c.lateHit = {shot.target, A::GET_ENTITY_HEALTH(shot.target), now};
     }
     if (shot.part && g_hits.size() < 16 && (hit || (health > 0 && (!hasSightTo || A::HAS_ENTITY_CLEAR_LOS_TO_ENTITY(c.actor, shot.target, true, true))))) {
         Vec3 way{shot.ray.aim.x - shot.ray.from.x, shot.ray.aim.y - shot.ray.from.y, 0.0f};
@@ -4961,8 +5003,8 @@ void settle_clone_shot(CloneSlot& c, bool hasDamage, bool hasSightTo, std::uint6
         g_hits.push_back({shot.target, c.actor, shot.weapon, static_cast<coop_hits::Part>(shot.part), {way.x / length, way.y / length, 0.0f}});
     }
     if ((real + helped) % 10 == 1) {
-        char line[96];
-        std::snprintf(line, sizeof(line), "story_probe: P2's shots at people: %d hit by themselves, %d needed help", real, helped);
+        char line[140];
+        std::snprintf(line, sizeof(line), "story_probe: P2's shots at people: %d hit by themselves, %d needed help, of %d of those the real one came later in %d", real, helped, looked, late);
         shvi::api()->log(line);
     }
 }
@@ -4974,6 +5016,7 @@ void observe_clone_shot(CloneSlot& c, AmmoNatives ammo, bool infinite, std::uint
     if (shot.infinite != infinite) return;
     const int next = ammo_stock(c.actor, shot.type);
     const char* outcome = "unconfirmed";
+    if (next >= 0 && next < shot.before) c.firedMs = now;
     if (shot.refill && next >= 0 && next < shot.before) {
         A::SET_PED_AMMO_BY_TYPE(c.actor, shot.type, shot.before, 0);
         c.silentTriggers = 0;
@@ -5239,7 +5282,7 @@ void fire_clone_weapon(CloneSlot& c, std::uint32_t weaponHash, Vec3 aimPos, std:
                        hasShootIgnore, hasShootBullet, vehicle, omitOwner};
     if (!emit_clone_ray(c.actor, weaponHash, ray)) return;
     c.magazine.fired();
-    c.lastShotMs = now;
+    c.lastShotMs = c.firedMs = now;
     c.clickUntilMs = 0;
     // Restore only an actual debit. Never grant a stockpile, touch P1 or
     // enable the engine's infinite-clip flag (which disables reloads).
@@ -6334,6 +6377,7 @@ void run(void*) {
         coop_split::Mode mode = coop_split::Mode::Off;
         coop_split::Layout layout = coop_split::Layout::Sides;
         bool minimap = true;
+        bool filming = false;
         int mouseSpeed = 100;
         bool running = false, live = false, used = false, reminded = false;
         std::string problem; // Why it cannot run. Cleared by choosing a mode again.
@@ -9332,6 +9376,7 @@ void run(void*) {
         // The game's crash camera is P1's alone, and so is the one that comes when he has not touched anything for a while,
         // or that he picks in a car. It is no reason to take P2's picture away.
         const bool crashView = split.live && cinematicView;
+        split.filming = cinematicView;
         if (!crashView) split.crashSinceMs = 0;
         else if (!split.crashSinceMs) {
             split.crashSinceMs = tNow;
@@ -9452,7 +9497,8 @@ void run(void*) {
             const float wide = coop_split::widening(split.layout);
             const float across = coop_split::fov_degrees[static_cast<std::size_t>(split.fov)];
             split.camera.normal = across > 0.0f ? std::max(coop_split::upright(across, look.aspect), 55.0f) : 55.0f;
-            if (c.lastShotMs != std::exchange(split.kickedMs, c.lastShotMs) && tNow - c.lastShotMs < 120) {
+            // With the gun, not with the click: the game fires a frame or two later, and the kick and the sound have to be one.
+            if (c.firedMs != std::exchange(split.kickedMs, c.firedMs) && tNow - c.firedMs < 120) {
                 const auto group = hasWpnGroup ? A::GET_WEAPONTYPE_GROUP(c.lastEquippedWeapon) : 0u;
                 const float push = group == joaat("GROUP_SHOTGUN") ? 2.6f : group == joaat("GROUP_SNIPER") ? 3.0f :
                     group == joaat("GROUP_PISTOL") ? 0.9f : group == joaat("GROUP_SMG") ? 0.35f : 0.5f;
@@ -12042,6 +12088,14 @@ void run(void*) {
                 if (split.live && mouse) {
                     // Shoot at what is under the crosshair, not along a line beside it.
                     aimPos = crosshair_point(c.actor, split.autoAim ? Ref{} : c.lastAimLock, 0.6f);
+                    if (!split.autoAim && valid(c.lastAimLock)) {
+                        const Vec3 body = A::GET_ENTITY_COORDS(c.lastAimLock, true);
+                        if (finite(body) && dispatched()) {
+                            c.aimedAt.update(c.lastAimLock.lo, c.lastAimLock.hi, {body.x, body.y, body.z}, tNow);
+                            const auto at = coop_aim::on_body({aimPos.x, aimPos.y, aimPos.z}, {body.x, body.y, body.z}, c.aimedAt.speed);
+                            aimPos = {at.x, at.y, at.z};
+                        }
+                    }
                 }
                 if (valid(target)) {
                     Vec3 tp = target_aim_point(target);
@@ -12660,7 +12714,8 @@ void run(void*) {
                 drawn.position.x += split.carried.vx * ahead;
                 drawn.position.y += split.carried.vy * ahead;
                 drawn.position.z += split.carried.vz * ahead;
-                coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap, {}, false, true, 0.0f, wholeP1, {}};
+                // While P1's camera makes its own film there is no map to copy, only a piece of the street.
+                coop_split::FrameInput frame{drawn, split.decoy, split.layout, split.minimap && !split.filming, {}, false, true, 0.0f, wholeP1, {}};
                 if (split.live) {
                     frame.look[1] = gunFeel.fight.look();
                     if (!extra(Extra::GunFeel)) frame.look[1] = {}, frame.look[1].hurt.fill(split.hud[1].hurt);

@@ -36,12 +36,12 @@ struct Recoil {
 };
 constexpr Recoil recoil(Gun g) {
     switch (g) {
-        case Gun::Pistol: return {1.35f, 0.26f, 0.45f, 2.0f, 0.10f, 0.030f};
-        case Gun::Smg: return {0.42f, 0.20f, 0.30f, 0.8f, 0.09f, 0.016f};
+        case Gun::Pistol: return {0.95f, 0.18f, 0.40f, 1.7f, 0.06f, 0.030f};
+        case Gun::Smg: return {0.30f, 0.13f, 0.25f, 0.6f, 0.05f, 0.016f};
         case Gun::Shotgun: return {2.60f, 0.70f, 1.30f, 2.6f, 0.36f, 0.090f};
         case Gun::Sniper: return {3.00f, 0.60f, 1.00f, 3.0f, 0.34f, 0.100f};
         case Gun::Heavy: return {0.55f, 0.34f, 0.50f, 0.8f, 0.17f, 0.030f};
-        default: return {0.58f, 0.24f, 0.40f, 1.0f, 0.12f, 0.024f};
+        default: return {0.40f, 0.15f, 0.32f, 0.8f, 0.07f, 0.024f};
     }
 }
 
@@ -145,8 +145,8 @@ public:
         // Nobody holds a gun perfectly still, and less so when hurt.
         const float want = now.aiming && !now.riding ? (now.crouching ? 0.45f : 1.0f) * (now.moving ? 1.5f : 1.0f) * (now.health < kLow ? 1.9f : 1.0f) : 0.0f;
         sway_ += (want - sway_) * (1.0f - std::exp(-4.0f * dt));
-        yawDegrees += sway_ * 0.085f * noise(1.7f, 3.0f);
-        pitchDegrees += sway_ * 0.075f * noise(1.3f, 7.0f);
+        yawDegrees += sway_ * 0.035f * noise(1.7f, 3.0f);
+        pitchDegrees += sway_ * 0.030f * noise(1.3f, 7.0f);
         // Heavy steps while sprinting.
         const float run = now.sprinting && !now.riding && !now.aiming ? 1.0f : 0.0f;
         run_ += (run - run_) * (1.0f - std::exp(-5.0f * dt));
