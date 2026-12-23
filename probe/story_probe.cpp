@@ -148,9 +148,27 @@ constexpr int kVkCtrl    = 0x11;
 constexpr float kPi    = 3.14159265358979323846f;
 constexpr float kTwoPi = 6.28318530717958647692f;
 
-namespace A = shvi::nativedb::all;
 using Vec3 = shvi::nativedb::Vec3;
 using Ref = shvi_entity_ref;
+
+// Every native as the game has it, but P2's health is told without the floor that coop_down.inl puts under it: nobody
+// else has to know of it. At or below zero, he would be dead without.
+struct HealthFloor {
+    static constexpr int kDeep = 1500;
+    Ref who{};
+    bool under(Ref e) const { return (who.lo | who.hi) && e.lo == who.lo && e.hi == who.hi; }
+};
+inline HealthFloor g_floor;
+namespace floored {
+using namespace shvi::nativedb::all;
+inline std::int32_t GET_ENTITY_HEALTH(Ref e) { return shvi::nativedb::all::GET_ENTITY_HEALTH(e) - (g_floor.under(e) ? HealthFloor::kDeep : 0); }
+inline std::int32_t GET_ENTITY_MAX_HEALTH(Ref e, bool b) { return shvi::nativedb::all::GET_ENTITY_MAX_HEALTH(e, b) - (g_floor.under(e) ? HealthFloor::kDeep : 0); }
+inline void SET_ENTITY_HEALTH(Ref e, std::int32_t health, Ref by, bool a, bool b) {
+    shvi::nativedb::all::SET_ENTITY_HEALTH(e, health > 0 && g_floor.under(e) ? health + HealthFloor::kDeep : health, by, a, b);
+}
+inline void SET_ENTITY_MAX_HEALTH(Ref e, std::int32_t most) { shvi::nativedb::all::SET_ENTITY_MAX_HEALTH(e, most + (g_floor.under(e) ? HealthFloor::kDeep : 0)); }
+} // namespace floored
+namespace A = floored;
 
 namespace {
 
@@ -412,6 +430,13 @@ struct CloneSlot {
     bool walkedPlain = true; // By P1, not by something that stands still.
     Ref actor{};
     std::size_t slotId = 0;
+    std::uint64_t struckMs = 0; // When he last hit somebody with his hands, a blade or his whole weight.
+    struct AmmoKept {
+        std::uint32_t type;
+        int count;
+    };
+    std::vector<AmmoKept> ammoKept; // Noted while he is alive, for the one who comes after him.
+    std::uint64_t ammoAtMs = 0, ammoSeenMs = 0;
     InputDevice device = InputDevice::None;
     bool usesNpcAppearance = false;
     Ref persChar{};
@@ -1647,6 +1672,8 @@ struct PendingSpawn {
     std::size_t slotId = 0;
     int retriesLeft = 3;
     bool slowReported = false;
+    std::uint64_t model = 0;         // For somebody who comes back: how he looked,
+    std::unique_ptr<CloneSlot> keep; // and what he had.
 
     coop_menu::SlotState state() const {
         if (sample && sample->SpawnPinLost()) return coop_menu::SlotState::Untracked;
@@ -4102,6 +4129,7 @@ bool update_brawl(CloneSlot& c, bool swing, bool steering, Vec3 pos, float dx, f
         const float ox = at.x - pos.x, oy = at.y - pos.y, distance = std::hypot(ox, oy);
         if (finite(at) && distance <= 2.0f && natives.health && A::GET_ENTITY_HEALTH(b.target) >= b.health) {
             if (natives.damage) A::APPLY_DAMAGE_TO_PED(b.target, blade ? 40 : 18, 0, c.actor, false, blade ? blade : joaat("WEAPON_UNARMED"));
+            if (!same(b.target, player)) c.struckMs = now;
             if (natives.force && distance > 0.1f) {
                 A::APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS(b.target, 1, Vec3{ox / distance * 2.0f, oy / distance * 2.0f, 0.3f},
                                                        false, false, true, false);
@@ -4151,6 +4179,7 @@ bool update_tackle(CloneSlot& c, bool start, Vec3 pos, float dx, float dy, Ref p
             if (natives.knockOut) A::TASK_KNOCKED_OUT(c.tackled, 2600, false);
             if (natives.force) A::APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS(c.tackled, 1, Vec3{t.dx * 6.0f, t.dy * 6.0f, 0.8f}, false, false, true, false);
             if (natives.damage) A::APPLY_DAMAGE_TO_PED(c.tackled, 12, 0, c.actor, false, joaat("WEAPON_UNARMED"));
+            if (!same(c.tackled, player)) c.struckMs = now;
             show_notice(c, "Tackled!", now);
             shvi::api()->log("story_probe: a tackle landed");
         } else if (!there || now - t.startedMs >= Tackle::kMissMs) {
@@ -4348,8 +4377,8 @@ constexpr std::array<shvi::ui::Color, 4> kPlayerColors{{
 }};
 
 #include "coop_crew.inl"
-#include "coop_presence.inl"
 #include "coop_house.inl"
+#include "coop_presence.inl"
 #include "coop_walk.inl"
 #include "coop_hits.inl"
 #include "coop_track.inl"
@@ -6650,8 +6679,6 @@ void run(void*) {
     const bool hasIsDead        = has("IS_ENTITY_DEAD");
     const bool hasPedDead       = has("IS_PED_DEAD_OR_DYING");
     const bool hasBeingArrested = has("IS_PED_BEING_ARRESTED");
-    const bool hasResurrect     = has("RESURRECT_PED");
-    const bool hasRevive        = has("REVIVE_INJURED_PED");
     const bool hasSetHealth     = has("SET_ENTITY_HEALTH");
     const bool hasGetRelGroup   = has("GET_PED_RELATIONSHIP_GROUP_HASH");
     const bool hasSetRelGroup   = has("SET_PED_RELATIONSHIP_GROUP_HASH");
@@ -6889,6 +6916,11 @@ void run(void*) {
     std::uint64_t lastWinMmScanMs = now_ms();
 
     std::vector<PendingSpawn> pendingSpawns;
+    struct LeftBody {
+        Ref who;
+        std::uint64_t ms;
+    };
+    std::vector<LeftBody> leftBodies;
     std::vector<PendingCharacterSwap> pendingSwaps;
     std::vector<CloneSlot> clones;
     std::vector<CloneSlot> corpses;
@@ -7107,7 +7139,11 @@ void run(void*) {
     crimes.load(coopIni);
     crimes.natives = {has("VI_RAISE_PLAYER_WANTED_LEVEL"), hasWantedLevel, has("TASK_FLEE_PED"), hasFleeing, hasPedInCombat, hasCombatPed, has("HAS_ENTITY_CLEAR_LOS_TO_ENTITY"), has("GET_PED_RELATIONSHIP_GROUP_HASH"),
                       has("DOES_ENTITY_HAVE_DRAWABLE"), hasIsDead, hasMissionCheck, has("IS_PED_ARMED"), hasHumanPed, has("SET_POLICE_IGNORE_PLAYER"),
-                      has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"), has("IS_PED_SHOOTING")};
+                      has("SET_BLOCKING_OF_NON_TEMPORARY_EVENTS"), has("IS_PED_SHOOTING"), has("CLEAR_PLAYER_WANTED_LEVEL"), has("TASK_GO_TO_ENTITY"), has("TASK_TURN_PED_TO_FACE_ENTITY"),
+                      has("GET_ENTITY_SPEED"), has("HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY")};
+    presence.load(coopIni);
+    presence.natives.leave = has("TASK_LEAVE_VEHICLE") && has("GET_ENTITY_SPEED"), presence.natives.seat = has("GET_PED_IN_VEHICLE_SEAT");
+    if (presence.steps.crashed(lastTrial)) set_status("Drivers minding P2's gun was new when the game closed, so that part is now off");
     if (farSteps.crashed(lastTrial)) set_status("Something for when you are far apart was new when the game closed, so it is now off");
     Focus focus;
     focus.load(coopIni);
@@ -7116,7 +7152,9 @@ void run(void*) {
     if (focus.steps.crashed(lastTrial)) set_status("Picking people out was new when the game closed, so that part is now off");
     Downed downed;
     downed.load(coopIni);
-    downed.natives = {has("GET_ENTITY_HEALTH"), has("GET_ENTITY_MAX_HEALTH"), has("SET_ENTITY_HEALTH"), has("SET_ENTITY_INVINCIBLE"), has("TASK_KNOCKED_OUT"), has("SET_PED_CAN_RAGDOLL"), hasClearTask, hasIsDead, has("SET_EVERYONE_IGNORE_PLAYER")};
+    downed.natives = {has("GET_ENTITY_HEALTH"), has("GET_ENTITY_MAX_HEALTH"), has("SET_ENTITY_HEALTH"), has("SET_ENTITY_INVINCIBLE"), has("TASK_KNOCKED_OUT"), has("SET_PED_CAN_RAGDOLL"), hasClearTask, hasIsDead, has("SET_EVERYONE_IGNORE_PLAYER"),
+                      has("SET_ENTITY_MAX_HEALTH"), has("TASK_LEAVE_VEHICLE") && hasGetVehUsing, hasDisableControl};
+    const bool hasCutsceneCheck = has("IS_CUTSCENE_ACTIVE");
     if (downed.steps.crashed(lastTrial)) set_status("Getting each other up was new when the game closed, so it is now off");
     if (crimes.steps.crashed(lastTrial)) set_status("People reporting P2 was new when the game closed, so that part is now off");
     Bystanders bystanders;
@@ -7429,6 +7467,7 @@ void run(void*) {
         }
         const bool autoRespawnBring = step == RespawnRecovery::Step::Reunite && !clones.empty();
         if (!playing || step == RespawnRecovery::Step::Waiting) {
+            if (valid(player)) downed.alone(false, tNow), crimes.alone(false, tNow);
             indicators = {};
             playerPose.update(false);
             passengerEntry.redirect(false);
@@ -7499,6 +7538,23 @@ void run(void*) {
             suppressCrimeUntil = 0;
         }
 
+        const bool p1Up = !ped_is_dead(player, hasIsDead, hasPedDead);
+        if (clones.size() == 1 && valid(clones[0].actor) && A::DOES_ENTITY_EXIST(clones[0].actor)) {
+            auto& c = clones[0];
+            const bool riding = hasInVeh && A::IS_PED_IN_ANY_VEHICLE(c.actor, false, false, true);
+            downed.floor(c.actor, player, p1Up, riding, extra(Extra::GetUp) && !(hasCutsceneCheck && shvi::invoke<std::int32_t>(shvi_engine_hash("IS_CUTSCENE_ACTIVE"))), trial.active(), tNow, [&](const char* setting) { trial.begin(setting, tNow); });
+            if (ammoNatives.read && !infiniteAmmo && !c.ammoAtMs && tNow - c.ammoSeenMs > 2000 && !ped_is_dead(c.actor, hasIsDead, hasPedDead)) {
+                c.ammoSeenMs = tNow;
+                c.ammoKept.clear();
+                for (const auto& gun : c.arsenal)
+                    if (const auto type = A::GET_PED_AMMO_TYPE_FROM_WEAPON(c.actor, gun.weaponHash)) c.ammoKept.push_back({static_cast<std::uint32_t>(type), A::GET_PED_AMMO_BY_TYPE(c.actor, type)});
+            }
+            if (c.ammoAtMs && tNow >= c.ammoAtMs) {
+                c.ammoAtMs = 0;
+                for (const auto& kept : c.ammoKept)
+                    if (hasSetAmmoByType && kept.count > 0) A::SET_PED_AMMO_BY_TYPE(c.actor, kept.type, kept.count, 0);
+            }
+        }
         const std::size_t previousBodies = corpses.size();
         const bool hadLiveClones = !clones.empty();
         move_dead_clones(clones, corpses, tNow, hasIsDead, hasPedDead);
@@ -7510,6 +7566,12 @@ void run(void*) {
             std::snprintf(msg, sizeof(msg), "%s died", coop_menu::slot_tag(corpses[i].slotId));
             set_status(msg);
             api->log(msg);
+        }
+        // What keeps somebody safe or looked for ends with the two of them. Below here nothing runs without P2.
+        if (clones.empty() || !p1Up) {
+            const bool died = p1Up && previousBodies != corpses.size();
+            downed.alone(died, tNow);
+            crimes.alone(died, tNow);
         }
         if (previousBodies != corpses.size()) {
             if (clones.empty()) damageRules.ApplyProtagonist({}, 0, friendlyFireEnabled);
@@ -7705,69 +7767,48 @@ void run(void*) {
             if (cleaning(slotId)) set_status("Removing player...");
         };
 
-        const auto revive_clone = [&](std::size_t slotId, bool automatic) {
+        // Somebody who died is not brought back: RESURRECT_PED did not come back once, and the whole game stood still. A new
+        // one with his looks, guns and bag comes the way every teammate comes. The body is the game's from then on.
+        const auto renew_clone = [&](std::size_t slotId, bool automatic) {
             const auto selected = find_active_clone(corpses, slotId);
-            if (selected == corpses.end() || detaching(selected->actor) ||
-                !A::DOES_ENTITY_EXIST(selected->actor)) return;
+            if (selected == corpses.end() || detaching(selected->actor)) return;
             if (tNow < recovery.reviveAt || ped_is_dead(player, hasIsDead, hasPedDead) ||
                 (hasBeingArrested && A::IS_PED_BEING_ARRESTED(player) != 0) ||
                 (hasScreenFade && !A::IS_SCREEN_FADED_IN())) {
-                if (!automatic) set_status("Wait until the protagonist recovers to revive a player");
+                if (!automatic) set_status("Wait until the protagonist is up again");
                 return;
             }
-            auto& c = *selected;
-            if (ped_is_dead(c.actor, hasIsDead, hasPedDead)) {
-                if (tNow < c.nextReviveAttemptMs) return;
-                c.nextReviveAttemptMs = tNow + 1000;
-                if (hasResurrect) A::RESURRECT_PED(c.actor);
-                else if (hasRevive) A::REVIVE_INJURED_PED(c.actor);
-                if (hasSetHealth) A::SET_ENTITY_HEALTH(c.actor, 200, Ref{}, false, false);
-                if (ped_is_dead(c.actor, hasIsDead, hasPedDead)) {
-                    if (!automatic) set_status("Waiting for the game to revive the player");
-                    return;
-                }
-            }
-            if (hasClearTask) A::CLEAR_PED_TASKS(c.actor, false, false);
-            const Vec3 respawnPos = spot_near_player(player, hasForward, static_cast<int>(slotId));
-            if (finite(respawnPos)) teleport_ped_safe(c.actor, respawnPos);
-            lock_clone_ai(c.actor, player, c.usesNpcAppearance);
-            c.deadSinceMs = 0;
-            c.pendingShot = {};
-            c.magazine.forget();
-            c.nextReviveAttemptMs = 0;
-            c.reviveGraceUntilMs = tNow + 1000;
-            c.device = InputDevice::None;
-            c.wasMoving = false;
-            c.wasInVeh = false;
-            c.wasAiming = false;
-            c.footAimTask = {};
-            c.passengerAimTask = {};
-            c.meleeTaskIssued = false;
-            c.underCloseAttack = false;
-            c.lastAimLock = {};
-            c.lastTaskHdgRad = -10.0f;
-            c.leavePendingUntilMs = 0;
-            c.lastDriveAction = -1;
-            c.assignedVeh = {};
-            c.assignedVehUntilMs = 0;
-            clear_clone_veh_target(c);
-            const bool hadClones = !clones.empty();
-            clones.push_back(std::move(c));
-            corpses.erase(selected);
-            coopCam.update_clone_session(hadClones, true);
-            update_hud_ready(clones, coopCam.renderConfirmed, winmmPads);
+            if (cleaning(slotId) || find_pending_clone(slotId) != pendingSpawns.end()) return;
+            PendingSpawn spawn{};
+            spawn.slotId = slotId;
+            spawn.model = selected->customModelKey ? selected->customModelKey : A::DOES_ENTITY_EXIST(selected->actor) ? trainer::ModelOf(selected->actor) : 0;
+            spawn.keep = std::make_unique<CloneSlot>(*selected);
+            if (spawn.model) warm_model(spawn.model);
+            leftBodies.push_back({selected->actor, tNow});
+            erase_clone(corpses, selected);
+            pendingSpawns.push_back(std::move(spawn));
+            spawnFailed[slotId] = false;
             char msg[96];
-            std::snprintf(msg, sizeof(msg), "%s revived %s", coop_menu::slot_tag(slotId), automatic ? "automatically" : "manually");
+            std::snprintf(msg, sizeof(msg), "%s comes back %s", coop_menu::slot_tag(slotId), automatic ? "by himself" : "as asked");
             api->log(msg);
             set_status(msg);
         };
+        // The game may clear the bodies away, as soon as a script is there that may say so.
+        for (auto it = leftBodies.begin(); it != leftBodies.end();) {
+            const bool there = valid(it->who) && A::DOES_ENTITY_EXIST(it->who);
+            const bool may = there && hasNoLongerNeed && cleanupSupport.context && shvi::invoke<std::int32_t>(shvi_engine_hash("VI_COOP_REQUEST_PED_REMOVAL_CONTEXT"));
+            if (may && (!cleanupSupport.owner || A::DOES_ENTITY_BELONG_TO_THIS_SCRIPT(it->who))) {
+                Ref copy = it->who;
+                A::SET_ENTITY_AS_NO_LONGER_NEEDED(shvi_p2u(&copy));
+                it = leftBodies.erase(it);
+            } else {
+                it = !there || tNow - it->ms > 30000 ? leftBodies.erase(it) : it + 1;
+            }
+        }
         for (std::size_t slot = 0; slot < kMaxClones && !corpses.empty(); ++slot) {
             const auto corpse = find_active_clone(corpses, slot);
             if (corpse == corpses.end()) continue;
-            const bool finishing = corpse->nextReviveAttemptMs && !ped_is_dead(corpse->actor, hasIsDead, hasPedDead);
-            if (finishing || auto_revive_due(*corpse, autoReviveClones, tNow)) {
-                revive_clone(slot, autoReviveClones);
-            }
+            if (auto_revive_due(*corpse, autoReviveClones, tNow)) renew_clone(slot, autoReviveClones);
         }
 
         // A downed keyboard player can get up without anyone opening the menu.
@@ -7786,7 +7827,7 @@ void run(void*) {
             }
             if (step == coop_keyboard::HoldKey::Step::Completed) {
                 getUp = {};
-                revive_clone(slot, false);
+                renew_clone(slot, false);
             }
             break;
         }
@@ -7971,7 +8012,7 @@ void run(void*) {
                         if (!cleaning(command->slot)) request_remove(command->slot);
                         break;
                     case coop_menu::Operation::Revive:
-                        revive_clone(command->slot, false);
+                        renew_clone(command->slot, false);
                         break;
                     case coop_menu::Operation::Assign: {
                         if (cleaning(command->slot)) break;
@@ -8866,11 +8907,30 @@ void run(void*) {
                         }
                     }
                     api->log("story_probe: clone task confirmed; initializing without teleport");
+                    if (it->keep) {
+                        auto& old = *it->keep;
+                        slot.arsenal = old.arsenal, slot.lastEquippedWeapon = old.lastEquippedWeapon, slot.weaponIdx = old.weaponIdx;
+                        slot.customModelKey = it->model ? old.customModelKey : 0, slot.snacks = old.snacks;
+                        if (it->model) slot.characterName = old.characterName;
+                        if (slot.device == InputDevice::None && !device_in_use(clones, old.device) && is_device_available(old.device, padConnected, winmmPads)) slot.device = old.device;
+                        slot.ammoKept = old.ammoKept, slot.ammoAtMs = tNow + 2500;
+                        api->log("story_probe: he has what he had when he died");
+                    }
                     lock_clone_ai(confirmed, player);
                     if (hasClearTask) A::CLEAR_PED_TASKS(confirmed, true, true);
                     if (hasStand) A::TASK_STAND_STILL(confirmed, -1);
                     arm_clone(slot, hasGiveWpnCol);
                     const bool hadClones = !clones.empty();
+                    if (it->keep) {
+                        slot.fists = it->keep->fists;
+                        const auto last = slot.lastEquippedWeapon;
+                        const auto gun = std::find_if(slot.arsenal.begin(), slot.arsenal.end(), [last](const auto& g) { return g.weaponHash == last; });
+                        if (slot.weaponIdx >= 0 && last && gun != slot.arsenal.end()) { // The one he had in his hand.
+                            arm_clone(slot, hasGiveWpnCol, gun->loadoutHash ? gun->loadoutHash : loadout_for_weapon_group(last, hasWpnGroup));
+                            slot.pendingEquipWeapon = last, slot.pendingEquipUntilMs = tNow + 6000;
+                        }
+                        if (!hadClones) crew.hand_over(confirmed, tNow);
+                    }
                     clones.push_back(slot);
                     traceLines = 12; // Three frames of four steps.
                     coopCam.update_clone_session(hadClones, true);
@@ -8885,6 +8945,11 @@ void run(void*) {
             } else if (it->endedWithoutActor()) {
                 if (it->queueRetry()) {
                     api->log("story_probe: spawn task ended without a clone, queued for retry");
+                    ++it;
+                } else if (it->keep && it->model) {
+                    api->log("story_probe: he does not come back with those looks, now with the usual ones");
+                    it->model = 0, it->retriesLeft = 3;
+                    it->queueRetry();
                     ++it;
                 } else {
                     api->log("story_probe: spawn failed after retries");
@@ -8912,7 +8977,7 @@ void run(void*) {
                     pendingSpawns.erase(queued);
                     set_status("The game could not create this player here. Try again.");
                 }
-            } else if (start_spawn(retry.sample, player, retry.slotId, "queued spawn requested near player")) {
+            } else if (start_spawn(retry.sample, player, retry.slotId, "queued spawn requested near player", retry.model)) {
                 retry.startMs = tNow;
                 retry.slowReported = false;
             } else {
@@ -10408,7 +10473,7 @@ void run(void*) {
         }
         update_blips(playerInVeh ? playerVehicle : Ref{}, tNow);
         const bool gameFocused = coop_input::GameHasFocus();
-        auto keyboardInput = split.together ? cloneKeys.sample([](int) { return false; }) : cloneKeys.sample(key_down);
+        auto keyboardInput = split.together || downed.down(1) ? cloneKeys.sample([](int) { return false; }) : cloneKeys.sample(key_down);
         const bool keyboardPlays = std::any_of(clones.begin(), clones.end(), [&](const CloneSlot& c) {
             return activeDevice(c) == InputDevice::Keyboard;
         });
@@ -10856,15 +10921,18 @@ void run(void*) {
                 if (std::exchange(presence.threatened, false)) crimes.crime(coop_crime::Kind::Threat, tNow);
             }
             {
-                const Downed::Frame both{{player, f.p2 ? f.p2->actor : Ref{}}, {ppos, f.p2At}, {playerInVeh, f.p2Riding}, extra(Extra::GetUp) && split.live && f.p2, trial.active(), tNow};
+                const Downed::Frame both{{player, f.p2 ? f.p2->actor : Ref{}}, {ppos, f.p2At}, {playerInVeh, f.p2Riding}, extra(Extra::GetUp), split.live,
+                                         (hasCutsceneCheck && shvi::invoke<std::int32_t>(shvi_engine_hash("IS_CUTSCENE_ACTIVE"))) || (hasBeingArrested && A::IS_PED_BEING_ARRESTED(player)), trial.active(), tNow};
                 downed.update(both, [&](const char* setting) { trial.begin(setting, tNow); });
                 if (!downed.toast.empty()) toast = {std::exchange(downed.toast, {}), tNow + 3500, downed.toastBad};
             }
             {
                 const bool pointing = f.p2 && f.p2->wasAiming && !f.p2->fists && is_firearm_weapon(f.p2->lastEquippedWeapon);
                 if (std::exchange(bystanders.killed, false)) crimes.crime(coop_crime::Kind::Kill, tNow);
+                if (std::exchange(bystanders.killedPolice, false)) crimes.crime(coop_crime::Kind::Officer, tNow);
+                const bool silenced = f.p2 && f.p2->activeLoadout == 0xC9EF4BC7u && f.p2->lastEquippedWeapon == 0x5875B5DCu;
                 const Crimes::Frame seen{f.p2, player, f.p2At, extra(Extra::Crimes), split.live && split.carried.riding(pointing) && !f.p2Riding, pointing, trial.active(),
-                                         hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow};
+                                         hasWantedLevel && valid(player) ? A::GET_PLAYER_WANTED_LEVEL(player) : 0, tNow, downed.down(1), silenced, crew.bag.carried()};
                 crimes.update(seen, clones, holdups, [&](const char* setting) { trial.begin(setting, tNow); });
                 if (!crimes.toast.empty()) toast = {std::exchange(crimes.toast, {}), tNow + 3500, crimes.toastBad};
             }
@@ -11433,6 +11501,7 @@ void run(void*) {
                     if (const Ref victim = holdups.to_rob(cpos); valid(victim)) {
                         if (in.interactPressed || (in.aim && in.manualSwitchDir == 1)) {
                             const int cash = holdups.rob(victim);
+                            crimes.crime(coop_crime::Kind::Robbery, tNow);
                             // On a moving train the money would stay behind on the tracks.
                             const bool later = split.live && (split.p1Carried.speed() > 3.0f || split.carried.speed() > 3.0f || playerInVeh);
                             if (later) owedCash += cash;
@@ -12894,6 +12963,7 @@ void run(void*) {
                         if (syncShot.armed()) box(eye ? "Fires when P1 fires" : "P2 fires with you", 0.67f, 0.29f, coop_style::blue, tNow + 1000);
                         if (extra(Extra::Toasts) && tNow < toast.untilMs)
                             box(toast.words, 0.19f, 0.34f, toast.bad ? coop_style::bad : coop_style::good, toast.untilMs);
+                        downed.draw(reticles, place, static_cast<std::size_t>(eye));
                         if (crew.card && tNow < crew.cardUntilMs) append_job_card(reticles, *crew.card, crew.jobsWon, place, static_cast<float>(crew.cardUntilMs - tNow) / 400.0f);
                         if (eye) {
                             // What P2 has on his hands, at the bottom left of his half.
