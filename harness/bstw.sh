@@ -1,0 +1,1 @@
+cd /home/claude/split-build && x86_64-w64-mingw32-g++-posix -std=c++17 -O1 -w -static -Isdk/sdk/include -I/home/claude/split/probe scenetest.cpp /home/claude/split/probe/coop_split.cpp obj/*.o -o scenetest.exe -luser32 -lgdi32 -ldxguid 2>&1 | grep -E 'error|undefined' | head; bash runs.sh scenetest.exe

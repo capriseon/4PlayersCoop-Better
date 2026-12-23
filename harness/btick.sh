@@ -1,0 +1,1 @@
+cd /home/claude/split-build && x86_64-w64-mingw32-g++-posix -std=c++17 -O2 -w -static -I/home/claude/split/probe ticktest.cpp -o ticktest.exe 2>&1 | grep -E "error|undefined" | head; bash runs.sh ticktest.exe

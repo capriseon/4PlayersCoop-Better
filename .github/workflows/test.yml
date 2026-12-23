@@ -1,0 +1,56 @@
+name: Tests
+# Push to a branch called tests or tests-something. what.txt says which branch of the mod is tested.
+on:
+  push:
+    branches: ['tests', 'tests-*']
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [unit, mod, sims1, sims2, walk, bstw, bst, bst0, bstpast, bsm, bfar, btick]
+    steps:
+      - uses: actions/checkout@v4
+      - id: what
+        run: echo "ref=$(head -1 what.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.what.outputs.ref }}
+          path: mod
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends g++-mingw-w64-x86-64-posix wine wine64 xvfb mesa-vulkan-drivers > /dev/null
+          sudo mkdir -p /home/claude && sudo chown "$USER" /home/claude && chmod 755 /home/claude
+          ln -s "$PWD/mod" /home/claude/split
+          cp -r harness /home/claude/split-build
+          sed -i "s#HOME=/root#HOME=$HOME#" /home/claude/split-build/*.sh
+      - name: Test
+        run: bash /home/claude/split-build/one.sh ${{ matrix.job }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.job }}
+          path: /tmp/result.txt
+  tell:
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: r
+      - name: Put the results on a branch of their own
+        run: |
+          mkdir out && cd out && git init -q
+          { echo "commit ${{ github.sha }} on ${{ github.ref_name }}"; for d in ../r/*; do echo "== ${d##*/result-}"; cat "$d/result.txt"; done; } > results.txt
+          cat results.txt
+          git add . && git -c user.name=tests -c user.email=tests@users.noreply.github.com commit -qm "Results for ${{ github.ref_name }}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/results-${{ github.ref_name }}
