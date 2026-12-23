@@ -127,6 +127,20 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = Join-Path $logs "neo-$stamp"
 $shviLog = Join-Path $shvi 'shvi.log'
 $neoLog = Join-Path $shvi 'neo.log'
+# After a freeze this window is often closed as well, and nothing was put together. Last time's notes are still here.
+$old = Get-ChildItem -File -ErrorAction SilentlyContinue -Path $logs -Filter 'neo-*.err.log' | Sort-Object Name | Select-Object -Last 1
+if ($old -and (Test-Path -LiteralPath $shviLog -PathType Leaf)) {
+    $was = $old.Name.Substring(4, $old.Name.Length - 12)
+    $left = Join-Path $logs "NEO-logs-$was.zip"
+    if (-not (Test-Path -LiteralPath $left)) {
+        $files = @($old.FullName, (Join-Path $logs "neo-$was.out.log"), (Join-Path $logs "neo-$was.card.csv"), $shviLog, $neoLog, (Join-Path $shvi 'coop.ini'), $ours) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+        try {
+            Compress-Archive -LiteralPath $files -DestinationPath $left -Force
+            Write-Host "Last time was cut short. Its logs are in: $left"
+        } catch { Write-Host "Last time's logs could not be put together: $($_.Exception.Message)" }
+    }
+}
 Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $shviLog, $neoLog, (Join-Path $shvi 'probe_status.txt')
 $arguments = @('run', ('"' + $title + '"'), '--execute', '--console', $console)
 foreach ($pair in @{ '--stream-budget' = 'streamBudget'; '--card-budget' = 'cardBudget' }.GetEnumerator()) {
@@ -170,7 +184,7 @@ $files = @("$log.out.log", "$log.err.log", $shviLog, $neoLog, (Join-Path $shvi '
 $files += Get-ChildItem -File -ErrorAction SilentlyContinue -Path (Join-Path $dataDir '7952987A') -Filter '*.log' | Where-Object LastWriteTime -ge $started | ForEach-Object FullName
 foreach ($f in $files) { if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $pack } }
 $gpu = try { (Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) $($_.DriverVersion)" }) -join '; ' } catch { 'unknown' }
-@("NEO 4.5, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
+@("NEO 4.6, exit code $code, $minutes minutes", "Console $console, resolution $env:LARP_RESOLUTION", "Card $gpu", "Windows $([Environment]::OSVersion.Version)",
     "vodka.exe $((Get-FileHash -LiteralPath $vodka -Algorithm SHA256).Hash)") | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $pack 'about.txt')
 $zip = Join-Path $logs "NEO-logs-$stamp.zip"
 Compress-Archive -Path (Join-Path $pack '*') -DestinationPath $zip -Force

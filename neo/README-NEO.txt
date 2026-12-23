@@ -1,4 +1,4 @@
-Split screen NEO 4.5, for VODKA 0.9.0
+Split screen NEO 4.6, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,15 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur, Neural
   Rendering (DLSS 5) and first-person view. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 4.6
+  The freeze with both players far apart: P2's camera asked the game something it could not answer, and the way out of that
+  left the game waiting for ever. It now gets out of it one step at a time.
+  P2 asks the game to draw his gun instead of having it put into his hand. If the game does not, it goes the old way.
+  P2's bullets stay on whoever is under his crosshair, and ahead of somebody who runs. Less kick, less sway.
+  The kick and the sound come with the shot, not with the click.
+  No more black and white dots at the edges with Smoother halves. No piece of street in the map's place in the cinematic view.
+  After a freeze the next start puts the logs of the last session together.
 
 New in NEO 4.5
   P2's aim, the kick of his gun, and how fast he starts and stops now follow what was measured on P1.
