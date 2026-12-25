@@ -51,35 +51,23 @@ inline constexpr std::array<Sought, 1> sought{{
     {1520, Use::Puts, 24},
 }};
 // How much detail something gets, and who loads and fades it. Everything around these was noted on 23 December, they were not.
-inline constexpr std::array<Piece, 17> detailWanted{{
-    {0x4E67F30, 0}, // What is seen, with its distance, for drawing: how big it is,
-    {0x4F2B390, 1}, // and whether it is too far away.
-    {0x4E75F30, 1}, // The lens in every distance. Whose, in P2's frame?
-    {0x35A4BF0, 1}, // From a distance to a model's level.
-    {0x4E726B0, 0}, // Where somebody's level for drawing is kept (3B8 in there).
-    {0xCFB520, 0},  // Around the level that has to be loaded: may it,
-    {0xCFB9E0, 0},  // is it the one on its way,
-    {0xC3C670, 0},  // call that off,
-    {0x98C4C0, 0},  // ask for one,
-    {0x19E4DD0, 0}, // is it there,
-    {0xCFBA00, 0},  // and put it on.
-    {0x17AB090, 0}, // What comes after a level that is looked at every two seconds.
-    {0x31F8870, 0}, // How somebody's distance is stretched,
-    {0x2005BF0, 0}, // and what else changes his level.
-    {0x4E7D3E0, 0}, // The other half of 4F93F00.
-    {0xEA6F20, 0},  // Takes 0 to 3 by size and distance.
-    {0x4E8B4F0, 1}, // Gets a list with the camera's place and every thing's size on the screen (73760).
+inline constexpr std::array<Piece, 5> detailWanted{{
+    {0x47FDB0, 0},  // The one level that still went back and forth on 25 December (47FBB0): what it asks,
+    {0x47FE70, 0},  // and what it makes.
+    {0x4FA2370, 1}, // What is worked out from a lens.
+    {0x73B020, 0},  // Which viewport's record is written.
+    {0x20065A0, 1}, // Comes right before somebody's level.
 }};
-inline constexpr std::array<Sought, 9> detailSought{{
-    {0x42EE, Use::Number, 8},      // Who goes by somebody's level.
-    {0x31F7580, Use::Calls, 3},
-    {0xCFB250, Use::Calls, 3},
-    {0x4E726B0, Use::Calls, 10},   // One of them writes the level for drawing.
-    {0x4E75F30, Use::Calls, 6},
-    {0x4F93F00, Use::Calls, 4},
-    {0x936460, Use::Calls, 3},     // Who comes first, and what the others go without.
-    {0x4B3D50, Use::Calls, 2},
-    {0x2090B20, Use::Calls, 2},
+// The frame's number as the shaders get it is a copy of one of these: the block it was found in has the picture's shift
+// inside a pixel right behind it, as VODKA's own shaders read it.
+inline constexpr std::array<Sought, 7> detailSought{{
+    {0x69620B8, Use::Reads, 4},
+    {0x74FA55C, Use::Reads, 4},
+    {0x78956D8, Use::Reads, 4},
+    {0x7895738, Use::Reads, 4},
+    {0x7895798, Use::Reads, 2},
+    {0x78957F8, Use::Reads, 2},
+    {0x4FA0510, Use::Calls, 4}, // Who sets that shift.
 }};
 // Whether what comes before `at` in `code` ends in putting a register that far into something: mov [register+offset], register.
 inline bool puts_register(const std::uint8_t* code, std::size_t at) {

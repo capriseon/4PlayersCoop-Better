@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -109,12 +110,40 @@ private:
     std::array<std::atomic<std::uint64_t>, 1024> seen_{};
 };
 
-// First a few seconds as the game does it, with the two apart, then with this. Only counted, for the log.
+// How much of somebody is worked out, 0 to 4, goes by one more thing than the distance: whether the picture that is being
+// made shows him (31F77A6). Whoever only one player sees then goes back and forth between the best and the worst in every
+// frame: his steps, his clothes and his face are worked out every now and then only (46BEA0, 46C760, 4251E0). So for that
+// question he is shown when either of the two sees him.
+struct Look { float at[3]{}, ahead[3]{}; };
+inline bool sees(const Look& eye, const Spot& thing) {
+    const float to[3]{thing.at[0] - eye.at[0], thing.at[1] - eye.at[1], thing.at[2] - eye.at[2]};
+    const float away = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    // A little more than the picture is wide, so that nobody changes at its edge.
+    return away < 3.0f || to[0] * eye.ahead[0] + to[1] * eye.ahead[1] + to[2] * eye.ahead[2] > 0.5f * away;
+}
+// The better one of the last two answers about somebody, for what else may go by the picture of the moment.
+class Levels {
+public:
+    std::uint8_t better(std::uintptr_t who, std::uint8_t level, std::uint32_t frame) {
+        auto& place = kept_[who * 0x9E3779B97F4A7C15ull >> 54];
+        const auto old = place.load(std::memory_order_relaxed), mine = (static_cast<std::uint64_t>(who) >> 4) << 20;
+        place.store(mine | (frame & 0xFFF) << 8 | level, std::memory_order_relaxed);
+        if (old >> 20 != mine >> 20) return level;
+        const auto age = (frame - static_cast<std::uint32_t>(old >> 8)) & 0xFFF;
+        return age <= 3 ? std::min(level, static_cast<std::uint8_t>(old)) : level;
+    }
+
+private:
+    std::array<std::atomic<std::uint64_t>, 1024> kept_{};
+};
+
+// Counted for a while with the two apart, for the log. How the game does it by itself is known since 25 December
+// (335 levels back and forth in four seconds), so that is no longer looked at first.
 class Compare {
 public:
     static constexpr float kApart = 25.0f, kBefore = 4.0f, kAfter = 12.0f;
     enum class Say { Nothing, Before, After };
-    bool holds_back() const { return stage_ == 0 && apart_; } // The game has its own way for now.
+    bool holds_back() const { return false; }
     // Every frame. `apart` is how far the two cameras are from each other.
     Say update(float apart, float dt) {
         apart_ = apart > kApart;
@@ -126,7 +155,7 @@ public:
     }
 
 private:
-    int stage_ = 0;
+    int stage_ = 1;
     float time_ = 0.0f;
     bool apart_ = false;
 };

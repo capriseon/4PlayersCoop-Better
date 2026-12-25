@@ -89,7 +89,7 @@ namespace sharp {
 void built_for_p2(const View& view);
 extern std::atomic<bool> smooth;
 void onwards(int eye, std::array<coop_dlss::Onward, 2>& out, std::array<ID3D12Resource*, 2>& kept);
-void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own, float seconds);
+void note_cameras(std::uint64_t frame, const coop_dlss::Eye& p1, const coop_dlss::Eye& p2, bool own, float seconds, std::vector<coop_movers::Mover> movers);
 }
 struct Graphics;
 // FSR's frame generation, once per player (coop_split_fsr.inl).
@@ -103,7 +103,6 @@ void rest(Graphics& g);
 void stop();
 }
 namespace past { extern std::atomic<bool> ownCamera, storeOwn; extern std::atomic<int> cameraTrust; void camera_failed(); }
-namespace neural { long long room(ID3D12GraphicsCommandList* list); extern std::atomic<int> lit; }
 void drop_engine_hooks();
 
 void fail(const char* why) {
@@ -324,7 +323,7 @@ void expect(bool p2, const PackedPosition& at);
 void done();
 }
 namespace same { // One detail for both (coop_split_same.inl).
-void frame(const PackedPosition& p1, const PackedPosition& p2);
+void frame(const PackedPosition& p1, const Point3& ahead1, const PackedPosition& p2, const Point3& ahead2);
 void rest();
 }
 namespace ears { // The game's ears (coop_split_ears.inl). `scene.mutex` is held.
@@ -513,7 +512,8 @@ void on_build_frame() {
         if (alternate.load() && !showDecoy.load() && status.load() == Status::Live && usable(now.view) && scene.publishedMs > 0.0) {
             const bool p2Next = (frame + 1) & 1;
             far_detail::expect(p2Next, p2Next ? encode(now.view.position) : scene.p1.pose.position);
-            same::frame(scene.p1.pose.position, encode(now.view.position));
+            const auto& ahead = scene.p1.pose.axes[1];
+            same::frame(scene.p1.pose.position, {ahead[0], ahead[1], ahead[2]}, encode(now.view.position), now.view.forward);
         } else {
             same::rest();
         }
@@ -647,7 +647,13 @@ void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted
     if (!usable(p2)) return;
     const auto one = from_engine_input(p1);
     const auto two = eye_from({p2.right, p2.up, {-p2.forward.x, -p2.forward.y, -p2.forward.z}, p2.position}, p2.fov);
-    if (one && two) sharp::note_cameras(plan->frame, *one, *two, own, tickSeconds.load());
+    if (!one || !two) return;
+    std::vector<coop_movers::Mover> movers;
+    {
+        std::lock_guard state(stateMutex);
+        movers = shared.movers;
+    }
+    sharp::note_cameras(plan->frame, *one, *two, own, tickSeconds.load(), std::move(movers));
 }
 
 #include "coop_split_lens.inl"
@@ -1535,12 +1541,26 @@ void begin_step(Session::Step step) {
     session.since = session.present;
 }
 
+// How much of the card's memory is left for this program, in MB, or -1.
+long long room(ID3D12GraphicsCommandList* list) {
+    Com<ID3D12Device> device;
+    if (FAILED(list->GetDevice(__uuidof(ID3D12Device), device.out()))) return -1;
+    const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+    using Factory = HRESULT(WINAPI*)(REFIID, void**);
+    const auto make = dxgi ? reinterpret_cast<Factory>(reinterpret_cast<void*>(GetProcAddress(dxgi, "CreateDXGIFactory1"))) : nullptr;
+    Com<IDXGIFactory4> factory;
+    Com<IDXGIAdapter3> card;
+    if (!make || FAILED(make(__uuidof(IDXGIFactory4), factory.out())) || FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(), __uuidof(IDXGIAdapter3), card.out()))) return -1;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(card->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) return -1;
+    return (static_cast<long long>(info.Budget) - static_cast<long long>(info.CurrentUsage)) / 1048576;
+}
+
 // Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
 coop_light_choice::Steady steadyLight;
 std::atomic<bool> storeWanted{false}; // The bounced light's store (coop_past.h) for each player. Never by itself: only as picked.
 std::atomic<bool> farApart{false};    // For the count below.
 std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
-std::atomic<int> neuralNow{0};        // What neural::lit was for the latest picture.
 // Which way a picture was made: 1 light starts afresh, 2 a store for each, 4 the players are apart, 8 lit by DLSS 5 with one
 // memory for both, 16 or with one for each.
 coop_light_choice::Flicker<std::tuple_size_v<Thumb>, 32> flicker;
@@ -1554,13 +1574,13 @@ void judge_light(int player, const Thumb& thumb) {
         still = now->distance_to(last) < 0.01 && now->facing(last) > 0.99999987;
         last = *now;
     }
-    const std::size_t way = (lightAfresh.load() ? 1u : 0u) | (past::storeOwn.load() ? 2u : 0u) | (farApart.load() ? 4u : 0u) | (static_cast<unsigned>(neuralNow.load()) * 8u);
+    const std::size_t way = (lightAfresh.load() ? 1u : 0u) | (past::storeOwn.load() ? 2u : 0u) | (farApart.load() ? 4u : 0u);
     flicker.sample(player, thumb, still, way);
     const int count = flicker.count(way, 0) + flicker.count(way, 1);
     if (count < (told[way] ? told[way] * 4 : 60) || lines >= 24) return;
     told[way] = count, ++lines;
-    log("split screen: light while a camera stands still, %s, %s, %s, players %s: P1's half flickers %.2f (%d pictures), P2's %.2f (%d)", way & 1 ? "afresh in every frame" : "going on from his own last frame",
-        way & 2 ? "a bounced light store for each" : "one bounced light store", way & 8 ? "DLSS 5 with one memory for both" : way & 16 ? "DLSS 5 with a memory for each" : "no DLSS 5", way & 4 ? "apart" : "together", flicker.of(way, 0), flicker.count(way, 0), flicker.of(way, 1), flicker.count(way, 1));
+    log("split screen: light while a camera stands still, %s, %s, players %s: P1's half flickers %.2f (%d pictures), P2's %.2f (%d)", way & 1 ? "afresh in every frame" : "going on from his own last frame",
+        way & 2 ? "a bounced light store for each" : "one bounced light store", way & 4 ? "apart" : "together", flicker.of(way, 0), flicker.count(way, 0), flicker.of(way, 1), flicker.count(way, 1));
 }
 
 void read_thumbs(Graphics& g) {
@@ -1901,7 +1921,6 @@ void present(const shvi_present_info* info, void*) {
     const bool three = triple::begin(g, *info, both && fsr::wanted.load() && fsr::ready.load());
     if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
     auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
-    if (!nothingNew) neuralNow = neural::lit.exchange(0);
     if (session.step != Step::Splitting) steadyLight.rest();
     else if (!nothingNew) steadyLight.frame(past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
@@ -1912,7 +1931,7 @@ void present(const shvi_present_info* info, void*) {
         if (!storeWanted.load()) refused = false;
         bool own = storeWanted.load() && !refused;
         if (own && !past::storeOwn.load()) {
-            const auto left = neural::room(list);
+            const auto left = room(list);
             if (left >= 0 && left < 250) {
                 own = false, refused = true;
                 log("split screen: no bounced light for each, only %lld MB of video memory are free", left);
@@ -2088,7 +2107,6 @@ void present(const shvi_present_info* info, void*) {
 }
 
 #include "coop_split_dlss.inl"
-#include "coop_split_neural.inl"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "coop_split_fsr.inl"
@@ -2351,18 +2369,12 @@ void FsrHalves(bool on) {
 bool HasFsrHalves() { return fsr::wanted.load() && fsr::ready.load(); }
 
 void FsrThree(bool on) { triple::wanted = on; }
-bool WatchNeural(Log out) {
-    if (out && !logLine) logLine = out;
-    return neural::attach();
-}
-void OwnNeural(bool on) { neural::wanted = on; }
 void OwnLens(bool on) { lens::wanted = on; }
 bool HasOwnLens() { return lens::working.load() && lens::wanted.load(); }
 void OwnHud(bool on) {
     if (on) lens::attach_hud();
     lens::hideHud = on && lens::hudHooked;
 }
-bool HasOwnNeural() { return neural::showing.load(); }
 bool HasFsrThree() { return triple::showing.load(); }
 
 void OwnPast(bool on) { past::wanted = on; }
@@ -2478,10 +2490,6 @@ void Shutdown() {
         remove_hooks();
     }
     lens::detach();
-    if (neural::attached) {
-        neural::detach();
-        wait_for_hooks();
-    }
     if (sharp::attached) {
         sharp::wanted = sharp::stopWarp = false;
         if (sharp::evaluateAt) MH_DisableHook(sharp::evaluateAt);
@@ -2506,5 +2514,9 @@ void Shutdown() {
     }
     if (!hooked) MH_Uninitialize();
 }
+
+#ifdef COOP_TESTS
+void TestOwnCamera(bool on) { past::ownCamera = on, past::cameraTrust = on ? 60 : 0; }
+#endif
 
 } // namespace coop_split

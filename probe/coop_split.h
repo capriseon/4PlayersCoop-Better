@@ -1,5 +1,6 @@
 #pragma once
 
+#include "coop_movers.h"
 #include "coop_far.h"
 #include "coop_lens.h"
 #include "coop_screens.h"
@@ -608,6 +609,7 @@ struct FrameInput {
     float seconds = 0.0f; // How long the game says this frame is.
     float p1Dot = 0.0f;   // How far around the middle P1's crosshair is looked for in P2's picture, in pixels at 1080.
     std::vector<Item> overlay;
+    std::vector<coop_movers::Mover> movers; // Who walks and drives near the two of them (coop_movers.h).
     float p1Lens = 1.0f;  // How much wider than the game P1's view is, on top of what the layout asks for.
 };
 
@@ -675,9 +677,8 @@ void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);
 bool HasFsrHalves(); // It has started. Until then the halves need the other way.
-bool WatchNeural(Log log); // Looks for DLSS 5. False while it is not loaded.
-void OwnNeural(bool on);   // DLSS 5 remembers each player's picture by itself.
-bool HasOwnNeural();
+// DLSS 5 is never touched. It only works for whoever VODKA calls it as, and 5.2, which stood in between to give each
+// player a memory of his own, had it refuse every picture from the first split one on.
 void OwnLens(bool on); // Each half is drawn with the whole picture (coop_lens.h). Needs DLSS, and one above the other.
 bool HasOwnLens();
 void OwnHud(bool on);  // P1's HUD and map are left out of P2's frames.

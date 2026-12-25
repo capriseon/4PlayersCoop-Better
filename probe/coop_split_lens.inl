@@ -14,8 +14,9 @@ std::array<std::atomic<float>, 2> target{1.0f, 1.0f}; // For P1's and P2's frame
 std::atomic<float> drawn{1.0f};                       // Of the picture the upscaler worked on last.
 std::atomic<float> plainAspect{0.0f};
 std::atomic<bool> working{false};
-// Whether the game lets go of the shape in the camera it is given, in the viewport itself, or asks for it each time.
-enum class Way { Unknown, Input, Owner, Asked, None };
+// Where the shape can be changed: in the one function that writes a viewport's lens down (the only one the real game
+// takes it by), in the camera it is given, in the viewport itself, or where it asks for it each time.
+enum class Way { Unknown, Input, Owner, Asked, None, Setter };
 Way way = Way::Unknown; // Only on the thread that builds.
 std::size_t offset = 0;
 int misses = 0, off = 0;
@@ -25,6 +26,62 @@ AspectFn nextAspect = nullptr;
 void* aspectAt = nullptr;
 thread_local float asking = 1.0f;
 float on_aspect() { return nextAspect() * asking; }
+
+// Writes angle, shape and distances into the viewport's record and works out the rest from them: 51D15D0(record, fov,
+// aspect, near, far, whether the last frame's are there already), as the mod noted it down on 25 December. The last
+// frame's are at +0x6E0 in the same order. The aspect it is given is one number for the whole game, so it is changed here.
+constexpr std::uintptr_t kSetterRva = 0x51D15D0, kSetterCalls[]{0x875B64, 0x87558D};
+constexpr std::uint8_t kSetterEntry[]{0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20};
+using SetterFn = std::uintptr_t (*)(std::uint8_t* record, float fov, float aspect, float nearPlane, float farPlane, std::uint8_t hasLast);
+SetterFn nextSetter = nullptr;
+void* setterAt = nullptr;
+bool setterRefused = false;
+thread_local bool watching = false;
+float before = 1.0f; // How much the camera given last was squeezed. Only on the thread that builds.
+struct Written { coop_lens::Lens lens; float tangents[2]{}; int times = 0; } written;
+
+std::uintptr_t on_setter(std::uint8_t* record, float fov, float aspect, float nearPlane, float farPlane, std::uint8_t hasLast) {
+    if (!watching) return nextSetter(record, fov, aspect, nearPlane, farPlane, hasLast);
+    Inside guard;
+    if (asking > 1.001f) fov = coop_lens::narrower(fov, asking), aspect *= asking;
+    if (hasLast && before > 1.001f) {
+        // The viewport remembers the last frame's lens as it was asked for, not as it was.
+        float last[2];
+        std::memcpy(last, record + kLens + 0x18, sizeof(last));
+        last[0] = coop_lens::narrower(last[0], before), last[1] *= before;
+        std::memcpy(record + kLens + 0x18, last, sizeof(last));
+    }
+    const auto answer = nextSetter(record, fov, aspect, nearPlane, farPlane, hasLast);
+    std::memcpy(&written.lens, record + kLens, sizeof(written.lens));
+    std::memcpy(written.tangents, record + kTangents, sizeof(written.tangents));
+    ++written.times;
+    return answer;
+}
+
+bool attach_setter() {
+    if (setterAt || setterRefused) return setterAt;
+    setterRefused = true;
+    const auto at = image + kSetterRva;
+    if (!readable(at, sizeof(kSetterEntry)) || std::memcmp(reinterpret_cast<const void*>(at), kSetterEntry, sizeof(kSetterEntry)) != 0) return false;
+    for (const auto call : kSetterCalls) {
+        std::int32_t rel;
+        if (!readable(image + call, 5) || *reinterpret_cast<const std::uint8_t*>(image + call) != 0xE8) return false;
+        std::memcpy(&rel, reinterpret_cast<const void*>(image + call + 1), 4);
+        if (call + 5 + rel != kSetterRva) return false;
+    }
+    void* next = nullptr;
+    if (MH_CreateHook(reinterpret_cast<void*>(at), reinterpret_cast<void*>(&on_setter), &next) != MH_OK) return false;
+    nextSetter = reinterpret_cast<SetterFn>(next);
+    if (MH_EnableHook(reinterpret_cast<void*>(at)) != MH_OK) return false;
+    setterAt = reinterpret_cast<void*>(at), setterRefused = false;
+    return true;
+}
+void apply_watched(void* owner, const EngineCameraInput& camera, float squeeze) {
+    asking = squeeze, watching = true;
+    nextApplyView(owner, &camera);
+    asking = 1.0f, watching = false;
+    before = squeeze;
+}
 
 void give_up(const char* why) {
     way = Way::None, failed = true, working = false;
@@ -53,6 +110,7 @@ bool noted(const EngineCameraInput& camera, float fov, coop_lens::Lens& out, flo
 
 // Hands the viewport a camera whose lens is squeezed that much.
 void give(void* owner, const EngineCameraInput& camera, float squeeze) {
+    if (way == Way::Setter) return apply_watched(owner, camera, squeeze);
     if (!(squeeze > 1.001f) || way == Way::Unknown || way == Way::None) {
         nextApplyView(owner, &camera);
         return;
@@ -82,6 +140,23 @@ void learn(void* owner, const EngineCameraInput& camera) {
     constexpr float kTry = 1.5f;
     coop_lens::Lens plain, got;
     float before[2]{}, after[2]{};
+    if (attach_setter()) {
+        written = {};
+        apply_watched(owner, camera, 1.0f);
+        const auto usual = written;
+        apply_watched(owner, camera, kTry);
+        const auto tried = written;
+        apply_watched(owner, camera, 1.0f);
+        const bool there = usual.times && usual.lens.sane() && std::fabs(usual.lens.fov - camera.fovDegrees) < 0.5f;
+        const bool right = there && tried.lens.squeezed_from(usual.lens, kTry) && std::fabs(tried.tangents[0] / usual.tangents[0] - 1.0f) < 0.02f &&
+            std::fabs(tried.tangents[1] * kTry / usual.tangents[1] - 1.0f) < 0.02f;
+        log("split screen: first use of the squeezed lens, where the game writes it down: %.2f degrees, %.4f wide, half views %.4f %.4f; tried %.2f, %.4f, %.4f %.4f, written %d times: %s", usual.lens.fov,
+            usual.lens.aspect, usual.tangents[0], usual.tangents[1], tried.lens.fov, tried.lens.aspect, tried.tangents[0], tried.tangents[1], tried.times, right ? "it takes it" : "no");
+        if (right) {
+            plainAspect = usual.lens.aspect, way = Way::Setter;
+            return;
+        }
+    }
     nextApplyView(owner, &camera);
     if (!noted(camera, camera.fovDegrees, plain, before) || std::fabs(plain.fov - camera.fovDegrees) > 0.5f) {
         if (++misses == 120) give_up("the game's note of it was not found");
@@ -146,10 +221,14 @@ float before_apply(void* owner, const EngineCameraInput& camera, int who, bool r
 // Whether it still is what the game noted.
 void check(const EngineCameraInput& camera, float squeeze) {
     if (!(squeeze > 1.001f)) return;
+    // What is drawn has to follow, or the halves would show it squashed.
+    static int blind = 0;
+    if (working.load()) blind = drawn.load() > 1.03f ? 0 : blind + 1;
+    if (blind == 60) return give_up("what is drawn does not follow it");
     coop_lens::Lens got;
     float tangents[2];
     const coop_lens::Lens plain{0, 0, camera.fovDegrees, plainAspect.load()};
-    const bool right = noted(camera, coop_lens::narrower(camera.fovDegrees, squeeze), got, tangents) && got.squeezed_from(plain, squeeze);
+    const bool right = way == Way::Setter ? (got = written.lens).squeezed_from(plain, squeeze) : noted(camera, coop_lens::narrower(camera.fovDegrees, squeeze), got, tangents) && got.squeezed_from(plain, squeeze);
     if (right) {
         off = std::max(off - 1, 0);
         if (!working.exchange(true)) log("split screen: each half is drawn with the whole picture now (%.2f degrees, %.4f wide)", got.fov, got.aspect);
@@ -260,7 +339,7 @@ bool attach_hud() {
 
 void detach() {
     hideHud = false, wanted = false;
-    for (void* at : {aspectAt, hudHooked ? reinterpret_cast<void*>(image + kHudRva) : nullptr})
+    for (void* at : {aspectAt, setterAt, hudHooked ? reinterpret_cast<void*>(image + kHudRva) : nullptr})
         if (at) MH_DisableHook(at);
 }
 } // namespace lens

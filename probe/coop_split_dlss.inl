@@ -60,17 +60,46 @@ cbuffer Frame : register(b0) {
     float2 size, scale;
     float steps, cut;
 };
+cbuffer Movers : register(b1) { // coop_movers.h
+    float4 seenFromNow[3]; // The camera of the frame just before.
+    float4 seenLens;       // Its lens, and how many movers there are.
+    float4 spans;          // How many frames' way the game's own number is: people in both pictures, people only in this one, then the rest.
+    float4 up;             // Which way that is, and the line of Told.
+    float4 mover[12], goes[12]; // Where each of them is, and how far he comes in one frame, towards the camera it is measured from.
+};
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Motion : register(t1);
 RWTexture2D<float2> Out : register(u0);
 RWTexture2D<float2> Flow : register(u2);  // The same as Out in pixels, for FSR, and how far off everything is.
 RWTexture2D<float> Deep : register(u3);
+RWTexture2D<float4> Told : register(u4); // A line for every picture.
 RWTexture2D<float4> Kept : register(u1); // How far each thing itself moves in a frame, in pictures, and how far off it is.
 
 float3 carry(float4 rows[3], float3 p) { return float3(dot(rows[0], float4(p, 1)), dot(rows[1], float4(p, 1)), dot(rows[2], float4(p, 1))); }
 float2 pixel(float3 p, float2 lens) {
     float2 at = p.xy * lens / -p.z;
     return float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * size;
+}
+
+int who_is(float3 p) {
+    [loop] for (int i = 0; i < (int)seenLens.z; ++i) {
+        const float3 d = p - mover[i].xyz;
+        const float h = dot(d, up.xyz);
+        if (mover[i].w > 0.5 && abs(h) < 1.05 && length(d - up.xyz * h) < 0.5) return i;
+    }
+    return -1;
+}
+bool seen_before(float3 p) {
+    const float3 s = carry(seenFromNow, p);
+    return s.z < -0.05 && all(abs(s.xy * seenLens.xy) < -s.z);
+}
+float2 own_way(int2 id, float2 here, float3 o, out float2 told) {
+    // The engine measured this against the frame just before, whichever player it showed. What
+    // the cameras do not explain is the thing itself moving.
+    told = Motion[id].xy * scale;
+    const float2 own = here + told - pixel(o, before.zw);
+    // Only then: whoever walks in front of his own camera hardly moves in the picture, and is no part of the street.
+    return cut > 0.5 && dot(told, told) < dot(own, own) ? told : own;
 }
 
 // Where a pixel was in this player's last picture, and how far the thing in it moves by itself in one frame.
@@ -84,20 +113,28 @@ float2 look(int2 id, out float2 going, out float far) {
     float3 q = carry(sameFromNow, p);
     float3 o = carry(otherFromNow, p);
     if (o.z < -0.05) {
-        // The engine measured this against the frame just before, whichever player it showed. What
-        // the cameras do not explain is the thing itself moving.
-        const float2 told = Motion[id].xy * scale;
-        float2 own = here + told - pixel(o, before.zw);
-        // Only then: whoever walks in front of his own camera hardly moves in the picture, and is no part of the street.
-        if (cut > 0.5 && dot(told, told) < dot(own, own)) own = told;
+        float2 told;
+        const float2 own = own_way(id, here, o, told);
         const float moved = length(own);
         // The game stores this with 11 bits, so a long way brings a rounding error with it.
-        if (moved > 0.35 + length(told) * 0.003 && moved < size.y * 0.12) {
-            const float2 shift = own * float2(2, -2) / size * -o.z / before.zw;
-            o.xy += shift * steps;
+        const bool moves = moved > 0.35 + length(told) * 0.003;
+        float3 shift = 0;
+        [branch] if (moves || min(spans.x, spans.y) < 0.5) {
+            const int who = who_is(p);
+            const bool both = seen_before(p);
+            const float span = who >= 0 ? (both ? spans.x : spans.y) : (both ? spans.z : spans.w);
+            if (moves && moved < size.y * 0.12 * max(span, 1)) {
+                shift.xy = own * float2(2, -2) / size * -o.z / before.zw;
+                if (span > 1.5) shift /= max(steps, 1);
+            } else if (!moves && who >= 0 && span < 0.5) {
+                shift = -goes[who].xyz; // The game says nothing, but it is known how fast he goes.
+            }
+        }
+        [branch] if (any(shift != 0)) {
+            o += shift * steps;
             q = carry(sameFromOther, o);
             // The same step as this camera sees it.
-            const float3 w = p + shift.x * otherFromNow[0].xyz + shift.y * otherFromNow[1].xyz;
+            const float3 w = p + shift.x * otherFromNow[0].xyz + shift.y * otherFromNow[1].xyz + shift.z * otherFromNow[2].xyz;
             if (w.z < -0.05) going = (here - pixel(w, now.xy)) / size;
         }
     }
@@ -105,9 +142,37 @@ float2 look(int2 id, out float2 going, out float far) {
     return q.z < -0.05 ? pixel(q, before.xy) : here + size * 2;
 }
 
+// How far the picture says each of them came, in what he should have come in one frame.
+void measure() {
+    [loop] for (int i = 0; i < (int)seenLens.z; ++i) {
+        const float3 m = mover[i].xyz, o = carry(otherFromNow, m), was = o - goes[i].xyz;
+        float ways = 0, count = 0, way = 0;
+        [branch] if (m.z < -0.5 && o.z < -0.5 && was.z < -0.5) {
+            const float2 middle = pixel(m, now.xy), e = pixel(was, before.zw) - pixel(o, before.zw);
+            way = length(e);
+            const float apart = max(size.y * now.y / -m.z * 0.5 * 0.05, 1);
+            [branch] if (way > 1) {
+                [loop] for (int k = 0; k < 49; ++k) {
+                    const int2 id = int2(middle + (float2(k % 7, k / 7) - 3) * apart);
+                    if (any(id < 0) || any(float2(id) >= size)) continue;
+                    const float far = now.w / (Depth[id] + now.z);
+                    if (abs(far + m.z) > 0.5) continue;
+                    const float2 here = float2(id) + 0.5;
+                    const float3 p = float3(float2(here.x / size.x * 2 - 1, 1 - here.y / size.y * 2) * far / now.xy, -far);
+                    float2 told;
+                    ways += dot(own_way(id, here, carry(otherFromNow, p), told), e) / (way * way);
+                    count += 1;
+                }
+            }
+        }
+        Told[int2(i, (int)up.w)] = float4(count > 0 ? ways / count : 0, count, way, 1);
+    }
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (any(float2(id.xy) >= size)) return;
+    [branch] if (all(id.xy == 0) && seenLens.z > 0.5) measure();
     float2 going;
     float far;
     const float2 past = look(id.xy, going, far);
@@ -141,6 +206,18 @@ struct Old {
 std::mutex sharpMutex;
 Views views;
 coop_dlss::Spans spans; // Under sharpMutex.
+// People and cars near the two of them, as the shader has them (register b1), and what it says about them.
+struct MoverConstants {
+    coop_dlss::Rows seenFromNow{};
+    float seenLens[4]{}, spans[4]{1.0f, 1.0f, 1.0f, 1.0f}, up[4]{};
+    float mover[coop_movers::kMost][4]{}, goes[coop_movers::kMost][4]{};
+};
+struct MovedFrame { std::uint64_t frame = 0; std::vector<coop_movers::Mover> all; };
+struct Told { int count = 0; std::array<bool, coop_movers::kMost> person{}, both{}; };
+std::array<MovedFrame, 16> moved;
+coop_movers::Reach reach;
+Graphics::Buffer moverUpload, moverAnswers;
+Com<ID3D12Resource> moverTold;
 History history;
 Teller teller;
 std::vector<Twin> twins;
@@ -151,7 +228,8 @@ Com<ID3D12PipelineState> pass;
 Com<ID3D12DescriptorHeap> heap;
 Com<ID3D12Resource> motion;
 UINT heapStep = 0, heapNext = 0;
-constexpr UINT kHeapSets = 64, kPerSet = 6;
+constexpr UINT kHeapSets = 64, kPerSet = 7, kMoverStride = 768, kToldStride = 512;
+std::array<Told, kHeapSets> toldAbout;
 std::uint64_t frames = 0;
 bool resumed = true, refused = false;
 const void* lastHandle = nullptr;
@@ -258,13 +336,15 @@ bool make_pass(ID3D12Resource* sample) {
         log("split screen: motion shader did not compile: %.180s", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
         return false;
     }
-    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 2}};
-    D3D12_ROOT_PARAMETER parameters[2]{};
+    const D3D12_DESCRIPTOR_RANGE ranges[2]{{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 2, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 5, 0, 0, 2}};
+    D3D12_ROOT_PARAMETER parameters[3]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants = {0, 0, sizeof(Constants) / 4};
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {2, ranges};
-    const D3D12_ROOT_SIGNATURE_DESC layout{2, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+    parameters[2].Descriptor = {1, 0};
+    const D3D12_ROOT_SIGNATURE_DESC layout{3, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     if (FAILED(serialize(&layout, D3D_ROOT_SIGNATURE_VERSION_1, reinterpret_cast<ID3DBlob**>(signature.out()),
                          reinterpret_cast<ID3DBlob**>(errors.out()))) || !signature ||
         FAILED(device->CreateRootSignature(0, signature->GetBufferPointer(), signature->GetBufferSize(),
@@ -275,6 +355,21 @@ bool make_pass(ID3D12Resource* sample) {
     D3D12_DESCRIPTOR_HEAP_DESC room{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kHeapSets * kPerSet, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     if (FAILED(device->CreateDescriptorHeap(&room, __uuidof(ID3D12DescriptorHeap), heap.out()))) return false;
     heapStep = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    static_assert(sizeof(MoverConstants) <= kMoverStride && coop_movers::kMost * 16 <= kToldStride);
+    moverUpload = {}, moverAnswers = {}, moverTold.reset(), toldAbout = {};
+    {
+        D3D12_HEAP_PROPERTIES place{};
+        place.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC desc{};
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        desc.Width = coop_movers::kMost, desc.Height = kHeapSets;
+        desc.DepthOrArraySize = desc.MipLevels = 1;
+        desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        desc.SampleDesc.Count = 1;
+        desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (!make_buffer(device.get(), D3D12_HEAP_TYPE_UPLOAD, kHeapSets * kMoverStride, moverUpload) || !make_buffer(device.get(), D3D12_HEAP_TYPE_READBACK, kHeapSets * kToldStride, moverAnswers) ||
+            FAILED(device->CreateCommittedResource(&place, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, __uuidof(ID3D12Resource), moverTold.out()))) return false;
+    }
     return SUCCEEDED(device->CreateComputePipelineState(&state, __uuidof(ID3D12PipelineState), pass.out()));
 }
 
@@ -344,8 +439,69 @@ bool fit_flow(fsr::Flow& mine, ID3D12Resource* like) {
     return make(DXGI_FORMAT_R32_FLOAT, mine.depth) && make(DXGI_FORMAT_R16G16_FLOAT, mine.motion);
 }
 
-void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame, ID3D12Resource* kept, const fsr::Flow* flow) {
+// What the shader found out about the people of 64 pictures ago goes to coop_movers::Reach.
+void take_answers(UINT set) {
+    auto& about = toldAbout[set];
+    const int count = std::exchange(about.count, 0);
+    if (!count || !moverAnswers.mapped) return;
+    static int noted = 0, lines = 0;
+    for (int i = 0; i < count; ++i) {
+        float f[4];
+        std::memcpy(f, static_cast<const std::uint8_t*>(moverAnswers.mapped) + set * kToldStride + i * 16, sizeof(f));
+        if (f[3] != 1.0f || !(f[1] >= 8.0f) || !(f[2] > 1.5f)) continue;
+        reach.note(about.person[static_cast<std::size_t>(i)], about.both[static_cast<std::size_t>(i)], f[0]);
+        ++noted;
+    }
+    if (noted < (lines ? 1500 : 300) || lines >= 20) return;
+    noted = 0, ++lines;
+    const auto part = [](bool person, bool both) { return std::pair{reach.middle(person, both), reach.count(person, both)}; };
+    const auto [a, an] = part(true, true);
+    const auto [b, bn] = part(true, false);
+    const auto [c, cn] = part(false, true);
+    const auto [d, dn] = part(false, false);
+    log("split screen: how far the picture says things came, in frames: people both see %.2f (%d), people only he sees %.2f (%d), cars both see %.2f (%d), cars only he sees %.2f (%d); taken for %.0f %.0f %.0f %.0f",
+        a, an, b, bn, c, cn, d, dn, reach.frames(true, true), reach.frames(true, false), reach.frames(false, true), reach.frames(false, false));
+}
+
+// `from`: the camera the game measured from. `before`: the one the frame just before was drawn with.
+MoverConstants movers_for(std::optional<std::uint64_t> frame, const Eye& now, const Eye& from, const Eye& before, Told& about) {
+    MoverConstants c;
+    c.seenFromNow = coop_dlss::carry(now, before);
+    c.seenLens[0] = static_cast<float>(before.sx), c.seenLens[1] = static_cast<float>(before.sy);
+    for (int i = 0; i < 4; ++i) c.spans[i] = reach.frames(i < 2, i % 2 == 0);
+    c.up[0] = static_cast<float>(now.right[2]), c.up[1] = static_cast<float>(now.up[2]), c.up[2] = static_cast<float>(now.back[2]);
+    about = {};
+    if (!frame) return c;
+    const auto& there = moved[*frame % moved.size()];
+    const float seconds = spans.seconds(*frame);
+    if (there.frame != *frame || !(seconds > 0.0f)) return c;
+    const auto turned = [](const Eye& e, const double (&v)[3], float (&out)[4]) {
+        const double* axes[3]{e.right, e.up, e.back};
+        for (int i = 0; i < 3; ++i) out[i] = static_cast<float>(v[0] * axes[i][0] + v[1] * axes[i][1] + v[2] * axes[i][2]);
+    };
+    for (const auto& m : there.all) {
+        const auto n = static_cast<std::size_t>(about.count);
+        if (n >= coop_movers::kMost) break;
+        const double to[3]{m.at[0] - now.at[0], m.at[1] - now.at[1], m.at[2] - now.at[2]}, way[3]{m.speed[0] * seconds, m.speed[1] * seconds, m.speed[2] * seconds};
+        const double other[3]{m.at[0] - before.at[0], m.at[1] - before.at[1], m.at[2] - before.at[2]};
+        turned(now, to, c.mover[n]), turned(from, way, c.goes[n]);
+        c.mover[n][3] = m.person ? 1.0f : 0.0f;
+        float seen[4]{};
+        turned(before, other, seen);
+        about.person[n] = m.person;
+        about.both[n] = seen[2] < -0.05f && std::fabs(seen[0] * before.sx) < -seen[2] && std::fabs(seen[1] * before.sy) < -seen[2];
+        ++about.count;
+    }
+    c.seenLens[2] = static_cast<float>(about.count);
+    return c;
+}
+
+void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D12Resource* told, const Constants& frame, MoverConstants movers, const Told& about, ID3D12Resource* kept, const fsr::Flow* flow) {
     const UINT set = heapNext++ % kHeapSets;
+    take_answers(set);
+    toldAbout[set] = about;
+    movers.up[3] = static_cast<float>(set);
+    std::memcpy(static_cast<std::uint8_t*>(moverUpload.mapped) + set * kMoverStride, &movers, sizeof(movers));
     const auto at = [&](UINT index) {
         auto handle = heap->GetCPUDescriptorHandleForHeapStart();
         handle.ptr += static_cast<SIZE_T>(set * kPerSet + index) * heapStep;
@@ -369,6 +525,8 @@ void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D1
     device->CreateUnorderedAccessView(flow ? flow->motion.get() : nullptr, nullptr, &write, at(4));
     write.Format = DXGI_FORMAT_R32_FLOAT;
     device->CreateUnorderedAccessView(flow ? flow->depth.get() : nullptr, nullptr, &write, at(5));
+    write.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    device->CreateUnorderedAccessView(moverTold.get(), nullptr, &write, at(6));
 
     const auto open = change(motion.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     const auto shut = change(motion.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -391,8 +549,22 @@ void record_motion(ID3D12GraphicsCommandList* list, ID3D12Resource* depth, ID3D1
     auto table = heap->GetGPUDescriptorHandleForHeapStart();
     table.ptr += static_cast<UINT64>(set) * kPerSet * heapStep;
     list->SetComputeRootDescriptorTable(1, table);
+    list->SetComputeRootConstantBufferView(2, moverUpload.resource->GetGPUVirtualAddress() + set * kMoverStride);
     list->Dispatch((static_cast<UINT>(frame.size[0]) + 7) / 8, (static_cast<UINT>(frame.size[1]) + 7) / 8, 1);
     list->ResourceBarrier(1, &shut);
+    if (about.count) {
+        const auto open = change(moverTold.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        const auto back = change(moverTold.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        list->ResourceBarrier(1, &open);
+        D3D12_TEXTURE_COPY_LOCATION to{}, line{};
+        to.pResource = moverAnswers.resource.get();
+        to.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        to.PlacedFootprint = {set * kToldStride, {DXGI_FORMAT_R32G32B32A32_FLOAT, coop_movers::kMost, 1, 1, 256}};
+        line.pResource = moverTold.get();
+        const D3D12_BOX box{0, set, 0, coop_movers::kMost, set + 1, 1};
+        list->CopyTextureRegion(&to, 0, 0, 0, &line, &box);
+        list->ResourceBarrier(1, &back);
+    }
     turn(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kKeptState);
     if (kept) {
         const auto shutKept = change(kept, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kKeptState);
@@ -549,9 +721,11 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         flow.usedWidth = asked.width, flow.usedHeight = asked.height;
     }
     if (!step.reset) {
+        Told about;
+        const auto movers = movers_for(which, *eye, own ? step.same : step.other, step.other, about);
         record_motion(list, asked.depth, asked.told,
                       constants(*eye, step.same, own ? step.same : step.other, static_cast<float>(asked.width), static_cast<float>(asked.height),
-                                asked.scaleX, asked.scaleY, back, asked.engineReset != 0), keep ? mine.kept.get() : nullptr, flowing ? &flow : nullptr);
+                                asked.scaleX, asked.scaleY, back, asked.engineReset != 0), movers, about, keep ? mine.kept.get() : nullptr, flowing ? &flow : nullptr);
         map.set("MotionVectors", motion.get());
         if (asked.frameMs > 0.0f) map.set("FrameTimeDeltaInMsec", asked.frameMs * back);
     }
@@ -658,8 +832,9 @@ void onwards(int eye, std::array<Onward, 2>& out, std::array<ID3D12Resource*, 2>
         smoothCounts = {};
     }
 }
-void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own, float seconds) {
+void note_cameras(std::uint64_t frame, const Eye& p1, const Eye& p2, bool own, float seconds, std::vector<coop_movers::Mover> movers) {
     std::lock_guard lock(sharpMutex);
+    moved[frame % moved.size()] = {frame, std::move(movers)};
     spans.note(frame, seconds);
     // How unequal the two players' frames are: that is what made cars twitch.
     static double sum[2]{}, jump = 0.0;

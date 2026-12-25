@@ -6614,7 +6614,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, neuralTried = false, lensTried = false, hudTried = false, neuralThere = false, sameTried = false, thirdKnown = false, thirdMarked = false;
+        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, lensTried = false, hudTried = false, sameTried = false, thirdKnown = false, thirdMarked = false;
         bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
@@ -7129,6 +7129,7 @@ void run(void*) {
     LivePoses livePoses;
     livePoses.canBones = has("GET_ENTITY_BONE_INDEX_BY_NAME") && has("GET_WORLD_POSITION_OF_ENTITY_BONE") && has("GET_ENTITY_SPEED") && has("DOES_ENTITY_HAVE_DRAWABLE");
     livePoses.canForce = has("FORCE_PED_AI_AND_ANIMATION_UPDATE");
+    livePoses.canSpeed = hasEntityVelocity, livePoses.canSeat = has("IS_PED_IN_ANY_VEHICLE") && has("GET_VEHICLE_PED_IS_USING");
     everyFrame.canTell = has("WAS_PED_SKELETON_UPDATED"), everyFrame.canForce = has("FORCE_PED_AI_AND_ANIMATION_UPDATE");
     FirstSteps walkSteps;
     walkSteps.load(coopIni, {"walk_anchor", "p2_every_frame", "live_poses", "p2_looks", "call_notes"});
@@ -7363,7 +7364,7 @@ void run(void*) {
     struct CarSide { coop_driving::CarStudy study; Ref car{}; float said = 0.0f; };
     std::array<CarSide, 2> carSides{};
     bool callsWatched = false;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "24");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "25");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -7429,7 +7430,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "24");
+        save_coop_setting(coopIni, "code_notes", "25");
         (void)walkSteps.crashed("call_notes");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
@@ -8320,7 +8321,6 @@ void run(void*) {
                         split.smoothTried |= index == coop_tactics::at(Extra::Smooth);
                         split.fsrTried |= index == coop_tactics::at(Extra::Fsr);
                         split.thirdTried |= index == coop_tactics::at(Extra::Third);
-                        split.neuralTried |= index == coop_tactics::at(Extra::OwnNeural);
                         split.lensTried |= index == coop_tactics::at(Extra::OwnLens);
                         split.hudTried |= index == coop_tactics::at(Extra::OwnHud);
                         split.sameTried |= index == coop_tactics::at(Extra::SameDetail);
@@ -9743,7 +9743,6 @@ void run(void*) {
             if (phone.pause) coopCam.hasPose = false;
             else coopCam.nextAttemptMs = 0;
         }
-        if (!split.neuralThere && split.mode != coop_split::Mode::Off) split.neuralThere = coop_split::WatchNeural([](const char* line) { shvi::api()->log(line); });
         if (split.stopWarp && !split.warpReady) {
             // Once DLSS is loaded, and never again.
             if (coop_split::DlssLoaded()) {
@@ -10008,8 +10007,6 @@ void run(void*) {
                     save_coop_setting(coopIni, "fsr_3x_known", "1");
                 }
                 coop_split::FsrThree(split.thirdTried && extra(Extra::Third));
-                if (split.sharp && split.neuralThere) turn_on(split.neuralTried, Extra::OwnNeural, 9);
-                coop_split::OwnNeural(split.neuralTried && extra(Extra::OwnNeural));
                 // The biggest step first: everything after it is looked at through that lens.
                 if (split.sharp && split.layout == coop_split::Layout::Stacked) turn_on(split.lensTried, Extra::OwnLens, 1);
                 coop_split::OwnLens(split.sharp && split.lensTried && extra(Extra::OwnLens));
@@ -10083,7 +10080,7 @@ void run(void*) {
                     const float gap = finite(ppos) && finite(at) ? dist_sq(ppos, at) : 0.0f;
                     split.storeApart = gap > (split.storeApart ? 10.0f * 10.0f : 14.0f * 14.0f);
                     // This used to come and go with the distance, and the light on everything jumped each time.
-                    coop_split::OwnStore(extra(Extra::OwnStore), split.storeApart);
+                    coop_split::OwnStore(false, split.storeApart); // A store for each made the light flicker three times as much (25 December).
                 }
                 {
                     // Only once they are apart: before that nobody hears it, and what else is new waits while this is on trial.
@@ -10871,15 +10868,16 @@ void run(void*) {
                 }
             }
         }
-        if (split.live && !clones.empty() && valid(clones[0].actor) && !cloneInVehList[0] && finite(clonePositions[0])) {
+        if (split.live && !clones.empty() && valid(clones[0].actor) && finite(clonePositions[0])) {
             const Vec3 at = clonePositions[0];
             const auto& eye = split.p1;
             const Vec3 to{at.x - eye.position.x, at.y - eye.position.y, at.z - eye.position.z};
             const float away = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
             const bool seen = away < 1.0f || (to.x * eye.forward.x + to.y * eye.forward.y + to.z * eye.forward.z) / away > 0.62f;
-            everyFrame.update(clones[0].actor, finite(ppos) ? std::sqrt(dist_sq(ppos, at)) : NAN, seen, tNow,
+            if (!cloneInVehList[0]) everyFrame.update(clones[0].actor, finite(ppos) ? std::sqrt(dist_sq(ppos, at)) : NAN, seen, tNow,
                               [&] { return walkSteps.ready("p2_every_frame", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); });
-            const LivePoses::Frame seenBy{clones[0].actor, player, at, {eye.position.x, eye.position.y, eye.position.z}, {eye.forward.x, eye.forward.y, eye.forward.z},
+            const LivePoses::Frame seenBy{clones[0].actor, player, at, ppos, {Vec3{eye.position.x, eye.position.y, eye.position.z}, Vec3{split.p2.position.x, split.p2.position.y, split.p2.position.z}},
+                                          {Vec3{eye.forward.x, eye.forward.y, eye.forward.z}, Vec3{split.p2.forward.x, split.p2.forward.y, split.p2.forward.z}},
                                           extra(Extra::LivePoses), coop_split::NextIsP2() ? 1 : 0, dt, tNow};
             livePoses.update(seenBy, clones, [&] { return walkSteps.ready("live_poses", trial.active(), [&](const char* setting) { trial.begin(setting, tNow); }); });
         }
@@ -10912,7 +10910,7 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "24");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "25");
             }
             // The same for their cars: whoever sits at the wheel.
             for (std::size_t who = 0; who < 2; ++who) {
@@ -13408,6 +13406,8 @@ void run(void*) {
                 frame.holdP2 = split.live && tNow < split.wheelUntilMs;
                 frame.p1Dot = !split.live ? 0.0f : p1Aims ? 64.0f : 18.0f;
                 frame.p1Lens = split.p1Wider;
+                if (split.live) frame.movers = std::move(livePoses.movers);
+                livePoses.movers.clear();
                 frame.sharpness = coop_split::sharp_amounts[static_cast<std::size_t>(split.sharpness)];
                 frame.overlay.reserve(reticles.size());
                 for (const auto& item : reticles) {
