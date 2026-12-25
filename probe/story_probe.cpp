@@ -13564,7 +13564,7 @@ extern "C" SHVI_PLUGIN_EXPORT int shvi_plugin_load(const shvi_api* api) {
         !SHVI_API_HAS(api, native_call_succeeded) || !api->native_call_succeeded)
         return SHVI_E_ABI_MISMATCH;
     shvi::api() = coop_split::KeepNotes(api);
-    api->log("story_probe: NEO 5.1, split screen build 23");
+    api->log("story_probe: NEO 5.2, split screen build 24");
     const char* demo = std::getenv("LARP_COOP_DEMO");
     g_demoEnabled = demo && std::string_view(demo) == "1";
     if (SHVI_API_HAS(api, keyboard_register) && api->keyboard_register) {
