@@ -3,6 +3,7 @@
 #include <map>
 #include "../coop_prompts.h"
 #include "../coop_past.h"
+#include "../coop_turns.h"
 #include "../coop_quality.h"
 #include "../coop_calls.h"
 #include "../story_probe.cpp"
@@ -4864,6 +4865,7 @@ int main(int argc, char** argv) {
     }
     test_things();
     test_steady_light();
+    test_frame_numbers();
     test_side_by_side();
     test_p2_feel();
     test_turns_that_slip();

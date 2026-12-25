@@ -72,7 +72,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"p2_crimes", "People report P2 (test)", "Whoever sees P2 rob, steal, shoot or threaten runs, and one of them calls the police. Stop him before he is done and nobody comes. The police go for whoever did it", Place::Teamwork},
     {"far_world", "World for both when far apart (test)", "Beyond 120 m the game keeps the ground loaded between the two of you, not only around P1. P2 gets further before he runs out of road", Place::Split},
     {"get_up", "Get each other up (test)", "Whoever is nearly dead goes down instead and waits for half a minute. Stand by him for a moment and he gets up", Place::Teamwork},
-    {"own_store", "Bounced light for each (test)", "Far apart, the light that comes back from walls and ground no longer builds on what the other one sees", Place::Split},
+    {"own_store", "Bounced light for each (test)", "The light that comes back from walls and ground is remembered for each of you. Off unless you see that it helps: it can put light in the wrong place", Place::Split, true},
     {"live_poses", "Smooth people for P2 (test)", "The game moves people only now and then while P1 looks away from them. Whoever is near P2 is moved in every frame", Place::Split},
     {"step_sway", "P2's camera moves with his steps", "As P1's does. How much is measured from P1's own while you play", Place::Split},
     {"lock_on", "P2 picks people out (test)", "Right mouse with empty hands: the camera comes round to somebody, P2 looks at him and hits go his way. V greets or calms down, B insults or provokes. A flick of the mouse takes the next one", Place::Teamwork},

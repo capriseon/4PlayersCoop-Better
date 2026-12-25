@@ -23,34 +23,38 @@ struct Piece {
     int deep; // How many levels of the functions it calls come along.
 };
 // Addresses in this build of the game; Start() has already checked that it is this one.
-// Punches, cover, crimes and what the game measures its detail from went to the log on 23 December. What was missing are
-// the functions that take a script's block of arguments apart: without them nobody knows what goes where in it.
-inline constexpr std::array<Piece, 8> wanted{{
-    {0x37C0880, 1}, // The block of TASK_MELEE and TASK_GRAPPLE.
-    {0x44E15E0, 1}, // What TASK_MELEE makes of it.
-    {0x5834D60, 0}, // An empty crime,
-    {0x5BB2D70, 1}, // and how REPORT_CRIME fills it.
-    {0x5DC3530, 1}, // Where the crime goes then.
-    {0xDBDF50, 0},  // What _CREATE_SHOCKING_EVENT has when nobody says anything.
-    {0x3E93450, 2}, // _INVERSE_KINEMATICS_REQUEST_LOOK_AT
-    {0x4BD7220, 1}, // SET_IK_TARGET
+// Punches, cover, crimes, what the game measures its detail from and the blocks of a few script calls went to the log on 23
+// December. Now the light: what it remembers lies in buffers as well, and nobody here knows yet which ones.
+inline constexpr std::array<Piece, 5> wanted{{
+    {0x22A3E9, 2},  // Bounced light: whether this frame goes on from the last one (VODKA, `denoiser_histories`),
+    {0x22AF09, 2},  // and reflections.
+    {0x358F400, 0}, // The rest of what reflections are told. The first 3 KB are known.
+    {0x4F942D0, 1}, // How finely they are worked out,
+    {0x52053D0, 1}, // and when they are not smoothed.
 }};
+// The neighbours of the first two, all of them: the same part of the game.
+inline constexpr std::uintptr_t kLightFrom = 0x229BD0, kLightTo = 0x22C070;
 // And who uses these. A number that stands for a place inside something is looked for as it is, a function by the calls
 // that go to it, and something in memory by whoever reads it. Of those, only the ones that then ask whether it is an even
 // or an odd one: that is how the game does something in every other frame.
-enum class Use { Number, Calls, Turns, Reads };
+// Or it is put into something, this far from where that begins. `Puts` only counts what comes from a counter of frames.
+enum class Use { Number, Calls, Turns, Reads, Puts };
 struct Sought {
     std::uint32_t what;
     Use use;
     int most;       // How many of the functions that use it go to the log as code. The rest only by address.
 };
-// The three counters of frames come from VODKA (larp-game, hooks.rs). The bounced light's store and a few of the shadows are
-// made anew in every other frame. With two players in turns it is always the same one's.
-// More of them, found while the game runs (coop_split_ticks.inl), come on top.
-inline constexpr std::array<Sought, 2> sought{{
-    {0x6CEE308, Use::Reads, 13},  // g_frame_index: whoever reads it, even or odd or not.
-    {0xABCE29C, Use::Reads, 30},  // g_frame_game_tick_count
+// The frame's number for the shaders (coop_turns.h) is 1520 bytes into what they are told. Whoever puts it there is what
+// has to be changed so that each player gets all the numbers. The counters of frames, found while the game runs
+// (coop_split_ticks.inl), come on top.
+inline constexpr std::array<Sought, 1> sought{{
+    {1520, Use::Puts, 24},
 }};
+// Whether what comes before `at` in `code` ends in putting a register that far into something: mov [register+offset], register.
+inline bool puts_register(const std::uint8_t* code, std::size_t at) {
+    if (at >= 2 && code[at - 2] == 0x89 && (code[at - 1] & 0xC0) == 0x80 && (code[at - 1] & 7) != 4) return true;
+    return at >= 3 && code[at - 3] == 0x89 && (code[at - 2] & 0xC7) == 0x84; // Counted from the stack or the like.
+}
 // Whether what follows asks for even or odd: and r,1  test r,1  bt r,0, or the same with every fourth.
 inline bool asks_for_turns(const std::uint8_t* code, std::size_t size) {
     for (std::size_t i = 0; i + 3 <= size; ++i) {
@@ -97,10 +101,12 @@ public:
         if (!seek_.empty() && entries_ && peek(table_, &one, sizeof(one)) && peek(table_ + (entries_ - 1) * sizeof(Entry), &last, sizeof(last)) && one.begin < last.end && last.end < nt.OptionalHeader.SizeOfImage)
             searchAt_ = one.begin, searchEnd_ = last.end;
         else
-            for (const auto& p : wanted) waiting_.push_back(p);
+            wait_for_wanted();
     }
     void first(Piece p) { waiting_.push_front(p); }
     void also(Piece p) { waiting_.push_back(p); }
+    // One of the counters that Puts goes by. It is not looked for itself.
+    void counts(std::uint32_t rva) { counters_.push_back(rva); }
     void look_for(const Sought& s) { seek_.push_back(s), found_.emplace_back(), all_.push_back(0); }
     // A little every time it is called.
     template <typename Say>
@@ -140,26 +146,59 @@ private:
         }
         return false;
     }
+    void wait_for_wanted() {
+        for (const auto& p : wanted) waiting_.push_back(p);
+        // The functions in between, by the game's own table.
+        for (std::uintptr_t at = kLightFrom; at < kLightTo;) {
+            Entry e{};
+            if (!around(at, e)) {
+                at += 16; // Between two of them.
+                continue;
+            }
+            waiting_.push_back({e.begin, 0});
+            at = e.end;
+        }
+    }
+    // Whether the last bit of code before `at` reads one of the counters.
+    bool from_counter(std::size_t at, std::uintptr_t from) const {
+        for (std::size_t i = at > 200 ? at - 200 : 2; i + 4 <= at; ++i) {
+            if (i < 2 || (room_[i - 2] != 0x8B && room_[i - 2] != 0x8D) || (room_[i - 1] & 0xC7) != 0x05) continue; // Itself, or where it is.
+            std::uint32_t v;
+            std::memcpy(&v, &room_[i], 4);
+            if (std::binary_search(counters_.begin(), counters_.end(), static_cast<std::uint32_t>(from + i + 4) + v)) return true;
+        }
+        return false;
+    }
     // A stretch at a time.
     void search() {
+        std::sort(counters_.begin(), counters_.end());
         constexpr std::uintptr_t kStretch = 1u << 20;
         const auto from = searchAt_, size = std::min(kStretch, searchEnd_ - from);
         searchAt_ += size;
         constexpr std::size_t kAfter = 56; // How far on the question may be.
         room_.resize(static_cast<std::size_t>(size + 8 + kAfter));
         const std::size_t got = peek(image_ + from, room_.data(), room_.size()) ? room_.size() : peek(image_ + from, room_.data(), size) ? size : 0;
-        const bool others = std::any_of(seek_.begin(), seek_.end(), [](const Sought& s) { return s.use == Use::Number || s.use == Use::Calls; });
+        const bool calls = std::any_of(seek_.begin(), seek_.end(), [](const Sought& s) { return s.use == Use::Calls; });
+        std::vector<std::uint32_t> plain; // Looked for as they are. Hardly any byte in the code begins one, so this is quick.
+        for (const auto& s : seek_)
+            if (s.use == Use::Number || s.use == Use::Puts) plain.push_back(s.what);
+        std::uint32_t low = 0xFFFFFFFFu;
+        for (const auto& s : seek_)
+            if (s.use == Use::Turns || s.use == Use::Reads) low = std::min(low, s.what);
         for (std::size_t i = 0; i + 4 <= got && i < size; ++i) {
             std::uint32_t v;
             std::memcpy(&v, &room_[i], 4);
             const auto next = static_cast<std::uint32_t>(from + i + 4) + v; // What it is, counted from the next instruction.
             const bool reads = i && (room_[i - 1] & 0xC7) == 0x05; // Something in memory, seen from here.
-            if (!reads && !others) continue;
+            if ((!reads || next + 4 < low) && !calls && std::find(plain.begin(), plain.end(), v) == plain.end()) continue;
             for (std::size_t s = 0; s < seek_.size(); ++s) {
                 bool uses = false;
                 switch (seek_[s].use) {
                     case Use::Number: uses = v == seek_[s].what; break;
                     case Use::Calls: uses = i && (room_[i - 1] == 0xE8 || room_[i - 1] == 0xE9) && next == seek_[s].what; break;
+                    case Use::Puts:
+                        if (v == seek_[s].what && puts_register(room_.data(), i)) ++all_[s], uses = from_counter(i, from);
+                        break;
                     case Use::Reads:
                         uses = (next == seek_[s].what || next + 1 == seek_[s].what || next + 4 == seek_[s].what) && reads;
                         break;
@@ -185,7 +224,7 @@ private:
                 if (functions.insert(e.begin).second && static_cast<int>(functions.size()) <= seek_[s].most) waiting_.push_back({at, -1});
             }
             char head[96];
-            std::snprintf(head, sizeof(head), "code uses of %X: %zu in %zu functions, of %d:", seek_[s].what, places.size(), functions.size(), seek_[s].use == Use::Turns ? all_[s] : static_cast<int>(found_[s].size()));
+            std::snprintf(head, sizeof(head), "code uses of %X: %zu in %zu functions, of %d:", seek_[s].what, places.size(), functions.size(), seek_[s].use == Use::Turns || seek_[s].use == Use::Puts ? all_[s] : static_cast<int>(found_[s].size()));
             std::string line = head;
             for (const auto at : places) {
                 char one[12];
@@ -196,7 +235,7 @@ private:
             lines_.push_back(line);
         }
         for (const auto& p : before) waiting_.push_back(p);
-        for (const auto& p : wanted) waiting_.push_back(p);
+        wait_for_wanted();
         if (waiting_.empty()) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
     }
     void note(const Piece& piece) {
@@ -239,6 +278,7 @@ private:
     std::size_t entries_ = 0, bytes_ = 0;
     std::uintptr_t searchAt_ = 0, searchEnd_ = 0;
     std::vector<std::uint8_t> room_;
+    std::vector<std::uint32_t> counters_;
     std::vector<Sought> seek_{sought.begin(), sought.end()};
     std::vector<std::vector<std::uint32_t>> found_ = std::vector<std::vector<std::uint32_t>>(sought.size());
     std::vector<int> all_ = std::vector<int>(sought.size());
