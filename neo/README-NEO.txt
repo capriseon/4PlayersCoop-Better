@@ -1,4 +1,4 @@
-Split screen NEO 5.2, for VODKA 0.9.0
+Split screen NEO 5.3, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,17 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur
   and first-person view. DLSS 5 (Neural Rendering) may be on. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 5.3
+  People only one of you sees: the game gave them its worst animation in every other frame, because the other player's
+  picture did not show them. Now they keep the best one as long as either of you sees them. It goes for the two of you too.
+  The sharper picture also has to know how far somebody walked since your last picture. The mod now measures what the
+  game's own number means when only one of you sees him, and puts it right. That takes about half a minute.
+  Sharper halves: 5.2 was refused by the game. This version changes the lens where the game writes it down.
+  Some of P1's own texts may look flat with it. If that bothers you: F8, Split screen, "Sharper halves" off.
+  Detail goes out further, and no longer comes and goes while you play.
+  DLSS 5 works in split screen again. 5.2 stood in its way, and VODKA switched it off as soon as the split began.
+  "Bounced light for each" is gone: your log shows that the light flickered two to three times as much with it.
 
 New in NEO 5.2
   Sharper halves: with one half above the other, the game used to draw a whole picture for each of you and half of it was
