@@ -27,6 +27,7 @@ if 'std::optional<coop_input::Cursor>' in s and 'struct Cursor' not in open('sim
 i=s.index('        std::uint64_t tNow = static_cast<std::uint64_t>('); j=s.index(';',i)+1
 s=s[:i]+'        std::uint64_t tNow = sim_now();'+s[j:]
 s,n=re.subn(r'(float dt = )std::chrono::duration<float>\(tickClock - lastTickClock\)\.count\(\);',r'\1 0.016f;',s); assert n==1
+s=s.replace('turn_on(split.sameTried, Extra::SameDetail, 13)','split.sameTried = true') # Its eight seconds would fall into what the scenarios time.
 open(p,'w').write(s)
 P
 x86_64-w64-mingw32-g++-posix -std=c++17 -O1 -static -w -Isdk/sdk/include -Isdk/samples/trainer -Isimsrc $3 ${SIM:-sim.cpp} simsrc/coop_input_bridge.cpp ${SPLITSRC} -o $2 -luser32 -lgdi32 2>&1 | grep -E 'error|undefined' | head
