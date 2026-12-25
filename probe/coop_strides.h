@@ -28,7 +28,8 @@ public:
     // Whether the frame about to be drawn would leave him standing in his pose.
     bool stands(int whose) const { return sides_[whose & 1].count >= 15 && sides_[whose & 1].still > 0.4f; }
     void helping(bool on) { helping_ = on; }
-    bool too_fast() const { return with_.road > 6.0f && without_.road > 6.0f && with_.way / with_.road > 1.6f * without_.way / without_.road; }
+    // Somebody whose foot does not swing at all, on a cart or a moving stair, says nothing about it.
+    bool too_fast() const { return with_.road > 6.0f && without_.road > 6.0f && without_.way / without_.road > 0.25f && with_.way / with_.road > 1.6f * without_.way / without_.road; }
     float pace(bool helped) const { const auto& p = helped ? with_ : without_; return p.road > 0.5f ? p.way / p.road : 0.0f; }
     int frames = 0, stood = 0;
 

@@ -116,56 +116,81 @@ private:
     std::uint64_t sayMs_ = 0;
 };
 
-// The game leaves people in their pose for a frame or more when P1's camera does not show them. In P2's half they then walk
-// at half the rate, and everything that builds on how they move (the sharper picture, the frames in between) guesses wrong.
-// Whoever is near P2 is watched, and where a frame would leave him out he is moved along.
+// The game leaves people in their pose for a frame or more when the camera of the moment does not show them, and with two
+// cameras taking turns that is every other frame for everybody only one of the two sees. They then walk at half the rate,
+// and everything that builds on how they move (the sharper picture, the frames in between) guesses wrong. Both players and
+// whoever is near one of them are watched, and where a frame would leave somebody out he is moved along. P1 himself is only
+// watched. They are also who the picture is asked about (coop_movers.h).
 class LivePoses {
 public:
-    bool canForce = false, canBones = false;
-    static constexpr std::size_t kMost = 7;
+    bool canForce = false, canBones = false, canSpeed = false, canSeat = false;
+    static constexpr std::size_t kMost = 6; // Near each of them.
     struct Frame {
         Ref p2, p1;
-        Vec3 at, eye, forward; // P2, and P1's camera.
+        Vec3 at, p1At;                              // Where the two of them are,
+        std::array<Vec3, 2> eye, forward;           // and P1's and P2's cameras.
         bool on;
         int next;              // Whose frame comes now.
         float dt;
         std::uint64_t now;
     };
+    std::vector<coop_movers::Mover> movers; // Of this frame.
 
     template <typename MayForce>
     void update(const Frame& f, const std::vector<CloneSlot>& clones, const MayForce& mayForce) {
         const int drawn = std::exchange(last_, f.next);
-        if (!canBones || !finite(f.at)) return;
+        movers.clear();
+        if (!canBones || !finite(f.at) || !finite(f.p1At)) return;
         if (f.now >= pickMs_) pickMs_ = f.now + 700, pick(f, clones);
         // Now and then without help, to see whether it is still needed.
         const bool rests = f.now % 8000 < 900;
+        std::vector<Ref> cars;
         for (auto& one : near_) {
-            if (!valid(one.who) || !loaded(one.who) || (!one.p2 && A::IS_ENTITY_DEAD(one.who))) continue;
-            const Vec3 body = A::GET_ENTITY_COORDS(one.who, true), foot = A::GET_WORLD_POSITION_OF_ENTITY_BONE(one.who, one.bone);
-            if (!finite(body) || !finite(foot)) continue;
-            const Vec3 to{body.x - f.eye.x, body.y - f.eye.y, body.z - f.eye.z};
-            const float away = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
-            const bool seen = away < 1.0f || (to.x * f.forward.x + to.y * f.forward.y + to.z * f.forward.z) / away > 0.62f;
+            if (!valid(one.who) || !loaded(one.who) || (one.kind != 0 && one.kind != 2 && A::IS_ENTITY_DEAD(one.who))) continue;
+            const Vec3 body = A::GET_ENTITY_COORDS(one.who, true);
+            if (!finite(body)) continue;
+            if (canSeat && A::IS_PED_IN_ANY_VEHICLE(one.who, false, false, true)) {
+                const Ref car = A::GET_VEHICLE_PED_IS_USING(one.who, false);
+                if (valid(car) && std::none_of(cars.begin(), cars.end(), [&](Ref c) { return same(c, car); })) cars.push_back(car);
+                continue; // Whoever sits does not swing his feet.
+            }
+            const Vec3 foot = A::GET_WORLD_POSITION_OF_ENTITY_BONE(one.who, one.bone);
+            if (!finite(foot)) continue;
+            // In the picture of the frame that comes now, and in the other player's.
+            const auto in = [&](int whose) {
+                const auto& e = f.eye[static_cast<std::size_t>(whose)];
+                const auto& ahead = f.forward[static_cast<std::size_t>(whose)];
+                const Vec3 to{body.x - e.x, body.y - e.y, body.z - e.z};
+                const float away = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+                return away < 1.0f || (to.x * ahead.x + to.y * ahead.y + to.z * ahead.z) / away > 0.62f;
+            };
+            const bool now = in(f.next & 1), other = in(1 - (f.next & 1)), both = now && other;
+            const float speed = A::GET_ENTITY_SPEED(one.who);
             const int before = one.watch.frames, stood = one.watch.stood;
-            one.watch.sample(foot.x - body.x, foot.y - body.y, foot.z - body.z, A::GET_ENTITY_SPEED(one.who), drawn, one.helped, f.dt);
-            auto& count = counts_[(one.p2 ? 0 : 2) + (seen ? 0 : 1)];
+            one.watch.sample(foot.x - body.x, foot.y - body.y, foot.z - body.z, speed, drawn, one.helped, f.dt);
+            auto& count = counts_[static_cast<std::size_t>(one.kind * 2 + (both ? 0 : 1))];
             count.frames += one.watch.frames - before, count.stood += one.watch.stood - stood;
-            const bool wants = f.on && canForce && !off_ && !rests && !seen && one.watch.stands(f.next);
+            // Somebody neither of them sees is nobody's business.
+            const bool may = f.on && canForce && !off_ && !rests && one.kind != 2;
+            const bool wants = may && !now && other && one.watch.stands(f.next);
             one.helped = wants && mayForce();
-            one.watch.helping(f.on && !off_ && !rests && (one.watch.stands(0) || one.watch.stands(1)));
+            one.watch.helping(may && (one.watch.stands(0) || one.watch.stands(1)));
             if (one.helped) A::FORCE_PED_AI_AND_ANIMATION_UPDATE(one.who, false, false), ++forced_;
             if (one.watch.too_fast() && !std::exchange(off_, true)) {
                 char line[160];
                 std::snprintf(line, sizeof(line), "story_probe: moving people along makes them move too fast (%.2f instead of %.2f), so it stops", one.watch.pace(true), one.watch.pace(false));
                 shvi::api()->log(line);
             }
+            if (speed > 1.2f) mover(one.who, body, true);
         }
+        for (const Ref car : cars)
+            if (A::DOES_ENTITY_EXIST(car) && A::GET_ENTITY_SPEED(car) > 2.0f) mover(car, A::GET_ENTITY_COORDS(car, true), false);
         if (f.now >= sayMs_) {
             if (sayMs_) {
-                char line[240];
-                const auto part = [](const Count& n) { return n.frames >= 20 ? 100 * n.stood / n.frames : -1; };
-                std::snprintf(line, sizeof(line), "story_probe: poses that stood still for a frame while walking: P2 %d%% in P1's view, %d%% out of it; people near him %d%% and %d%%; helped along %d times",
-                              part(counts_[0]), part(counts_[1]), part(counts_[2]), part(counts_[3]), forced_);
+                char line[320];
+                const auto part = [&](std::size_t i) { return counts_[i].frames >= 20 ? 100 * counts_[i].stood / counts_[i].frames : -1; };
+                std::snprintf(line, sizeof(line), "story_probe: poses that stood still for a frame while walking, seen by both and by one only: P2 %d%% %d%%, near P2 %d%% %d%%, P1 %d%% %d%%, near P1 %d%% %d%%; helped along %d times%s",
+                              part(0), part(1), part(2), part(3), part(4), part(5), part(6), part(7), forced_, off_ ? ", off" : "");
                 shvi::api()->log(line);
             }
             sayMs_ = f.now + 30000, counts_ = {}, forced_ = 0;
@@ -173,24 +198,36 @@ public:
     }
 
 private:
-    struct One { Ref who{}; std::int32_t bone = -1; bool p2 = false, helped = false; coop_strides::Watch watch; };
+    struct One { Ref who{}; std::int32_t bone = -1; int kind = 0; bool helped = false; coop_strides::Watch watch; }; // P2, near him, P1, near him.
     struct Count { int frames = 0, stood = 0; };
 
+    void mover(Ref who, Vec3 at, bool person) {
+        if (!canSpeed || movers.size() >= coop_movers::kMost || !finite(at)) return;
+        const Vec3 v = shvi::invoke<Vec3>(kGetEntityVelocity, who.lo, who.hi);
+        if (finite(v)) movers.push_back({{at.x, at.y, at.z}, {v.x, v.y, v.z}, person});
+    }
     void pick(const Frame& f, const std::vector<CloneSlot>& clones) {
-        std::vector<std::pair<float, Ref>> found{{-1.0f, f.p2}};
+        struct Found { float away; Ref who; int kind; };
+        std::array<std::vector<Found>, 2> found;
         for (const Ref p : combat_candidates(f.p1, clones, false)) {
             if (same(p, f.p1) || same(p, f.p2) || !loaded(p)) continue;
             const Vec3 at = A::GET_ENTITY_COORDS(p, true);
-            if (finite(at) && dist_sq(at, f.at) < 35.0f * 35.0f) found.push_back({dist_sq(at, f.at), p});
+            if (!finite(at)) continue;
+            const float two = dist_sq(at, f.at), one = dist_sq(at, f.p1At);
+            if (std::min(one, two) < 35.0f * 35.0f) found[one < two].push_back({std::min(one, two), p, one < two ? 3 : 1});
         }
-        std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        if (found.size() > kMost) found.resize(kMost);
+        std::vector<Found> all{{0.0f, f.p2, 0}, {0.0f, f.p1, 2}};
+        for (auto& side : found) {
+            std::sort(side.begin(), side.end(), [](const Found& a, const Found& b) { return a.away < b.away; });
+            if (side.size() > kMost) side.resize(kMost);
+            all.insert(all.end(), side.begin(), side.end());
+        }
         std::vector<One> next;
-        for (const auto& [far, who] : found) {
+        for (const auto& [away, who, kind] : all) {
             const auto known = std::find_if(near_.begin(), near_.end(), [&](const One& o) { return same(o.who, who); });
-            if (known != near_.end()) { next.push_back(*known); continue; }
+            if (known != near_.end()) { next.push_back(*known), next.back().kind = kind; continue; }
             One one;
-            one.who = who, one.p2 = far < 0.0f;
+            one.who = who, one.kind = kind;
             one.bone = A::GET_ENTITY_BONE_INDEX_BY_NAME(who, static_cast<std::int32_t>(joaat("skel_l_foot")));
             if (dispatched() && one.bone >= 0) next.push_back(one);
         }
@@ -199,7 +236,7 @@ private:
     static bool loaded(Ref who) { return A::DOES_ENTITY_EXIST(who) && A::DOES_ENTITY_HAVE_DRAWABLE(who); }
 
     std::vector<One> near_;
-    std::array<Count, 4> counts_{};
+    std::array<Count, 8> counts_{};
     std::uint64_t pickMs_ = 0, sayMs_ = 0;
     int last_ = 0, forced_ = 0;
     bool off_ = false;

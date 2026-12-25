@@ -24,11 +24,11 @@ struct Field {
 };
 // Only ones that the game takes at once. Those it wants a restart for stay as they are.
 inline constexpr std::array<Field, 10> fields{{
-    {"objects", 0x524, false, 1.40f, 2.0f},
+    {"objects", 0x524, false, 1.75f, 2.0f},
     {"grass", 0x518, false, 1.25f, 2.0f},
     {"small things", 0x55c, false, 0.50f, 0.25f, true},
-    {"textures of buildings", 0x538, false, 1.40f, 2.0f},
-    {"textures of objects", 0x53c, false, 1.40f, 2.0f},
+    {"textures of buildings", 0x538, false, 1.60f, 2.0f},
+    {"textures of objects", 0x53c, false, 1.60f, 2.0f},
     {"textures of detailed models", 0x540, false, 1.50f, 2.0f},
     {"textures of lone detailed models", 0x544, false, 1.50f, 2.0f},
     {"detailed cars", 0x5dc, true, 0.0f, 8.0f},
@@ -75,7 +75,9 @@ public:
     void update(bool wanted, bool there, float dt, const Say& say) {
         if (!(dt > 0.0f) || dt > 0.5f) return; // Loading.
         if (!wanted) {
+            const bool known = known_;
             *this = {};
+            known_ = known;
             return;
         }
         rest_ = std::max(0.0f, rest_ - dt);
@@ -90,14 +92,14 @@ public:
         time_ = frames_ = 0.0f;
         if (on_) {
             slow_ = rate < kSlow ? slow_ + 1 : 0;
-            if (slow_ < 2 || rest_ > 0.0f) return;
+            if (slow_ < 2 || rest_ > 0.0f || known_) return;
             before_ = rate, testing_ = true;
             turn(false);
             say("rests, too few frames", rate, rate);
         } else if (testing_) {
             testing_ = false;
             if (rate < before_ * kHelps) {
-                rest_ = 240.0f;
+                known_ = true; // Asked once. Every time the detail goes and comes back the whole street changes.
                 turn(true);
                 say("is back, it was not what is slow", before_, rate);
             } else {
@@ -114,7 +116,7 @@ public:
 
 private:
     void turn(bool on) { on_ = on, slow_ = fast_ = 0, settle_ = kSettle; }
-    bool on_ = true, testing_ = false;
+    bool on_ = true, testing_ = false, known_ = false;
     int slow_ = 0, fast_ = 0;
     float time_ = 0.0f, frames_ = 0.0f, settle_ = 0.0f, rest_ = 0.0f, wait_ = 60.0f, before_ = 0.0f;
 };

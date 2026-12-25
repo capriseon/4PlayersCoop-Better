@@ -6,8 +6,9 @@ namespace same {
 struct alignas(16) Eyes {
     struct alignas(16) Packed { PackedPosition at; } packed[2]; // P1's and P2's.
     std::array<coop_same::Spot, 2> world;
+    std::array<coop_same::Look, 2> looks;
 };
-std::array<Eyes, 8> eyes; // Somebody may still be reading the last ones, so they go round.
+std::array<Eyes, 64> eyes; // Somebody may still be reading the last ones, so they go round.
 std::size_t eyesNow = 0;
 std::atomic<const Eyes*> now{nullptr}; // None: one picture, everything as the game has it.
 
@@ -31,6 +32,17 @@ std::array<Asker, 1024> askers;
 constexpr std::uint32_t kThroughFocus = 1u << 31;
 std::atomic<bool> census{false};
 double censusUntil = 0.0;
+
+// 31F7580(somebody's data, a pass): his level goes to +0x42EE. True when it is another one than before. His thing is the
+// first pointer in there, with its place at +0x70 and, in +0x34, whether this picture shows it.
+constexpr std::uintptr_t kLevelRva = 0x31F7580;
+constexpr std::uint8_t kLevelEntry[]{0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88, 0x00, 0x00, 0x00};
+using LevelFn = std::uint8_t (*)(std::uint8_t*, void*);
+LevelFn nextLevel = nullptr;
+void* levelAt = nullptr;
+bool levelRefused = false;
+coop_same::Levels levels;
+std::atomic<std::uint32_t> levelsAsked{0}, levelsLent{0}, levelsKept{0}, levelsChanged{0};
 
 coop_same::Spot spot(const PackedPosition& p) { return {{p.world(0), p.world(1), p.world(2)}}; }
 
@@ -93,11 +105,15 @@ void end_census() {
 }
 
 // Every frame of a split, right after it was built. scene.mutex is held.
-void frame(const PackedPosition& p1, const PackedPosition& p2) {
+void frame(const PackedPosition& p1, const Point3& ahead1, const PackedPosition& p2, const Point3& ahead2) {
     if (!on && !coop_same_counting && !census.load(std::memory_order_relaxed)) return;
     auto& e = eyes[eyesNow = (eyesNow + 1) % eyes.size()];
     e.packed[0].at = p1, e.packed[1].at = p2;
     e.world = {spot(p1), spot(p2)};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& a = i ? ahead2 : ahead1;
+        e.looks[i] = {{e.world[i].at[0], e.world[i].at[1], e.world[i].at[2]}, {a.x, a.y, a.z}};
+    }
     now.store(&e, std::memory_order_release);
     const double ms = clock_ms(), dt = (ms - std::exchange(lastMs, ms)) / 1000.0;
     const float apart = std::sqrt(coop_same::away(e.world[0], e.world[1]));
@@ -119,6 +135,43 @@ void frame(const PackedPosition& p1, const PackedPosition& p2) {
 void rest() {
     now.store(nullptr, std::memory_order_release);
     if (coop_same_counting) coop_same_counting = 0, census = true; // Another time.
+}
+
+std::uint8_t on_level(std::uint8_t* who, void* pass) {
+    Inside guard;
+    const Eyes* const e = on.load(std::memory_order_relaxed) ? now.load(std::memory_order_acquire) : nullptr;
+    if (!e) return nextLevel(who, pass);
+    auto* const thing = *reinterpret_cast<std::uint8_t**>(who); // The game reads it first thing itself.
+    auto* const shown = reinterpret_cast<volatile std::uint8_t*>(thing + 0x34);
+    PackedPosition p;
+    std::memcpy(&p, thing + 0x70, sizeof(p));
+    const auto at = spot(p);
+    // Only this one bit, in one go: somebody else may be writing the others.
+    const bool lend = !(*shown & 1) && (coop_same::sees(e->looks[0], at) || coop_same::sees(e->looks[1], at));
+    if (lend) __atomic_fetch_or(shown, std::uint8_t{1}, __ATOMIC_ACQ_REL);
+    const std::uint8_t before = who[0x42EE];
+    nextLevel(who, pass);
+    if (lend) __atomic_fetch_and(shown, std::uint8_t{0xFE}, __ATOMIC_ACQ_REL);
+    const std::uint8_t level = who[0x42EE], better = levels.better(reinterpret_cast<std::uintptr_t>(who), level, static_cast<std::uint32_t>(built.load(std::memory_order_relaxed)));
+    if (better != level) who[0x42EE] = better;
+    const auto asked = levelsAsked.fetch_add(1, std::memory_order_relaxed) + 1;
+    levelsLent.fetch_add(lend, std::memory_order_relaxed);
+    levelsKept.fetch_add(better != level, std::memory_order_relaxed);
+    levelsChanged.fetch_add(better != before, std::memory_order_relaxed);
+    if (asked == 40000)
+        log("split screen: people's detail: asked 40000 times, shown to the other player only %u times, the better one kept %u times, %u changes", levelsLent.load(), levelsKept.load(), levelsChanged.load());
+    return better != before;
+}
+void attach_levels() {
+    if (levelAt || levelRefused) return;
+    levelRefused = true;
+    void *const at = reinterpret_cast<void*>(image + kLevelRva), *next = nullptr;
+    if (!readable(image + kLevelRva, sizeof(kLevelEntry)) || std::memcmp(at, kLevelEntry, sizeof(kLevelEntry)) != 0) return log("split screen: people's detail stays as it is (another function)");
+    if (MH_CreateHook(at, reinterpret_cast<void*>(&on_level), &next) != MH_OK) return log("split screen: people's detail stays as it is (no hook)");
+    nextLevel = reinterpret_cast<LevelFn>(next);
+    if (MH_EnableHook(at) != MH_OK) return log("split screen: people's detail stays as it is (no hook)");
+    levelAt = at;
+    log("split screen: first use of people's detail for whoever sees them");
 }
 
 void choose(bool want) {
@@ -153,6 +206,7 @@ void choose(bool want) {
         counting = true;
         log("split screen: first use of the same detail for both");
     }
+    attach_levels();
     on = true;
     std::atomic_thread_fence(std::memory_order_release);
     coop_same_table = table.data();
@@ -163,6 +217,7 @@ void detach() {
     coop_same_counting = 0;
     on = false;
     now = nullptr;
+    if (levelAt) MH_DisableHook(std::exchange(levelAt, nullptr)), levelRefused = true;
 }
 
 } // namespace same

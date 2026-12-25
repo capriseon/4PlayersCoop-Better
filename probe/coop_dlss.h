@@ -338,6 +338,7 @@ public:
         }
         return std::clamp(sum / one, plain * 0.4f, plain * 2.5f);
     }
+    float seconds(std::uint64_t frame) const { return of(frame); } // 0 when it is not known.
 
 private:
     float of(std::uint64_t frame) const {
