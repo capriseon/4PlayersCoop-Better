@@ -51,6 +51,37 @@ inline constexpr std::array<Sought, 2> sought{{
     {0x6CEE308, Use::Reads, 13},  // g_frame_index: whoever reads it, even or odd or not.
     {0xABCE29C, Use::Reads, 30},  // g_frame_game_tick_count
 }};
+// How much detail something gets, and who loads and fades it. Everything around these was noted on 23 December, they were not.
+inline constexpr std::array<Piece, 17> detailWanted{{
+    {0x4E67F30, 0}, // What is seen, with its distance, for drawing: how big it is,
+    {0x4F2B390, 1}, // and whether it is too far away.
+    {0x4E75F30, 1}, // The lens in every distance. Whose, in P2's frame?
+    {0x35A4BF0, 1}, // From a distance to a model's level.
+    {0x4E726B0, 0}, // Where somebody's level for drawing is kept (3B8 in there).
+    {0xCFB520, 0},  // Around the level that has to be loaded: may it,
+    {0xCFB9E0, 0},  // is it the one on its way,
+    {0xC3C670, 0},  // call that off,
+    {0x98C4C0, 0},  // ask for one,
+    {0x19E4DD0, 0}, // is it there,
+    {0xCFBA00, 0},  // and put it on.
+    {0x17AB090, 0}, // What comes after a level that is looked at every two seconds.
+    {0x31F8870, 0}, // How somebody's distance is stretched,
+    {0x2005BF0, 0}, // and what else changes his level.
+    {0x4E7D3E0, 0}, // The other half of 4F93F00.
+    {0xEA6F20, 0},  // Takes 0 to 3 by size and distance.
+    {0x4E8B4F0, 1}, // Gets a list with the camera's place and every thing's size on the screen (73760).
+}};
+inline constexpr std::array<Sought, 9> detailSought{{
+    {0x42EE, Use::Number, 8},      // Who goes by somebody's level.
+    {0x31F7580, Use::Calls, 3},
+    {0xCFB250, Use::Calls, 3},
+    {0x4E726B0, Use::Calls, 10},   // One of them writes the level for drawing.
+    {0x4E75F30, Use::Calls, 6},
+    {0x4F93F00, Use::Calls, 4},
+    {0x936460, Use::Calls, 3},     // Who comes first, and what the others go without.
+    {0x4B3D50, Use::Calls, 2},
+    {0x2090B20, Use::Calls, 2},
+}};
 // Whether what follows asks for even or odd: and r,1  test r,1  bt r,0, or the same with every fourth.
 inline bool asks_for_turns(const std::uint8_t* code, std::size_t size) {
     for (std::size_t i = 0; i + 3 <= size; ++i) {
@@ -148,13 +179,17 @@ private:
         constexpr std::size_t kAfter = 56; // How far on the question may be.
         room_.resize(static_cast<std::size_t>(size + 8 + kAfter));
         const std::size_t got = peek(image_ + from, room_.data(), room_.size()) ? room_.size() : peek(image_ + from, room_.data(), size) ? size : 0;
-        const bool others = std::any_of(seek_.begin(), seek_.end(), [](const Sought& s) { return s.use == Use::Number || s.use == Use::Calls; });
+        std::vector<std::uint32_t> numbers;
+        for (const auto& s : seek_)
+            if (s.use == Use::Number) numbers.push_back(s.what);
+        const bool calls = std::any_of(seek_.begin(), seek_.end(), [](const Sought& s) { return s.use == Use::Calls; });
         for (std::size_t i = 0; i + 4 <= got && i < size; ++i) {
             std::uint32_t v;
             std::memcpy(&v, &room_[i], 4);
             const auto next = static_cast<std::uint32_t>(from + i + 4) + v; // What it is, counted from the next instruction.
             const bool reads = i && (room_[i - 1] & 0xC7) == 0x05; // Something in memory, seen from here.
-            if (!reads && !others) continue;
+            // Nearly every byte is none of these, and there are a hundred million of them.
+            if (!reads && !(calls && i && (room_[i - 1] == 0xE8 || room_[i - 1] == 0xE9)) && std::find(numbers.begin(), numbers.end(), v) == numbers.end()) continue;
             for (std::size_t s = 0; s < seek_.size(); ++s) {
                 bool uses = false;
                 switch (seek_[s].use) {

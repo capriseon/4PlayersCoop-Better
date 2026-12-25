@@ -28,6 +28,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - F twice as the driver gets out fast and leaves the engine running. Sprinting into a door busts it open (test).
 - People P2 points a gun at put their hands up and run once he looks away, and armed people fight back (test).
 - Split screen: characters keep their detail when the two players are far apart (test).
+- Split screen: the same detail for both (test). People, cars and things keep the level that suits whoever is closer, instead of changing with every picture.
 - P2 parries with Space right before a hit, and shoots people right in front of him or looking out over cover.
 - Split screen: DLSS 5 remembers each player's picture by itself (test).
 - Split screen: each half is drawn with the whole picture instead of the middle of it, for twice the detail (test). Uses the places [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) (MIT) found.

@@ -521,6 +521,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     auto& mine = left[static_cast<std::size_t>(player)];
     mine.frame = 0;
     const auto which = cameras.find(player, *eye);
+    if (which) same::drawn(*which);
     // From whose last camera the game measured in this very frame, which was built a while ago.
     const bool own = which ? cameras.own(*which) && past::cameraTrust.load() >= 0 : past::ownCamera.load() && past::cameraTrust.load() > 0;
     // Measured from the other player's camera, nobody can say how somebody moves towards that one or away from it, and

@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, HeadLooks, BothEars, Third, OwnNeural, OwnLens, OwnHud, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, HeadLooks, BothEars, Third, OwnNeural, OwnLens, OwnHud, SameDetail, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -82,6 +82,7 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"own_dlss5", "DLSS 5 for each (test)", "DLSS 5 remembers its last picture, and that one was always the other player's. With this each of you has his own, which takes more video memory", Place::Split},
     {"sharp_halves", "Sharper halves (test)", "Each half is drawn with the whole picture instead of the middle of it: twice the detail for the same work. Needs DLSS and one half above the other", Place::Split},
     {"p2_no_hud", "No HUD of P1's for P2 (test)", "P1's map, crosshair and numbers stay out of P2's half. Turn it off if P1's map blinks or is gone", Place::Split},
+    {"same_detail", "Same detail for both (test)", "People, cars and things keep the level that suits whoever of you is closer, instead of changing with every picture. The first few seconds apart are only measured", Place::Split},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

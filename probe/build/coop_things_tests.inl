@@ -1,6 +1,8 @@
 // Checks for coop_things.h, against a list of objects laid out as the game does it. Included by coop_regression.cpp.
 #include "../coop_things.h"
+#include "../coop_same.h"
 #include "../coop_side_by_side.h"
+#include <set>
 #include "../coop_steady_light.h"
 
 void test_things() {
@@ -298,4 +300,44 @@ void test_far_detail() {
     }
     expect(told[0] == 1 && told[1] > 40 && told[2] == static_cast<int>(sites.size()), "Each way takes in more of them.");
     expect(parse("") == Way::First && parse("2") == Way::Second && parse("off") == Way::Off && next(Way::Off) == Way::First, "The setting reads and goes round.");
+}
+
+// What the game decides once and keeps goes by whoever is closer to it.
+void test_same_detail() {
+    using namespace coop_same;
+    const auto factor = Table::factor();
+    expect(factor != 0, "Every one of these has a slot of its own.");
+    std::set<std::uint32_t> slots;
+    for (const auto& a : asks) {
+        slots.insert(Table::slot(a.back, factor));
+        expect(std::any_of(coop_far::sites.begin(), coop_far::sites.end(), [&](const auto& s) { return s.back == a.back; }), "It is one of the callers whose calls are checked.");
+        expect((a.level == 0) == (a.bits == 0) && (a.in != In::Xmm6 || !a.offset), "A level comes with its bits, and a register is a place by itself.");
+    }
+    expect(slots.size() == asks.size(), "No two share one.");
+    const std::array<Spot, 2> eyes{{{{0, 0, 0}}, {{100, 0, 0}}}};
+    expect(closer({{10, 5, 0}}, eyes) == 0 && closer({{80, 5, 0}}, eyes) == 1 && closer({{50, 0, 0}}, eyes) == 0, "Whoever is closer, and P1 when it is the same.");
+    expect(closer({{NAN, 0, 0}}, eyes) == -1 && closer({{1e20f, 0, 0}}, eyes) == -1, "That is no place.");
+
+    Swings swings;
+    int back = 0;
+    for (int i = 0; i < 10; ++i) back += swings.look(0x1000, 1, static_cast<std::uint8_t>(i & 1));
+    expect(back == 8, "Taking turns counts from the third look on.");
+    back = 0;
+    for (int i = 0; i < 30; ++i) back += swings.look(0x2000, 1, static_cast<std::uint8_t>(i / 10));
+    expect(back == 0, "Walking away from something does not.");
+    expect(!swings.look(0x3000, 1, 1) && !swings.look(0x3000, 2, 2) && !swings.look(0x3000, 1, 1), "Two levels of the same thing are not mixed up.");
+
+    Compare compare;
+    expect(!compare.holds_back(), "Right away while nobody knows how far apart they are.");
+    for (int i = 0; i < 100; ++i) compare.update(5.0f, 0.03f);
+    expect(!compare.holds_back(), "And side by side.");
+    int before = 0, after = 0, frames = 0;
+    while (after == 0 && frames < 2000) {
+        const auto say = compare.update(60.0f, 0.03f);
+        before += say == Compare::Say::Before, after += say == Compare::Say::After;
+        expect(compare.holds_back() == !before, "Apart, the game has its way until it is measured.");
+        ++frames;
+    }
+    expect(before == 1 && after == 1 && frames > 500 && frames < 560, "Four seconds, then twelve.");
+    for (int i = 0; i < 2000; ++i) expect(compare.update(60.0f, 0.03f) == Compare::Say::Nothing && !compare.holds_back(), "Once.");
 }
