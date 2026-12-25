@@ -30,6 +30,8 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: characters keep their detail when the two players are far apart (test).
 - P2 parries with Space right before a hit, and shoots people right in front of him or looking out over cover.
 - Split screen: DLSS 5 remembers each player's picture by itself (test).
+- Split screen: each half is drawn with the whole picture instead of the middle of it, for twice the detail (test). Uses the places [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) (MIT) found.
+- Split screen: P1's HUD stays out of P2's half (test).
 - Keyboard players push past things nobody can see, such as the rest of a broken window, and are told when Space would climb over.
 - Notes for the log: pieces of the game's code, once, and a line about both players every 15 seconds.
 - New look for the menu, messages, health and ammo and the key list. Long menu hints are no longer cut off.
