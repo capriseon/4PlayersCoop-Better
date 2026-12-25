@@ -396,9 +396,35 @@ void test_same_detail() {
     while (after == 0 && frames < 2000) {
         const auto say = compare.update(60.0f, 0.03f);
         before += say == Compare::Say::Before, after += say == Compare::Say::After;
-        expect(compare.holds_back() == !before, "Apart, the game has its way until it is measured.");
+        expect(!compare.holds_back(), "The game does not get its way first any more.");
         ++frames;
     }
-    expect(before == 1 && after == 1 && frames > 500 && frames < 560, "Four seconds, then twelve.");
+    expect(before == 0 && after == 1 && frames > 380 && frames < 420, "Counted for twelve seconds.");
     for (int i = 0; i < 2000; ++i) expect(compare.update(60.0f, 0.03f) == Compare::Say::Nothing && !compare.holds_back(), "Once.");
+
+    // Whoever one of the two sees is seen.
+    const Look eye{{0, 0, 0}, {0, 1, 0}};
+    expect(sees(eye, {{10, 50, 0}}) && !sees(eye, {{0, -50, 0}}) && !sees(eye, {{50, 5, 0}}) && sees(eye, {{0, -2, 0}}), "In front, behind, beside, and right here.");
+    Levels levels;
+    expect(levels.better(0x5000, 1, 10) == 1 && levels.better(0x5000, 3, 11) == 1 && levels.better(0x5000, 1, 12) == 1 && levels.better(0x5000, 3, 13) == 1, "In turns: the better one.");
+    expect(levels.better(0x5000, 3, 14) == 3 && levels.better(0x5000, 3, 30) == 3, "Worse twice in a row is worse.");
+    levels.better(0x6000, 0, 4095);
+    expect(levels.better(0x6000, 2, 4096) == 0 && levels.better(0x6000, 2, 4110) == 2, "Also across the end of the count, and nothing old.");
+
+    // How many frames' way the game's own number is.
+    coop_movers::Reach reach;
+    expect(reach.frames(true, false) == 1 && reach.frames(false, false) == 1, "One until it is known.");
+    for (int i = 0; i < 200; ++i) reach.note(true, false, 2.0f + 0.2f * std::sin(static_cast<float>(i))), reach.note(true, true, 1.02f), reach.note(true, false, NAN);
+    expect(reach.frames(true, false) == 2 && reach.frames(true, true) == 1 && reach.frames(false, false) == 2 && reach.frames(false, true) == 1, "Measured. Cars go by people until they are.");
+    for (int i = 0; i < 100; ++i) reach.note(false, false, 1.0f);
+    expect(reach.frames(false, false) == 1 && reach.frames(true, false) == 2, "Then by themselves.");
+    for (int i = 0; i < 400; ++i) reach.note(true, false, i % 5 ? 0.05f : 2.0f);
+    expect(reach.frames(true, false) == 0, "It may turn out otherwise, and a few wrong ones do not matter.");
+    coop_movers::Reach odd;
+    for (int i = 0; i < 200; ++i) odd.note(true, true, 0.5f);
+    expect(odd.frames(true, true) == 1, "Neither one nor the other: as before.");
+    // On 25 December somebody on wheels had his feet still with and without help, and that ended it for everybody.
+    coop_strides::Watch cart;
+    for (int i = 0; i < 900; ++i) cart.helping(i % 100 > 50), cart.sample(0, 0, i % 100 > 50 ? 0.0001f * (i & 1) : 0.0f, 3.0f, i & 1, false, 0.03f);
+    expect(!cart.too_fast(), "Feet that do not swing say nothing.");
 }
