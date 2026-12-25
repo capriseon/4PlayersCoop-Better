@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "coop_turns.h"
 std::uintptr_t image = 0; std::atomic<std::uint64_t> built{0}; void log(const char* f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); puts(""); }
 #include "coop_split_ticks.inl"
 int main() { int bad = 0;

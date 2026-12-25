@@ -244,7 +244,7 @@ int main() {
       go(10); CHECK(nrMade() == 1 && !HasOwnNeural(), "off: left alone"); of.clear(); wrong = 0; seen2[0] = seen2[1] = resets2 = 0; OwnNeural(true); go(40);
       CHECK(nrMade() == 2 && HasOwnNeural() && of.size() == 2 && !wrong && seen2[0] > 10 && seen2[1] > 10, "each player's picture is lit from his own memory (%d made, %d wrong of %d and %d)", nrMade(), wrong, seen2[0], seen2[1]);
       CHECK(resets2 == 1 && !np.v.at("DLSSNR.Reset"), "P2's starts empty, once (%d)", resets2);
-      twice = true; of.clear(); go(6); CHECK(of.size() == 1 && of.count(light), "two pictures at once: nobody is guessed"); twice = false;
+      twice = true; of.clear(); wrong = 0; go(6); CHECK(of.size() == 2 && !wrong, "two pictures at once: the frame that was sent says whose it is (%d wrong)", wrong); twice = false;
       OwnNeural(false); go(2); of.clear(); go(6); CHECK(of.size() == 1 && of.count(light), "off again: VODKA's own"); nrRelease(light); CHECK(nrLive() == 0, "both are let go of"); onDraw = before; go(4); }
     const int l0 = live(); release(first); CHECK(live() == l0 - 2, "letting go of one lets go of both");
     CHECK(SUCCEEDED(dev->GetDeviceRemovedReason()), "device still fine");

@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [unit, mod, sims1, sims2, walk, bstw, bst, bst0, bstpast, bsm, bfar, btick, bstl]
+        job: [unit, mod, sims1, sims2, walk, bstw, bst, bst0, bstpast, bsm, bfar, btick, bstl, bsame]
     steps:
       - uses: actions/checkout@v4
       - id: what
