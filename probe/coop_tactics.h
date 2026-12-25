@@ -17,7 +17,7 @@ inline constexpr float kPi = 3.14159265f;
 // Extras that are only on or off. The menu, coop.ini and the script all go by this list.
 enum class Extra { SeeEveryone, KeepDetail, EvenLight, Compass, Hints, TargetInfo, Toasts, Whistle, Heal, OwnLight, OwnShadows,
                    Faces, Magazines, Doors, Noticed, JobScore, SlowMoments, Loot, Bodies, Hostages, Limp, Races, Chaos, SafeHouse, Bystanders, Contracts, GunFeel, Guards, MoreDetail, Smooth,
-                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, HeadLooks, BothEars, Third, OwnNeural, Count };
+                   SwapSeats, CleanScene, Breach, Decoy, Tracks, Season, HitParts, SteadyLight, GunPunch, QuickFeet, Fsr, Crimes, FarWorld, GetUp, OwnStore, LivePoses, StepSway, LockOn, HeadLooks, BothEars, Third, OwnNeural, OwnLens, OwnHud, Count };
 inline constexpr std::size_t kExtras = static_cast<std::size_t>(Extra::Count);
 enum class Place { Teamwork, Split, Crew }; // The menu page it is on.
 struct Switch {
@@ -80,6 +80,8 @@ inline constexpr std::array<Switch, kExtras> switches{{
     {"sound_both", "Sound for both (test)", "The game listens from P1 instead of jumping between you, and shots around P2 are heard however far he is. Measures for a minute the first time you are apart", Place::Split},
     {"fsr_3x", "FSR 3x instead of 2x (test)", "Two more pictures between two of the game's. It compares for a while first, and goes back to 2x where it is not smoother", Place::Split},
     {"own_dlss5", "DLSS 5 for each (test)", "DLSS 5 remembers its last picture, and that one was always the other player's. With this each of you has his own, which takes more video memory", Place::Split},
+    {"sharp_halves", "Sharper halves (test)", "Each half is drawn with the whole picture instead of the middle of it: twice the detail for the same work. Needs DLSS and one half above the other", Place::Split},
+    {"p2_no_hud", "No HUD of P1's for P2 (test)", "P1's map, crosshair and numbers stay out of P2's half. Turn it off if P1's map blinks or is gone", Place::Split},
 }};
 using Switches = std::array<bool, kExtras>;
 constexpr std::size_t at(Extra e) { return static_cast<std::size_t>(e); }

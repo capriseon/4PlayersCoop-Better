@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coop_far.h"
+#include "coop_lens.h"
 #include "coop_screens.h"
 
 #include <algorithm>
@@ -675,6 +676,9 @@ bool HasFsrHalves(); // It has started. Until then the halves need the other way
 bool WatchNeural(Log log); // Looks for DLSS 5. False while it is not loaded.
 void OwnNeural(bool on);   // DLSS 5 remembers each player's picture by itself.
 bool HasOwnNeural();
+void OwnLens(bool on); // Each half is drawn with the whole picture (coop_lens.h). Needs DLSS, and one above the other.
+bool HasOwnLens();
+void OwnHud(bool on);  // P1's HUD and map are left out of P2's frames.
 void FsrThree(bool on); // 3x instead of 2x. It goes back by itself where that does not work out.
 bool HasFsrThree();
 // Things keep their detail further out, for both, while the screen is split.

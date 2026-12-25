@@ -6614,7 +6614,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, neuralTried = false, neuralThere = false, thirdKnown = false, thirdMarked = false;
+        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, neuralTried = false, lensTried = false, hudTried = false, neuralThere = false, thirdKnown = false, thirdMarked = false;
         bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
@@ -8321,6 +8321,8 @@ void run(void*) {
                         split.fsrTried |= index == coop_tactics::at(Extra::Fsr);
                         split.thirdTried |= index == coop_tactics::at(Extra::Third);
                         split.neuralTried |= index == coop_tactics::at(Extra::OwnNeural);
+                        split.lensTried |= index == coop_tactics::at(Extra::OwnLens);
+                        split.hudTried |= index == coop_tactics::at(Extra::OwnHud);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
@@ -10007,6 +10009,11 @@ void run(void*) {
                 coop_split::FsrThree(split.thirdTried && extra(Extra::Third));
                 if (split.sharp && split.neuralThere) turn_on(split.neuralTried, Extra::OwnNeural, 9);
                 coop_split::OwnNeural(split.neuralTried && extra(Extra::OwnNeural));
+                // The biggest step first: everything after it is looked at through that lens.
+                if (split.sharp && split.layout == coop_split::Layout::Stacked) turn_on(split.lensTried, Extra::OwnLens, 1);
+                coop_split::OwnLens(split.sharp && split.lensTried && extra(Extra::OwnLens));
+                turn_on(split.hudTried, Extra::OwnHud, 6);
+                coop_split::OwnHud(split.hudTried && extra(Extra::OwnHud));
                 coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth) && !coop_split::HasFsrHalves(), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {

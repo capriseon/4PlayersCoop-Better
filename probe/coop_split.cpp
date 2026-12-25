@@ -639,6 +639,8 @@ void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted
     if (one && two) sharp::note_cameras(plan->frame, *one, *two, own, tickSeconds.load());
 }
 
+#include "coop_split_lens.inl"
+
 void on_apply_view(void* owner, const EngineCameraInput* input) {
     Inside guard;
     if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
@@ -654,11 +656,16 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     // (coop_split_past.inl), it has to be his own last camera: showing the viewport that one first makes it the last.
     static std::array<EngineCameraInput, 2> last{};
     static std::array<std::uint64_t, 2> lastFrame{};
+    static std::array<float, 2> lastSqueeze{1.0f, 1.0f};
     const std::size_t who = plan->p2 ? 1 : 0;
     const bool own = alternate.load() && past::ownCamera.load() && lastFrame[who] && plan->frame - lastFrame[who] <= 6;
     if (alternate.load() && !showDecoy.load()) note_both(*input, adjusted, own);
-    if (own) nextApplyView(owner, &last[who]);
-    nextApplyView(owner, &adjusted);
+    const bool real = alternate.load() && !showDecoy.load() && status.load() == Status::Live;
+    const float squeeze = lens::before_apply(owner, adjusted, static_cast<int>(who), real);
+    if (own) lens::give(owner, last[who], lastSqueeze[who]);
+    lens::give(owner, adjusted, squeeze);
+    lens::check(adjusted, squeeze);
+    lastSqueeze[who] = squeeze;
     if (own && past::cameraTrust.load() < 60) check_last_camera(adjusted.pose.position, last[who].pose.position, last[1 - who].pose.position);
     last[who] = adjusted;
     lastFrame[who] = plan->frame;
@@ -938,6 +945,8 @@ cbuffer Onward : register(b0) {
     float4 used;
     float2 since;              // How many frames ago it was. 0 leaves it alone, and -1 is a picture that FSR made.
     float dot_;                // How far around the middle P1's crosshair reaches, in pixels at 1080. It is in P2's picture too.
+    float spare_;
+    float2 squeezed;           // How much closer the lines of each picture are than those of the screen (coop_lens.h).
 };
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
@@ -1070,7 +1079,7 @@ float3 real(bool second, float2 uv) {
 }
 // Thin bright marks in the middle of P2's picture are P1's crosshair. Whatever is beside such a line on both sides goes
 // over it. P2's own is drawn afterwards.
-float3 unmarked(float3 mid, float2 uv, float2 size) {
+float3 unmarked(bool second, float3 mid, float2 uv, float2 size) {
     const float unit = size.y / 1080;
     const float2 off = (uv - 0.5) * size / unit;
     if (dot_ <= 0 || dot(off, off) > dot_ * dot_) return mid;
@@ -1083,7 +1092,7 @@ float3 unmarked(float3 mid, float2 uv, float2 size) {
     [unroll] for (int i = 0; i < 4; ++i) {
         [unroll] for (int far = 1; far <= 2; ++far) {
             const float2 step = ways[i] * far * 4.5 * unit / size;
-            const float3 a = picture(true, uv + step), b = picture(true, uv - step);
+            const float3 a = picture(second, uv + step), b = picture(second, uv - step);
             const float lit = max(dot(a, grey), dot(b, grey));
             if (lit < least) least = lit, best = (a + b) * 0.5;
         }
@@ -1098,12 +1107,19 @@ float4 ps(P p) : SV_Target {
         const bool second = p.mode > 1.5;
         float2 size;
         frames[0].GetDimensions(size.x, size.y);
-        const float2 step = 1 / size;
+        const float close = max(second ? squeezed.y : squeezed.x, 1);
+        const float2 step = float2(1, close) / size;
+        const float2 usual = float2(p.uv.x, 0.5 + (p.uv.y - 0.5) / close); // Where this would be in the usual picture.
         float2 spot = p.uv;
         const float age = second ? since.y : since.x;
         const bool aged = age > 0.5;
         [branch] if (aged) spot = onward(second, p.uv);
         float3 mid = aged ? between(second, spot) : picture(second, spot);
+        // Two lines of the picture for each of the screen's. A real picture is read right between them.
+        [branch] if (aged && close > 1.5) {
+            const float2 half_ = float2(0, (close - 1) * 0.5 / size.y);
+            mid = (between(second, spot - half_) + between(second, spot + half_)) * 0.5;
+        }
         // FSR's own picture. What the game wrote on the screen was taken out before (coop_split_fsr.inl) and is put back
         // from the real one.
         [branch] if (age < -0.5) {
@@ -1111,7 +1127,14 @@ float4 ps(P p) : SV_Target {
             const bool words = (second ? earlier[1].Load(at).a : earlier[0].Load(at).a) > 0.5;
             if (words) mid = second ? kept[1].Load(at).rgb : kept[0].Load(at).rgb;
         }
-        [branch] if (second) mid = unmarked(mid, spot, size);
+        [branch] if (second) mid = unmarked(true, mid, spot, size);
+        else if (close > 1.03 && dot_ > 0) {
+            // P1's crosshair is written over the squeezed picture, so it would be flat. It is taken out, and what is at its
+            // place in the usual picture is it in its own shape.
+            mid = unmarked(false, mid, spot, size);
+            const float3 there = real(false, usual), under = unmarked(false, there, usual, size);
+            if (any(abs(there - under) > 0.001)) mid = there;
+        }
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
             const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
@@ -1122,13 +1145,13 @@ float4 ps(P p) : SV_Target {
             mid = clamp((mid + (a + b + c + d) * weight) / (1 + 4 * weight), low, high);
         }
         if (p.color.a > 0.004) {
-            const float2 away = p.uv - 0.5;
+            const float2 away = usual - 0.5, tall = float2(1, close);
             const float far = saturate(length(away * float2(1, 0.8)) * 2.2) * p.color.a;
             const float2 reach = away * far * 0.046;
             const float turn = frac(52.9829189 * frac(dot(p.at.xy, float2(0.06711056, 0.00583715)))) - 0.5;
             float3 sum = 0;
             [unroll] for (int i = 0; i < 6; ++i) {
-                const float2 at = clamp(spot - reach * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010;
+                const float2 at = clamp(spot - reach * tall * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010 * tall;
                 sum += float3(picture(second, clamp(at + split, 0.001, 0.999)).r, picture(second, at).g, picture(second, clamp(at - split, 0.001, 0.999)).b);
             }
             mid = lerp(mid, sum / 6, saturate(far * 6));
@@ -1171,7 +1194,7 @@ float4 ps(P p) : SV_Target {
 
 constexpr UINT kPictures = 7; // Both players', the letters, what their frames left behind, and both one turn earlier.
 struct OnwardConstants {
-    float rows[2][12], lens[2][4], used[4], since[2], dot, spare;
+    float rows[2][12], lens[2][4], used[4], since[2], dot, spare, squeezed[2], more[2];
 };
 
 struct Code {
@@ -1405,6 +1428,8 @@ bool fit_window(Graphics& g, UINT width, UINT height, DXGI_FORMAT format) {
     return true;
 }
 
+std::array<float, 2> shownSqueeze{1.0f, 1.0f}; // Of the picture that is kept for each player.
+
 struct Batch {
     Vertex* out;
     UINT count = 0;
@@ -1445,8 +1470,12 @@ struct Batch {
     void solid(Rect at, Color color) {
         quad(at, {0, 0, 0, 0}, {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f}, 0.0f);
     }
+    // The part of a squeezed picture that the usual one shows there.
+    static Rect squeezed(Rect source, float squeeze) {
+        return {source.x, coop_lens::into(source.y, squeeze), source.w, source.h * squeeze};
+    }
     void picture(int eye, const Pane& pane, float sharp = 0.0f, float curve = 1.0f, float grey = 0.0f, float punch = 0.0f) {
-        quad(pane.screen, pane.source, {sharp, curve, grey, punch}, eye ? 2.0f : 1.0f);
+        quad(pane.screen, squeezed(pane.source, shownSqueeze[static_cast<std::size_t>(eye)]), {sharp, curve, grey, punch}, eye ? 2.0f : 1.0f);
     }
     void letters(const Item& item, float windowAspect) {
         const auto& face = atlas.glyphs[item.bold ? 1 : 0];
@@ -1858,6 +1887,8 @@ void present(const shvi_present_info* info, void*) {
     const bool held = hold && eye == 1 && session.haveP2;
     const int store = session.step == Step::Learning ? 1 : held ? -1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
+    if (session.step == Step::Splitting && store >= 0 && scaledTimes == 1) shownSqueeze[static_cast<std::size_t>(store)] = lens::drawn.load();
+    if (session.step == Step::Settling || session.step == Step::Learning) shownSqueeze = {1.0f, 1.0f};
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
     const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
@@ -1884,7 +1915,8 @@ void present(const shvi_present_info* info, void*) {
         const auto ms = GetTickCount64();
         const float dt = session.shownMs ? std::min(static_cast<float>(ms - session.shownMs) / 1000.0f, 0.1f) : 0.0f;
         session.shownMs = ms;
-        session.whole = std::clamp(session.whole + (whole ? dt : -dt) / 0.22f, 0.0f, 1.0f);
+        // The whole picture can only come up once P1's is the usual one again.
+        if (!(whole && shownSqueeze[0] > 1.0f)) session.whole = std::clamp(session.whole + (whole ? dt : -dt) / 0.22f, 0.0f, 1.0f);
     }
     Batch batch{static_cast<Vertex*>(slot.mapped)};
     batch.quad({0, 0, 1, 1}, {0, 0, 1, 1}, {store == 1 ? 1.0f : 0.0f, 0, 0, 0}, 4.0f); // The small copy.
@@ -1892,7 +1924,12 @@ void present(const shvi_present_info* info, void*) {
     const float aspect = static_cast<float>(info->width) / static_cast<float>(info->height);
     if ((session.step == Step::Learning || session.step == Step::Leaving || (session.step == Step::Splitting && !session.haveP2)) &&
         session.haveP1) {
-        batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
+        if (session.step == Step::Leaving && shownSqueeze[0] > 1.0f && session.haveP2) {
+            // There is nothing above and below it to fill the window with. Both stay as they are for these few frames.
+            for (int player = 0; player < 2; ++player) batch.picture(player, pane(Layout::Stacked, player), sharpness);
+        } else {
+            batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
+        }
     } else if (session.step == Step::Splitting && session.haveP1) {
         batch.solid({0, 0, 1, 1}, {0, 0, 0, 255});
         // Slides in: P1's picture gives way and P2's follows it.
@@ -1903,7 +1940,7 @@ void present(const shvi_present_info* info, void*) {
             const auto usual = opening(layout, player, opened);
             if (all && layout != Layout::Whole) {
                 // Out of focus and darker around it, instead of black.
-                batch.quad(usual.screen, usual.source, {0.42f, 1, 1, 1}, 6.0f);
+                batch.quad(usual.screen, Batch::squeezed(usual.source, shownSqueeze[0]), {0.42f, 1, 1, 1}, 6.0f);
                 const auto at = towards_whole(usual, session.whole);
                 const float soft = 0.022f * session.whole, dark = 0.55f * session.whole;
                 const auto& s = at.screen;
@@ -1935,7 +1972,11 @@ void present(const shvi_present_info* info, void*) {
                 edges({l.hurt[0] * 0.52f, l.hurt[1] * 0.52f, l.hurt[2] * 0.44f, l.hurt[3] * 0.44f}, 0.34f, 0.55f, 0.02f, 0.02f);
             }
             if (minimap && session.whole <= 0.0f)
-                if (const auto inset = map_inset(layout)) batch.rounded(*inset, aspect, 0.075f);
+                if (auto inset = map_inset(layout)) {
+                    // In the squeezed picture the map can be seen once more, flat, and has to go under this one.
+                    if (shownSqueeze[0] > 1.0f) inset->screen = {inset->source.x, 0.4935f - inset->source.h, inset->source.w, inset->source.h};
+                    batch.rounded(*inset, aspect, 0.075f);
+                }
         }
         // A soft seam between the two instead of a hard line.
         const float seam = 0.014f, line = 0.0022f;
@@ -1978,6 +2019,13 @@ void present(const shvi_present_info* info, void*) {
         constants.since[i] = i == 1 && hold ? 0.0f : way[i].frames;
     }
     constants.dot = dot;
+    constants.squeezed[0] = shownSqueeze[0], constants.squeezed[1] = shownSqueeze[1];
+    {
+        const bool settled = session.step == Step::Splitting && session.haveP2 && layout == Layout::Stacked && now == Status::Live &&
+            GetTickCount64() - session.splitAt > 700 && session.scaledAt && session.present - session.scaledAt <= 6; // It says how each picture was drawn.
+        lens::target[0] = settled && !whole && session.whole <= 0.0f ? coop_lens::kMost : 1.0f;
+        lens::target[1] = settled ? coop_lens::kMost : 1.0f;
+    }
     put_together(g, list, static_cast<UINT>(session.present % kSlots), made, kept, constants); // The set's last frame is over: see the wait above.
     const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
     list->IASetVertexBuffers(0, 1, &view);
@@ -2228,7 +2276,12 @@ bool NoteCode(Log logger) {
         });
         return true;
     }
-    if (!std::exchange(started, true)) notes.start(image), waitUntil = GetTickCount64() + 90000;
+    if (!std::exchange(started, true)) {
+        notes.start(image), waitUntil = GetTickCount64() + 90000;
+        // How the viewport is given its lens, and how the HUD is drawn, with what those call.
+        for (const auto rva : {kApplyViewRva, kPrepareSceneRva}) notes.also({rva, 1});
+        for (const auto rva : {lens::kHudRva, lens::kAspectRva}) notes.also({rva, 0});
+    }
     if (notes) notes.go_on(logger);
     if (notes) return true;
     // Then the ways to the light's store, as soon as they are known, with what those functions call.
@@ -2275,6 +2328,12 @@ bool WatchNeural(Log out) {
     return neural::attach();
 }
 void OwnNeural(bool on) { neural::wanted = on; }
+void OwnLens(bool on) { lens::wanted = on; }
+bool HasOwnLens() { return lens::working.load() && lens::wanted.load(); }
+void OwnHud(bool on) {
+    if (on) lens::attach_hud();
+    lens::hideHud = on && lens::hudHooked;
+}
 bool HasOwnNeural() { return neural::showing.load(); }
 bool HasFsrThree() { return triple::showing.load(); }
 
@@ -2390,6 +2449,7 @@ void Shutdown() {
         Release();
         remove_hooks();
     }
+    lens::detach();
     if (neural::attached) {
         neural::detach();
         wait_for_hooks();

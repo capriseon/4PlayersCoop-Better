@@ -3824,6 +3824,17 @@ void test_exclusive_driver_guard() {
             expect(passes_body({0, 0, 1.6f}, {0, 1, 0}, {0.3f, 2, 1.0f}).by < 0.36f && passes_body({0, 0, 1.6f}, {0, 1, 0}, {0.9f, 2, 1.0f}).by > 0.8f, "And beside somebody, from head to foot.");
         }
         {
+            using namespace coop_lens;
+            expect(std::fabs(std::tan(narrower(50, 2) / 114.591559f) * 2 - std::tan(50 / 114.591559f)) < 1e-5f && narrower(50, 1) == 50, "A squeezed lens sees half the height.");
+            expect(into(0.25f, 2) == 0 && into(0.75f, 2) == 1 && out_of(into(0.6f, 2), 2) == 0.6f, "The middle of the picture fills it.");
+            const Lens plain{0.1f, 1000, 50, 16.0f / 9.0f};
+            expect((Lens{0.1f, 1000, narrower(50, 2), 32.0f / 9.0f}.squeezed_from(plain, 2)) && !plain.squeezed_from(plain, 2) && !(Lens{0.1f, 1000, narrower(50, 2), 16.0f / 9.0f}.squeezed_from(plain, 2)), "Both the angle and the shape have to be taken.");
+            expect(measured(1, 32.0 / 9.0, 16.0f / 9.0f) == 2 && measured(1, 16.0 / 9.0, 16.0f / 9.0f) == 1 && measured(1, 1, 0) == 1, "How much a picture was squeezed.");
+            Follows yes, no;
+            for (int i = 0; i < 60; ++i) yes.note(2, 2), no.note(2, 1), no.note(1, 1);
+            expect(yes.note(0, 0) == Follows::Verdict::Yes && no.note(0, 0) == Follows::Verdict::No, "Light has to see through the same lens.");
+        }
+        {
             coop_dlss::Spans spans;
             expect(spans.between(3, 5, 5) == 2.0f, "Nothing known: just the number of frames.");
             for (std::uint64_t f = 1; f < 60; ++f) spans.note(f, f & 1 ? 0.050f : 0.025f); // P1's frames take twice as long.

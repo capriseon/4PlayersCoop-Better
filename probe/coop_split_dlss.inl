@@ -467,6 +467,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         std::memcpy(view, matrix, sizeof(view));
         std::memcpy(clip, lens, sizeof(clip));
         eyes[1] = eye_of(view, clip, eyes[0] ? *eyes[0] : *eyes[2]);
+        if (const auto& noted = eyes[0]; eyes[1] && noted && noted->distance_to(*eyes[1]) < 0.01 && noted->facing(*eyes[1]) > 0.9999)
+            lens::light_sees(noted->sx, noted->sy, clip[0][0], clip[1][1]);
     }
     Teller::Seen seen;
     for (std::size_t i = 0; i < eyes.size(); ++i)
@@ -477,6 +479,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         eye = eyes[*from];
         player = *seen[*from] ? 1 : 0;
         ++counts.from[*from];
+        lens::drawn = coop_lens::measured(eye->sx, eye->sy, lens::plainAspect.load());
     }
     if (!eye || !views.any()) {
         ++counts.unknown;
