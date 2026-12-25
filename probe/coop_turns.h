@@ -41,7 +41,7 @@ private:
 class Search {
 public:
     static constexpr std::array<std::uint32_t, 3> kOffsets{1520, 220, 40}; // The frame's own block, far shadows, bounced light.
-    static constexpr int kRounds = 6, kEnough = 5;
+    static constexpr int kRounds = 6, kEnough = 4;
     static constexpr std::uint32_t kLate = 4; // The card's frames are a few behind.
 
     struct Hit {

@@ -127,6 +127,9 @@ public:
         const auto& table = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
         table_ = image + table.VirtualAddress;
         entries_ = table.VirtualAddress ? table.Size / sizeof(Entry) : 0;
+        // All of it at once: it is asked thousands of times when the search is over.
+        copy_.assign(entries_ < 2000000 ? entries_ : 0, Entry{});
+        if (!copy_.empty() && !peek(table_, copy_.data(), copy_.size() * sizeof(Entry))) copy_.clear();
         // Where the code is: everything the game's own table of functions speaks of.
         Entry one{}, last{};
         if (!seek_.empty() && entries_ && peek(table_, &one, sizeof(one)) && peek(table_ + (entries_ - 1) * sizeof(Entry), &last, sizeof(last)) && one.begin < last.end && last.end < nt.OptionalHeader.SizeOfImage)
@@ -167,7 +170,8 @@ private:
         while (low < high) {
             const auto mid = (low + high) / 2;
             Entry e{};
-            if (!peek(table_ + mid * sizeof(Entry), &e, sizeof(e))) return false;
+            if (!copy_.empty()) e = copy_[mid];
+            else if (!peek(table_ + mid * sizeof(Entry), &e, sizeof(e))) return false;
             if (rva < e.begin) high = mid;
             else if (rva >= e.end) low = mid + 1;
             else {
@@ -203,7 +207,7 @@ private:
     // A stretch at a time.
     void search() {
         std::sort(counters_.begin(), counters_.end());
-        constexpr std::uintptr_t kStretch = 1u << 20;
+        constexpr std::uintptr_t kStretch = 128u << 10; // A few milliseconds, as this goes on while they play.
         const auto from = searchAt_, size = std::min(kStretch, searchEnd_ - from);
         searchAt_ += size;
         constexpr std::size_t kAfter = 56; // How far on the question may be.
@@ -309,6 +313,7 @@ private:
 
     std::uintptr_t image_ = 0, end_ = 0, table_ = 0;
     std::size_t entries_ = 0, bytes_ = 0;
+    std::vector<Entry> copy_;
     std::uintptr_t searchAt_ = 0, searchEnd_ = 0;
     std::vector<std::uint8_t> room_;
     std::vector<std::uint32_t> counters_;
