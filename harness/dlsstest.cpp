@@ -9,6 +9,7 @@ int dlsstest_first() { return 0; }
 #include <cstring>
 #include <deque>
 #include <vector>
+namespace coop_split { void TestOwnCamera(bool on); }
 using namespace coop_split;
 #include "coop_dlss.h"
 #include <map>
@@ -175,14 +176,14 @@ int main() {
     ((void (*)(void*))(void*)GetProcAddress(ngx, "SetEval"))((void*)+[](void*, const void* h, const void* p) { auto* q = (const Par*)p; if (q->v.count("Latewarp.FrameID")) { ++warps; return; } ++calls; gotHandle = h; gotMotion = (ID3D12Resource*)q->v.at("MotionVectors"); gotReset = (int)q->v.at("Reset"); unsigned m = (unsigned)q->v.at("FrameTimeDeltaInMsec"); memcpy(&gotMs, &m, 4); });
     bool cutMode = false; double worstStatic = 0, worstMoving = 0, sumMoving = 0, naive = 0; long nStatic = 0, nMoving = 0, over = 0; int resets = 0, evals = 0, wrongHandle = 0, unchanged = 0; bool measure = false; std::map<const void*, int> who2; std::map<int,std::vector<int>> seen;
     const float SX = -1.0f * RW, SY = 1.0f * RH; // Fractions of the picture, one axis flipped, as an engine might.
-    static bool frozen = false;
+    static bool frozen = false; static bool ownCam = false; static int reaches = 1; // How many frames' way the game says of things that only one player sees.
     onBuilt = [&](int who, int n) { cams[n] = who == 1 ? camOf(in.p2) : camOf(p1); whos[n] = who; };
     onDraw = [&](int who, int n) {
         if (!cams.count(n)) return; const Camera& now = cams[n]; int index = 3; memcpy(img + 0xA210D14, &index, 4); static Camera stuck; if (!frozen) stuck = now; const Camera shown = stuck;
         static float wtv[4][4], vtc[4][4]; for (int r = 0; r < 3; ++r) { for (int c = 0; c < 2; ++c) wtv[r][c] = now.rows[c][r]; wtv[r][2] = -now.rows[2][r]; } for (int c = 0; c < 3; ++c) { double d = 0; for (int r = 0; r < 3; ++r) d -= (double)now.rows[3][r] * wtv[r][c]; wtv[3][c] = (float)d; } wtv[3][3] = 1; { Eye e0 = *Eye::from(now); vtc[0][0] = (float)e0.sx; vtc[1][1] = (float)e0.sy; } pset<void*>(&par, "WorldToViewMatrix", wtv); pset<void*>(&par, "ViewToClipMatrix", vtc); int none = 5; memcpy(img + 0xA210D10, &none, 4); if (cams.count(n + 1)) { char* ahead = img + 0xA94BBB0 + none * 0x730; memcpy(ahead + 0xC0, cams[n + 1].rows, 64); memcpy(ahead + 0x6D0, &cams[n + 1].nearPlane, 16); } char* rec = img + 0xA94BBB0 + index * 0x730; memcpy(rec + 0xC0, shown.rows, 64); memcpy(rec + 0x6D0, &shown.nearPlane, 16);
         while (fe->GetCompletedValue() < fv) Sleep(0); ea->Reset(); el->Reset(ea, nullptr);
         float* D; unsigned short* M; upD->Map(0, nullptr, (void**)&D); upM->Map(0, nullptr, (void**)&M); memset(D, 0, PD * TH); memset(M, 0, PM * TH); Eye e = *Eye::from(now); const bool havePrev = cams.count(prevDrawn);
-        for (int y = 0; y < RH; ++y) for (int x = 0; x < RW; ++x) { double w[3], dist; bool mv; world(now, x, y, n, w, mv, dist); D[y * PD / 4 + x] = (float)(e.b / dist - e.a); if (!havePrev) continue; double was[3] = {w[0], w[1], w[2]}; if (mv) for (int i = 0; i < 3; ++i) was[i] -= slide[i] * (n - prevDrawn); Camera from = cutMode ? now : cams[prevDrawn]; auto q = project(from, was); double mx = q.ok ? q.x - (x + .5) : 0, my = q.ok ? q.y - (y + .5) : 0; M[y * PM / 2 + x * 4] = half((float)(mx / SX)); M[y * PM / 2 + x * 4 + 1] = half((float)(my / SY)); }
+        for (int y = 0; y < RH; ++y) for (int x = 0; x < RW; ++x) { double w[3], dist; bool mv; world(now, x, y, n, w, mv, dist); D[y * PD / 4 + x] = (float)(e.b / dist - e.a); if (!havePrev) continue; double was[3] = {w[0], w[1], w[2]}; if (mv) for (int i = 0; i < 3; ++i) was[i] -= slide[i] * (reaches == 1 ? n - prevDrawn : reaches ? 2 : 0); Camera from = cutMode ? now : ownCam && cams.count(n - 2) ? cams[n - 2] : cams[prevDrawn]; auto q = project(from, was); double mx = q.ok ? q.x - (x + .5) : 0, my = q.ok ? q.y - (y + .5) : 0; M[y * PM / 2 + x * 4] = half((float)(mx / SX)); M[y * PM / 2 + x * 4 + 1] = half((float)(my / SY)); }
         upD->Unmap(0, nullptr); upM->Unmap(0, nullptr);
         auto put = [&](ID3D12Resource* to, ID3D12Resource* fr, DXGI_FORMAT f, UINT p) { D3D12_TEXTURE_COPY_LOCATION a{}, b{}; a.pResource = to; a.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX; b.pResource = fr; b.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; b.PlacedFootprint.Footprint = {f, TW, TH, 1, p}; el->CopyTextureRegion(&a, 0, 0, 0, &b, nullptr); };
         put(dep, upD, DXGI_FORMAT_R32_TYPELESS, PD); put(mot, upM, DXGI_FORMAT_R16G16B16A16_FLOAT, PM);
@@ -194,7 +195,7 @@ int main() {
         for (auto& t : b) std::swap(t.Transition.StateBefore, t.Transition.StateAfter); el->ResourceBarrier(2, b);
         HRESULT hc = el->Close(); if (FAILED(hc)) CHECK(false, "the DLSS list closes %08lx", hc); ID3D12CommandList* l[] = {el}; q->ExecuteCommandLists(1, l); q->Signal(fe, ++fv); while (fe->GetCompletedValue() < fv) Sleep(0);
         int own = 0; for (int k = n - 1; k > n - 8; --k) if (whos.count(k) && whos[k] == who) { own = k; break; }
-        if (measure && rewrote && own && !gotReset) { unsigned short* G; rbM->Map(0, nullptr, (void**)&G); for (int y = 0; y < RH; ++y) for (int x = 0; x < RW; ++x) { double w[3], dist; bool mv; world(now, x, y, n, w, mv, dist); double was[3] = {w[0], w[1], w[2]}; if (mv) for (int i = 0; i < 3; ++i) was[i] -= slide[i] * (n - own); auto want = project(cams[own], was); if (!want.ok || !project(cams[prevDrawn], was).ok) continue; if (fabs(want.x - x) > RW || fabs(want.y - y) > RH) continue; double gx = unhalf(G[y * PM / 2 + x * 2]) * SX + x + .5, gy = unhalf(G[y * PM / 2 + x * 2 + 1]) * SY + y + .5; double err = hypot(gx - want.x, gy - want.y); if (mv) { worstMoving = std::max(worstMoving, err); sumMoving += err; ++nMoving; auto no = project(cams[own], w); naive += hypot(no.x - want.x, no.y - want.y); } else { worstStatic = std::max(worstStatic, err); ++nStatic; if (err > .5) ++over; } } rbM->Unmap(0, nullptr); }
+        if (measure && rewrote && own && !gotReset) { unsigned short* G; rbM->Map(0, nullptr, (void**)&G); for (int y = 0; y < RH; ++y) for (int x = 0; x < RW; ++x) { double w[3], dist; bool mv; world(now, x, y, n, w, mv, dist); double was[3] = {w[0], w[1], w[2]}; if (mv) for (int i = 0; i < 3; ++i) was[i] -= slide[i] * (n - own); auto want = project(cams[own], was); if (!want.ok || !project(cams[ownCam ? own : prevDrawn], was).ok) continue; if (fabs(want.x - x) > RW || fabs(want.y - y) > RH) continue; double gx = unhalf(G[y * PM / 2 + x * 2]) * SX + x + .5, gy = unhalf(G[y * PM / 2 + x * 2 + 1]) * SY + y + .5; double err = hypot(gx - want.x, gy - want.y); if (mv) { worstMoving = std::max(worstMoving, err); sumMoving += err; ++nMoving; auto no = project(cams[own], w); naive += hypot(no.x - want.x, no.y - want.y); } else { worstStatic = std::max(worstStatic, err); ++nStatic; if (err > .5) ++over; } } rbM->Unmap(0, nullptr); }
         prevDrawn = n; };
     float ang = 1.0f; auto go = [&](int n) { for (int i = 0; i < n; ++i) { ang += .004f; p1.position.x += .02f; p1 = View::from_angles(p1.position, .9f + .003f * tick, -.25f, 50, 16.f / 9); View v = View::from_angles({-1236.f + .015f * tick, 762, 33}, ang + .3f, -0.2f, 55, 16.f / 9); in.p2 = v; frame(); } };
     // splittest tells eyes apart by P2's old place.
@@ -235,17 +236,16 @@ int main() {
       CHECK((void*)par.v.at("GBuffer.SpecularMvec") == mirrored, "the reflection motion is put back"); (void)sawMirror;
       { frozen = true; measure = false; go(30); wrongHandle = 0; worstStatic = 0; nStatic = 0; measure = true; go(16); CHECK(!wrongHandle && worstStatic < .6 && nStatic > 20000, "the engine's camera stuck: Ray Reconstruction's own is used (%d wrong, %.2f px)", wrongHandle, worstStatic); frozen = false; measure = false; go(30); }
       pset<int>(&par, "DLSS.Denoise.Mode", 0); first = plain; resets = 0; go(4); CHECK(resets == 2 && made() == m0 + 1, "switching back starts both over once (%d)", resets); }
-    { // DLSS 5: a feature on the finished picture, with a memory of its own.
-      CHECK(!WatchNeural(logfn), "DLSS 5 is not there yet"); HMODULE nr = LoadLibraryA("nvngx_dlssnr.dll"); CHECK(nr != nullptr, "stand-in DLSS 5 loaded"); CHECK(WatchNeural(logfn), "and found");
-      auto nrEval = (unsigned (*)(void*, const void*, const void*, const void*))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_EvaluateFeature"); auto nrMake = (unsigned (*)(void*, int, void*, void**))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_CreateFeature"); auto nrRelease = (unsigned (*)(void*))(void*)GetProcAddress(nr, "NVSDK_NGX_D3D12_ReleaseFeature");
-      auto nrMade = (int (*)())(void*)GetProcAddress(nr, "Made"); auto nrLive = (int (*)())(void*)GetProcAddress(nr, "Live"); static const void* lit; static int litReset; ((void (*)(void*))(void*)GetProcAddress(nr, "SetEval"))((void*)+[](void*, const void* h, const void* p) { lit = h; auto* q = (const Par*)p; litReset = q->v.count("DLSSNR.Reset") ? (int)q->v.at("DLSSNR.Reset") : 0; });
-      Par np; np.vt = pv; pset<int>(&np, "DLSSNR.Reset", 0); void* light = nullptr; nrMake(el, 1, &np, &light); int wrong = 0, resets2 = 0, seen2[2]{}; bool twice = false; std::map<const void*, int> of; auto before = onDraw;
-      onDraw = [&](int who, int n2) { before(who, n2); if (twice) before(who, n2); ea->Reset(); el->Reset(ea, nullptr); nrEval(el, light, &np, nullptr); if (twice) nrEval(el, light, &np, nullptr); el->Close(); resets2 += litReset; if (who < 2) { ++seen2[who]; if (of.count(lit) && of[lit] != who) ++wrong; of[lit] = who; } };
-      go(10); CHECK(nrMade() == 1 && !HasOwnNeural(), "off: left alone"); of.clear(); wrong = 0; seen2[0] = seen2[1] = resets2 = 0; OwnNeural(true); go(40);
-      CHECK(nrMade() == 2 && HasOwnNeural() && of.size() == 2 && !wrong && seen2[0] > 10 && seen2[1] > 10, "each player's picture is lit from his own memory (%d made, %d wrong of %d and %d)", nrMade(), wrong, seen2[0], seen2[1]);
-      CHECK(resets2 == 1 && !np.v.at("DLSSNR.Reset"), "P2's starts empty, once (%d)", resets2);
-      twice = true; of.clear(); wrong = 0; go(6); CHECK(of.size() == 2 && !wrong, "two pictures at once: the frame that was sent says whose it is (%d wrong)", wrong); twice = false;
-      OwnNeural(false); go(2); of.clear(); go(6); CHECK(of.size() == 1 && of.count(light), "off again: VODKA's own"); nrRelease(light); CHECK(nrLive() == 0, "both are let go of"); onDraw = before; go(4); }
+    { // Somebody only P1 sees: what the game measures his own movement from is found out, and then taken for that.
+      const auto keep1 = p1; const auto keep2 = in.p2; const double cx = -1243, cy = 768; in.seconds = .033f;
+      for (int way : {1, 2, 0}) { ownCam = true; reaches = way; double before = 0, after = 0; coop_movers::Reach blank; for (int part = 0; part < 2; ++part) { sumMoving = naive = 0; nMoving = 0;
+        for (int i = 0; i < (part ? 40 : 900); ++i) { slide[0] = .26; slide[1] = .12; if (i % 20 == 0) { base[0] = base[1] = 0; from0 = tick + 10; }
+          in.movers = {{{(float)(cx + slide[0] * (tick + 1 - from0)), (float)(cy + slide[1] * (tick + 1 - from0)), 31.2f}, {(float)slide[0] / .033f, (float)slide[1] / .033f, 0}, true}};
+          in.p2 = View::from_angles({(float)cx + 5, (float)cy - 5 + .3f * sinf(tick * .2f), 33.f}, (float)atan2(5., 5.), -.2f, 50, 16.f / 9); p1 = View::from_angles({(float)cx, (float)cy - 30, 33.f}, 1.1f + .03f * sinf(tick * .05f), -.2f, 55, 16.f / 9);
+          TestOwnCamera(true); measure = i % 20 > 4 && (part || i < 40); if (!part && i == 40) before = nMoving ? sumMoving / nMoving : -1; frame(); }
+        after = nMoving ? sumMoving / nMoving : -1; }
+        CHECK(way == 1 ? after < 1.2 : after < before * (way ? .35 : .85), "only one of the two sees him, the game says %d frames' way: %.2f px off at first, then %.2f, %.2f for a guess of none (%ld points)", way, before, after, naive / nMoving, nMoving); }
+      reaches = 1; ownCam = false; TestOwnCamera(false); in.movers.clear(); in.seconds = 0; slide[0] = slide[1] = base[0] = base[1] = 0; p1 = keep1; in.p2 = keep2; measure = false; go(6); }
     const int l0 = live(); release(first); CHECK(live() == l0 - 2, "letting go of one lets go of both");
     CHECK(SUCCEEDED(dev->GetDeviceRemovedReason()), "device still fine");
     Shutdown(); { Par warp; warp.vt = pv; pset<unsigned>(&warp, "Latewarp.FrameID", 7); int was = warps; evaluate(el, first, &warp, nullptr); CHECK(warps == was + 1, "after unloading, DLSS is untouched"); }

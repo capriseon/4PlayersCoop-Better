@@ -24,7 +24,7 @@ case $1 in
   mod) want=1; got=$(grep -c "script loop alive" /tmp/result.txt);;
   sims1) want=11; got=$(grep -c "ALL OK" /tmp/result.txt);;
   sims2) want=10; got=$(grep -c "ALL OK" /tmp/result.txt);;
-  bstl) want=5; got=$(grep -c "ALL OK" /tmp/result.txt);;
+  bstl) want=7; got=$(grep -c "ALL OK" /tmp/result.txt);;
   bstw) want=1; got=$(grep -cE "ALL OK|^FAILED 1" /tmp/result.txt);;
   *) want=1; got=$(grep -c "ALL OK" /tmp/result.txt);;
 esac

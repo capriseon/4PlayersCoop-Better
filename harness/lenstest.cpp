@@ -44,10 +44,15 @@ static void corePrepare(const Pose* p, float fov, float, const V4*) {
     callFrustum(nullptr, &t, &wide, &tall, &n, &n);
 }
 static void coreFrustum(void*, const T4* t, const V4* h, const V4* v, const V4*, const V4* o) { lastT = *t; lastTall = v->v[0]; lastWide = h->v[0]; (void)o; }
-static int how = 1; // How this game takes the shape: 1 from the camera, 2 from the viewport, 3 asks for it, 4 not at all, 5 shaders do not follow.
+static int how = 1; // How this game takes the shape: 1 from the camera, 2 from the viewport, 3 asks for it, 4 not at all, 5 shaders do not follow, 6 one function writes it down (the real one), 7 the same, but nothing drawn follows.
 struct Port { char before[0x120]; float aspect; char after[0xA00]; } port; static float asked = 16.f / 9; static float coreAspect() { return asked; }
 static float (*callAspect)(); static struct { float n, f, fov, aspect; } took;
+// The real one's record: near, far, fov, aspect, then the last frame's, then the half views.
+static float lastWas[4]; alignas(16) static unsigned char portRecord[0x730]; static int lastWrong; static float wroteFov, wroteAspect;
+static void coreSetter(unsigned char* r, float fov, float aspect, float n, float f, unsigned char hasLast) { float l[4] = {n, f, fov, aspect}; memcpy(r + 0x6D0, l, 16); if (!hasLast) memcpy(r + 0x6E0, l, 16); float t[2]; t[1] = tanf(fov * .5f / 57.2957795f); t[0] = t[1] * aspect; memcpy(r + 0x6F0, t, 8);
+    float was[2]; memcpy(was, r + 0x6E8, 8); if (hasLast && wroteFov > 0 && (fabsf(was[0] - wroteFov) > .02f || fabsf(was[1] - wroteAspect) > .001f)) ++lastWrong; wroteFov = fov; wroteAspect = aspect; }
 static void coreApply(void* o, const Cam* c) { lastApplied = *c; ++applied; if (o != &port) return;
+    if (how >= 6) { static bool had; float w[4] = {lastWas[0], lastWas[1], lastWas[2], lastWas[3]}; memcpy(portRecord + 0x6E0, w, 16); ((void (*)(unsigned char*, float, float, float, float, unsigned char))(img + 0x51D15D0))(portRecord, c->fov, 16.f / 9, 0.15f, 8000, had); had = true; lastWas[0] = 0.15f; lastWas[1] = 8000; lastWas[2] = c->fov; lastWas[3] = 16.f / 9; memcpy(&took, portRecord + 0x6D0, 16); return; }
     float a = 16.f / 9; if (how == 1 || how == 5) memcpy(&a, c->e + 0x1C, 4); if (how == 2) a = ((Port*)o)->aspect; if (how == 3) a = callAspect();
     took = {0.15f, 8000, c->fov, a}; char* rec = img + 0xA94BBB0 + 7 * 0x730; float at[3] = {c->pose.x + 32 * c->pose.sx, c->pose.y + 32 * c->pose.sy, c->pose.z}; memcpy(rec + 0xF0, at, 12); memcpy(rec + 0x6D0, &took, 16); float t[2]; t[1] = tanf(c->fov * .5f / 57.2957795f); t[0] = t[1] * a; memcpy(rec + 0x6F0, t, 8); }
 static int movies[3]; static double gotDt; static void coreMovie(char* m, double dt) { ++movies[m[0]]; gotDt = dt; }
@@ -76,6 +81,7 @@ static void make_image() {
     { auto* dos = (IMAGE_DOS_HEADER*)img; dos->e_magic = IMAGE_DOS_SIGNATURE; dos->e_lfanew = 0x80; auto* nt = (IMAGE_NT_HEADERS64*)(img + 0x80); nt->Signature = IMAGE_NT_SIGNATURE; nt->FileHeader.NumberOfSections = 2; nt->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64); auto* sec = IMAGE_FIRST_SECTION(nt); sec[0].VirtualAddress = 0x1000; sec[0].Misc.VirtualSize = 0x1000; sec[0].Characteristics = IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ; sec[1].VirtualAddress = 0xA000000; sec[1].Misc.VirtualSize = 0x960000; sec[1].Characteristics = IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE; }
     if (getenv("LENS")) how = atoi(getenv("LENS")); port.aspect = 16.f / 9; owner = &port;
     memcpy(img + 0xA94D9F0, &owner, 8);
+    if (how >= 6) { put(0x51D15D0, {0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20, 0x48, 0x83, 0xC4, 0x30, 0x5E, 0xFF, 0x25, 0, 0, 0, 0}); void* to = (void*)&coreSetter; memcpy(img + 0x51D15D0 + 22, &to, 8); for (int at : {0x875B64, 0x87558D}) { put(at, {0xE8}); int rel = 0x51D15D0 - (at + 5); memcpy(img + at + 1, &rel, 4); } }
     put(0x73C0D0, {0x48, 0x83, 0xEC, 0x28, 0x48, 0xB8}); { void* to = (void*)&coreAspect; memcpy(img + 0x73C0D6, &to, 8); } put(0x73C0DE, {0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3}); callAspect = (float (*)())(img + 0x73C0D0);
     put(0x590C90, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0xB8}); { void* to = (void*)&coreMovie; memcpy(img + 0x590C99, &to, 8); } put(0x590CA1, {0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x30, 0x5B, 0x5F, 0x5E, 0xC3});
     callPrepare = (F1)(img + 0xA81AE1 - 4); callApply = (F3)(img + 0x4A24896 - 4); callFrustum = (F2)(img + 0x11C6C34 - 24);
@@ -188,7 +194,7 @@ int main() {
     bool cutMode = false; double worstStatic = 0, worstMoving = 0, sumMoving = 0, naive = 0; long nStatic = 0, nMoving = 0, over = 0; int resets = 0, evals = 0, wrongHandle = 0, unchanged = 0; bool measure = false; std::map<const void*, int> who2; std::map<int,std::vector<int>> seen;
     const float SX = -1.0f * RW, SY = 1.0f * RH; // Fractions of the picture, one axis flipped, as an engine might.
     static bool frozen = false;
-    onBuilt = [&](int who, int n) { cams[n] = who == 1 ? camOf(in.p2) : camOf(p1); whos[n] = who; if (who < 2) cams[n].fovDegrees = took.fov, cams[n].aspect = took.aspect, squeezeOf[n] = took.aspect / (16.f / 9); };
+    onBuilt = [&](int who, int n) { cams[n] = who == 1 ? camOf(in.p2) : camOf(p1); whos[n] = who; if (who < 2 && how != 7) cams[n].fovDegrees = took.fov, cams[n].aspect = took.aspect, squeezeOf[n] = took.aspect / (16.f / 9); if (how == 7) squeezeOf[n] = 1; };
     onDraw = [&](int who, int n) {
         if (!cams.count(n)) return; const Camera& now = cams[n]; int index = 3; memcpy(img + 0xA210D14, &index, 4); static Camera stuck; if (!frozen) stuck = now; const Camera shown = stuck;
         static float wtv[4][4], vtc[4][4]; for (int r = 0; r < 3; ++r) { for (int c = 0; c < 2; ++c) wtv[r][c] = now.rows[c][r]; wtv[r][2] = -now.rows[2][r]; } for (int c = 0; c < 3; ++c) { double d = 0; for (int r = 0; r < 3; ++r) d -= (double)now.rows[3][r] * wtv[r][c]; wtv[3][c] = (float)d; } wtv[3][3] = 1; { Eye e0 = *Eye::from(now); vtc[0][0] = (float)e0.sx; vtc[1][1] = how == 5 ? (float)e0.sx * 16 / 9 : (float)e0.sy; } pset<void*>(&par, "WorldToViewMatrix", wtv); pset<void*>(&par, "ViewToClipMatrix", vtc); int none = 5; memcpy(img + 0xA210D10, &none, 4); if (cams.count(n + 1)) { char* ahead = img + 0xA94BBB0 + none * 0x730; memcpy(ahead + 0xC0, cams[n + 1].rows, 64); memcpy(ahead + 0x6D0, &cams[n + 1].nearPlane, 16); } char* rec = img + 0xA94BBB0 + index * 0x730; memcpy(rec + 0xC0, shown.rows, 64); memcpy(rec + 0x6D0, &shown.nearPlane, 16);
@@ -216,9 +222,10 @@ int main() {
     // Two DLSS runs a frame would be a menu's.
     stripes = true; measure = false; Sleep(750); go(8); rows("usual lens"); CHECK(squeezeOf[tick] == 1.0f, "not asked for: the usual one");
     OwnLens(true); go(3); worstStatic = 0; nStatic = 0; measure = true; go(8); const float k = squeezeOf[tick];
-    if (how <= 3) {
+    if (how <= 3 || how == 6) {
         CHECK(HasOwnLens() && fabsf(k - 2) < .01f && fabsf(squeezeOf[tick - 1] - 2) < .01f, "both halves are squeezed (%.2f)", k); rows("squeezed");
         go(40); CHECK(HasOwnLens(), "and stay so"); CHECK(worstStatic < .8 && nStatic > 20000, "motion right, also across the change: %.2f px off (%ld)", worstStatic, nStatic); rows("squeezed for longer");
+        if (how == 6) CHECK(!lastWrong, "the last frame's lens is the one it had (%d wrong)", lastWrong);
         CHECK(port.aspect == 16.f / 9, "the viewport's own shape is put back"); CHECK(fabsf(took.fov - coop_lens::narrower(tick & 1 ? 55 : 50, 2)) < .1f || fabsf(took.fov - coop_lens::narrower(tick & 1 ? 50 : 55, 2)) < .1f, "the angle fits (%.2f)", took.fov);
         { auto over = [&](float y) { return GetRValue(px(.5f, y)) > 200; }; int tall = 0; for (int y = 0; y < (int)H / 2; ++y) tall += over((y + .5f) / H); printf("     P1's mark is %d lines tall\n", tall); in.p1Dot = 18; go(2); tall = 0; for (int y = 0; y < (int)H / 2; ++y) tall += over((y + .5f) / H); CHECK(tall == 2, "P1's crosshair keeps its shape (%d lines)", tall); in.p1Dot = 0; go(2); }
         in.wholeP1 = true; measure = false; go(12); CHECK(fabsf(squeezeOf[tick] * squeezeOf[tick - 1] - 2) < .05f, "P1's whole picture: only P2 stays squeezed (%.2f %.2f)", squeezeOf[tick], squeezeOf[tick - 1]); in.wholeP1 = false; Sleep(300); go(12); go(12); CHECK(fabsf(squeezeOf[tick] - 2) < .01f && fabsf(squeezeOf[tick - 1] - 2) < .01f, "and back"); rows("and back");
