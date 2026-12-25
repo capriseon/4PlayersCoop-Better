@@ -1,4 +1,4 @@
-Split screen NEO 5.1, for VODKA 0.9.0
+Split screen NEO 5.2, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,16 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur
   and first-person view. DLSS 5 (Neural Rendering) may be on. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 5.2
+  Sharper halves: with one half above the other, the game used to draw a whole picture for each of you and half of it was
+  cut away. Now the whole picture is used for the part you see. If the game does not take it, everything stays as it was.
+  P1's map, crosshair and numbers are gone from P2's half.
+  Things keep the detail that suits whoever of you is closer, instead of changing with every picture. The first seconds
+  apart are only measured, so those still look the old way.
+  The light no longer jumps when you walk apart or together, and it is not tried out in plain view any more. More of what
+  the light remembers is kept for each of you.
+  All of these are under F8, Split screen, and can be switched off one by one.
 
 New in NEO 5.1
   The freeze with FSR 3x is found and fixed. If its pictures ever wait for each other again, it goes back to 2x by itself.
