@@ -1,6 +1,7 @@
 #pragma once
 
 #include "coop_far.h"
+#include "coop_lens.h"
 #include "coop_screens.h"
 
 #include <algorithm>
@@ -635,7 +636,7 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 void OwnLighting(bool on);
 // But not while each player has his own last frame to go on from (coop_steady_light.h).
 void SteadyLight(bool on);
-void OwnStore(bool on); // While they are apart: the bounced light is kept for each of them.
+void OwnStore(bool on, bool apart); // The bounced light is kept for each of them. `apart` is only for the log.
 // The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
 bool GunPunch(coop_feel::Gun gun, float loud, float pan);
 // The whole of a shot near P2, for when P1 is too far away for the game to play it (coop_ears.h).
@@ -668,6 +669,8 @@ void OwnPast(bool on);
 // change with every frame. `quick` goes by the newest camera of all, for both.
 // Detail is chosen by the player whose frame is next (coop_far.h).
 void FarDetail(coop_far::Way way);
+// What the game decides once and keeps goes by whoever is closer (coop_same.h). A look at both ways goes to the log first.
+void SameDetail(bool on);
 void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);
@@ -675,6 +678,9 @@ bool HasFsrHalves(); // It has started. Until then the halves need the other way
 bool WatchNeural(Log log); // Looks for DLSS 5. False while it is not loaded.
 void OwnNeural(bool on);   // DLSS 5 remembers each player's picture by itself.
 bool HasOwnNeural();
+void OwnLens(bool on); // Each half is drawn with the whole picture (coop_lens.h). Needs DLSS, and one above the other.
+bool HasOwnLens();
+void OwnHud(bool on);  // P1's HUD and map are left out of P2's frames.
 void FsrThree(bool on); // 3x instead of 2x. It goes back by itself where that does not work out.
 bool HasFsrThree();
 // Things keep their detail further out, for both, while the screen is split.

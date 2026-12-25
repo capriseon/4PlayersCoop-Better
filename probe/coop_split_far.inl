@@ -13,13 +13,72 @@ const void* coop_far_global = nullptr; // Where the game keeps the place.
 void* coop_far_rest = nullptr;     // What comes after the first instruction, with the place in xmm0.
 void coop_far_ask();
 extern const std::uint8_t coop_far_after_read[];
+// For the few that are asked about both players (coop_split_same.inl): the answer, or nothing when it should go on below.
+// `saved` is what coop_out puts on the stack, from rbx on.
+const std::uint32_t* volatile coop_same_table = nullptr;
+std::uint32_t coop_same_factor = 0;
+volatile std::uint32_t coop_same_counting = 0;
+[[gnu::used]] const void* coop_same_choose(const std::uint64_t* saved, const float* xmm6); // Only called from below.
+[[gnu::used]] void coop_same_count(const std::uint64_t* saved, const float* xmm6);
 }
 __asm__(R"(
     .text
+    # Out to C++ and back with every register as it was, but for rax, xmm0 and xmm1. The upper halves of the wide ones are
+    # left alone as well, so the old instructions are used here.
+    .macro coop_out what
+    push %rcx
+    push %rdx
+    push %r8
+    push %r9
+    push %r10
+    push %r11
+    push %r15
+    push %r14
+    push %r13
+    push %r12
+    push %rdi
+    push %rsi
+    push %rbp
+    push %rbx
+    mov %rsp, %rcx
+    mov %rsp, %rbx
+    and $-16, %rsp
+    sub $112, %rsp
+    movups %xmm6, 32(%rsp)
+    movups %xmm2, 48(%rsp)
+    movups %xmm3, 64(%rsp)
+    movups %xmm4, 80(%rsp)
+    movups %xmm5, 96(%rsp)
+    lea 32(%rsp), %rdx
+    cld
+    call \what
+    movups 48(%rsp), %xmm2
+    movups 64(%rsp), %xmm3
+    movups 80(%rsp), %xmm4
+    movups 96(%rsp), %xmm5
+    mov %rbx, %rsp
+    pop %rbx
+    pop %rbp
+    pop %rsi
+    pop %rdi
+    pop %r12
+    pop %r13
+    pop %r14
+    pop %r15
+    pop %r11
+    pop %r10
+    pop %r9
+    pop %r8
+    pop %rdx
+    pop %rcx
+    .endm
     .balign 32
     .globl coop_far_ask
 coop_far_ask:
     push %rax
+    cmpl $0, coop_same_counting(%rip)
+    jne 5f
+3:
     mov coop_ears_table(%rip), %rax
     test %rax, %rax
     jz 2f
@@ -39,6 +98,27 @@ coop_far_ask:
     pop %rax
     jmp *coop_far_rest(%rip)
 2:
+    mov coop_same_table(%rip), %rax
+    test %rax, %rax
+    jz 4f
+    push %rdx
+    push %r8
+    mov 24(%rsp), %rdx
+    sub coop_far_image(%rip), %rdx
+    mov coop_same_factor(%rip), %r8d
+    imul %edx, %r8d
+    shr $25, %r8d
+    cmp %edx, (%rax,%r8,4)
+    pop %r8
+    pop %rdx
+    jne 4f
+    coop_out coop_same_choose
+    test %rax, %rax
+    jz 4f
+    vmovdqa (%rax), %xmm0
+    pop %rax
+    jmp *coop_far_rest(%rip)
+4:
     mov coop_far_place(%rip), %rax
     test %rax, %rax
     jz 1f
@@ -66,6 +146,9 @@ coop_far_ask:
 coop_far_after_read:
     pop %rax
     jmp *coop_far_rest(%rip)
+5:
+    coop_out coop_same_count
+    jmp 3b
 )");
 
 namespace far_detail {

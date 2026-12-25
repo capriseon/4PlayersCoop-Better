@@ -42,6 +42,7 @@ struct Note {
     UINT32 layout;
     bool write, whole;
     UINT32 before;
+    UINT32 parts; // Which levels, one bit each, when it is not all of it.
 };
 struct Pair {
     std::array<const void*, 2> at{};              // Written by P1's frames, by P2's. Twice the same when it is one picture.
@@ -61,8 +62,7 @@ std::atomic<bool> wanted{false}, watching{false};
 std::atomic<bool> listening{false}; // Only whose frame is sent last (ran_for), whether or not anything is handed over.
 bool handing = false;               // What `wanted` was at the last frame.
 bool handed = false; // The picture just shown had its player's own last frame to go on from.
-std::atomic<bool> storeOwn{false}; // The bounced light is handed over as well.
-std::atomic<bool> ownCamera{false}; // The game measures from the same player's last camera.
+std::atomic<bool> storeOwn{false}, ownCamera{false}; // The bounced light is handed over as well. The game measures from the same player's last camera.
 std::atomic<int> cameraTrust{0};    // Goes up while that works, and down when it does not.
 // It may only have been a bad moment, as right after a menu. After a while it is tried again, a few times.
 std::atomic<std::uint64_t> cameraAgainMs{0};
@@ -182,6 +182,18 @@ bool is_write(UINT32 layout) {
 // Can be used on the queue the pictures are shown on.
 bool reachable(UINT32 layout) { return layout <= 8 || (layout >= 18 && layout <= 23); }
 
+// The parts of a small stack of levels that a barrier is about. 0 when that cannot be told apart.
+UINT32 parts_of(const Shape& shape, const TextureBarrier& b) {
+    const UINT32 slices = shape.volume ? 1u : shape.depth, all = shape.levels * slices;
+    if (all > 16 || b.firstPlane) return 0;
+    if (!b.levels) return b.firstLevel < all ? 1u << b.firstLevel : 0;
+    UINT32 out = 0;
+    const UINT32 from = shape.volume ? 0 : b.firstSlice, to = shape.volume ? 1 : std::min(slices, from + std::min(b.slices, slices));
+    for (UINT32 s = from; s < to; ++s)
+        for (UINT32 l = b.firstLevel; l < shape.levels && l - b.firstLevel < b.levels; ++l) out |= 1u << (l + s * shape.levels);
+    return out;
+}
+
 void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* groups) {
     Inside guard;
     nextBarrier(list, count, groups);
@@ -212,12 +224,12 @@ void STDMETHODCALLTYPE on_barrier(void* list, UINT32 count, const BarrierGroup* 
                 note_maker(shape, b.resource); // Before the list can be full: that is how it was missed on 23 December.
                 if (it != sharedMaps.end()) it->now = true, it->layout = b.layoutAfter, it->slices |= b.levels && b.slices && b.firstSlice < 32 ? ((b.slices >= 32 ? 0xFFFFFFFFu : (1u << b.slices) - 1) << b.firstSlice) : 0;
             }
-            if (!tiny(shape) && !(storeOwn.load(std::memory_order_relaxed) && coop_past::light_store(shape)) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
+            if (!tiny(shape) && !coop_past::screen_probes(shape) && !(storeOwn.load(std::memory_order_relaxed) && coop_past::light_store(shape)) && (!of_a_view(shape, static_cast<float>(outWidth) / static_cast<float>(outHeight)) || finished(shape, outWidth, outHeight) || shape.width > outWidth)) continue; // Larger ones are menus and signs.
             const std::uint32_t all = shape.levels * (shape.volume ? 1u : shape.depth);
             // No level count: `firstLevel` is one subresource, or all of them.
             const bool whole = all == 1 || (!b.levels ? b.firstLevel == 0xFFFFFFFFu : b.firstLevel == 0 && b.levels >= shape.levels &&
                                                                                           (shape.volume || (b.firstSlice == 0 && b.slices >= shape.depth)));
-            notes[used++] = {b.resource, shape, b.layoutAfter, is_write(b.layoutAfter), whole, b.flags & 1 ? Finder::kNothing : b.layoutBefore};
+            notes[used++] = {b.resource, shape, b.layoutAfter, is_write(b.layoutAfter), whole, b.flags & 1 ? Finder::kNothing : b.layoutBefore, whole ? 0u : parts_of(shape, b)};
             if (used == notes.size()) flush();
         }
     }
@@ -250,7 +262,7 @@ void STDMETHODCALLTYPE on_execute(ID3D12CommandQueue* queue, UINT count, ID3D12C
             }
             const auto it = open.find(lists[i]);
             if (it == open.end()) continue;
-            for (const auto& note : it->second) finder.note(note.at, note.shape, note.layout, note.write, note.whole, note.before);
+            for (const auto& note : it->second) finder.note(note.at, note.shape, note.layout, note.write, note.whole, note.before, note.parts);
             open.erase(it);
         }
     }
@@ -439,6 +451,15 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
         for (const auto& p : finder.pictures())
             if (tiny(p.shape)) ++tinies, keptTinies += p.history();
         log("split screen: %d tiny pictures (how bright it was), %d of them kept for each player", tinies, keptTinies);
+        std::string probes;
+        for (const auto& p : finder.pictures()) {
+            if (!coop_past::screen_probes(p.shape) || probes.size() > 400) continue;
+            char one[96];
+            std::snprintf(one, sizeof(one), " %ux%u levels %u writes %06X %s;", p.shape.width, p.shape.height, p.shape.levels, p.writes & 0xFFFFFFu,
+                          p.partner ? "one for each" : p.steady ? "kept for each" : !p.whole ? "in parts" : !p.even ? "left unevenly" : "not kept");
+            probes += one;
+        }
+        log("split screen: the screen's own little maps of light:%s", probes.empty() ? " none seen" : probes.c_str());
         if (said <= 2) {
             int maps = 0;
             for (const auto& m : sharedMaps)
@@ -454,7 +475,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
             if (!p.history() && p.layout == Finder::kNothing) continue; // Scratch.
             if (++lines > 90) break;
             log("split screen: picture %ux%ux%u levels %u format %u%s writes %06X side %d order %d layout %u%s%s", p.shape.width, p.shape.height, p.shape.depth, p.shape.levels,
-                p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.steady ? " kept" : p.partner ? " paired" : "", p.shown ? " shown" : p.whole ? "" : " in parts");
+                p.shape.format, p.shape.volume ? " volume" : "", p.writes & 0xFFFFFFu, p.side, p.order, p.layout, p.steady ? " kept" : p.partner ? " paired" : "", p.shown ? " shown" : !p.whole ? " in parts" : p.even ? "" : " uneven");
         }
     }
     // Some come and go with what is on the screen: water, smoke, a blurred background. Most of them gone at once is
@@ -482,7 +503,7 @@ void frame(Graphics& g, ID3D12GraphicsCommandList* list, int eye, std::uint32_t 
             }
             noRoom = 0;
             for (auto& p : finder.pictures()) {
-                if (!p.written || !reachable(p.layout) || (!p.steady && (p.side != eye || !p.partner))) continue;
+                if (!p.written || !p.even || !reachable(p.layout) || (!p.steady && (p.side != eye || !p.partner))) continue;
                 const std::array<const void*, 2> at{p.steady ? p.at : eye ? p.partner : p.at, p.steady ? p.at : eye ? p.at : p.partner};
                 auto pair = std::find_if(pairs.begin(), pairs.end(), [&](const Pair& x) { return x.at == at || (x.at[0] == at[1] && x.at[1] == at[0]); });
                 if (pair == pairs.end()) {

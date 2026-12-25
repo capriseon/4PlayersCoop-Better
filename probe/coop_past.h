@@ -43,14 +43,22 @@ inline bool tiny(const Shape& s) {
 }
 // The light that bounces around the world, in little maps of all directions. The game keeps it twice like the rest: every
 // frame goes on from the other copy, which is the other player's (seen on 23 December: one set written in all of P1's
-// frames, a second one of the same shapes in all of P2's). Close together both see the same places and it hardly
-// matters. Far apart nothing in it is of any use to the next frame.
+// frames, a second one of the same shapes in all of P2's). It belongs to places in the world, and which place has which
+// little map seems to be said in buffers, which nobody here hands over. By itself a set per player may then show one
+// place the light of another, so it is only on when it is asked for.
 inline bool light_store(const Shape& s) {
     if (s.volume || s.depth != 1) return false;
     struct Kind { std::uint32_t width, height, format; };
-    for (const auto& k : {Kind{1280, 2560, 26}, Kind{1280, 2560, 54}, Kind{2304, 576, 54}, Kind{2048, 512, 42}, Kind{1280, 320, 42}, Kind{2048, 256, 42}, Kind{2048, 256, 54}})
+    for (const auto& k : {Kind{1280, 2560, 26}, Kind{1280, 2560, 54}, Kind{2304, 576, 54}, Kind{2048, 512, 42}, Kind{1280, 320, 42}})
         if (s.width == k.width && s.height == k.height && s.format == k.format) return true;
     return false;
+}
+// The same for places on the screen: one little map, 8 wide, for each 16 pixels, 256 of them in a row and as many rows as
+// the picture needs (seen at 1920x1080: 2048x256, which is just enough for its 8160). The light with four levels, and how
+// far away it was. This one does belong to a view.
+inline bool screen_probes(const Shape& s) {
+    if (s.volume || s.depth != 1 || s.width != 2048 || s.height < 16 || s.height > 1024 || s.height % 8) return false;
+    return (s.levels == 4 && s.format == 42) || (s.levels == 1 && s.format == 54);
 }
 inline bool of_a_view(const Shape& s, float aspect) {
     if (s.width < 80 || s.height < 45 || s.width > 8192 || s.height > 8192) return false;
@@ -80,11 +88,15 @@ public:
         bool touched = false, carried = false;
         std::uint32_t keeps = 0;
         bool steady = false;
+        // One with several levels may be written one level at a time. It counts once all of them are left the same way.
+        std::array<std::uint32_t, 16> each{};
+        std::uint32_t known = 0, seen = 0; // Which of them were ever told of, and which in the current frame.
+        bool even = true;
         bool history() const { return steady || partner; }
     };
     static constexpr std::uint32_t kNothing = 0xFFFFFFFFu; // The layout of a picture whose contents do not matter.
 
-    void note(const void* at, const Shape& shape, std::uint32_t layout, bool write, bool whole, std::uint32_t before = kNothing) {
+    void note(const void* at, const Shape& shape, std::uint32_t layout, bool write, bool whole, std::uint32_t before = kNothing, std::uint32_t parts = 0) {
         auto it = std::find_if(pictures_.begin(), pictures_.end(), [&](const Picture& p) { return p.at == at; });
         if (it == pictures_.end() || !(it->shape == shape)) {
             if (it != pictures_.end()) *it = {};
@@ -93,9 +105,15 @@ public:
             it->at = at;
             it->shape = shape;
         }
-        if (!std::exchange(it->touched, true)) it->carried = before != kNothing;
+        const std::uint32_t count = shape.levels * (shape.volume ? 1u : shape.depth), all = count <= 16 ? (1u << count) - 1 : 0;
+        parts = whole ? all : parts & all;
+        if (whole ? !it->touched : (parts & ~it->seen) != 0 || !it->touched) it->carried = before != kNothing && (it->carried || !it->touched);
+        it->touched = true, it->seen |= parts, it->known |= parts;
+        for (std::uint32_t i = 0; i < 16 && parts >> i; ++i)
+            if (parts >> i & 1) it->each[i] = layout;
+        it->even = whole || (it->known == all && std::all_of(it->each.begin(), it->each.begin() + std::min(count, 16u), [&](std::uint32_t l) { return l == layout; }));
+        it->whole = it->whole && (whole || parts); // Otherwise nobody knows how it is left.
         it->layout = layout;
-        it->whole = it->whole && whole;
         it->shown = it->shown || layout == 0;
         if (write && !std::exchange(it->written, true)) it->order = count_++;
     }
@@ -141,10 +159,10 @@ public:
             p.unwritten = p.written ? 0 : p.unwritten + 1;
             ++p.age;
             const auto w = p.writes & mask;
-            const int side = turns && p.age >= kWindow && p.whole && !p.shown ? w == p1 ? 0 : w == p2 ? 1 : -1 : -1;
+            const int side = turns && p.age >= kWindow && p.whole && p.even && !p.shown ? w == p1 ? 0 : w == p2 ? 1 : -1 : -1;
             changed |= side != p.side;
             p.side = side;
-            p.keeps = p.keeps << 1 | (p.written && p.carried && p.layout != kNothing ? 1u : 0u);
+            p.keeps = p.keeps << 1 | (p.written && p.carried && p.even && p.layout != kNothing ? 1u : 0u);
             p.steady = turns && p.age >= kWindow && p.whole && !p.shown && (p.keeps & mask) == mask;
         }
         // Not written for a while: it may be gone, and another one may live there next.
@@ -156,7 +174,7 @@ public:
     }
     // After `end` and whatever was done with the frame's pictures.
     void begin() {
-        for (auto& p : pictures_) p.written = p.touched = false;
+        for (auto& p : pictures_) p.written = p.touched = false, p.seen = 0;
     }
 
     std::vector<Picture>& pictures() { return pictures_; }

@@ -181,6 +181,7 @@ struct Counts {
     int from[Teller::kSources]{};
     int players[2]{}, unknown = 0, resets = 0, engineResets = 0;
     float jitter[2][2]{{9, -9}, {9, -9}};
+    coop_turns::Places places;
 } counts;
 
 void refuse(const char* why) {
@@ -467,6 +468,8 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         std::memcpy(view, matrix, sizeof(view));
         std::memcpy(clip, lens, sizeof(clip));
         eyes[1] = eye_of(view, clip, eyes[0] ? *eyes[0] : *eyes[2]);
+        if (const auto& noted = eyes[0]; eyes[1] && noted && noted->distance_to(*eyes[1]) < 0.01 && noted->facing(*eyes[1]) > 0.9999)
+            lens::light_sees(noted->sx, noted->sy, clip[0][0], clip[1][1]);
     }
     Teller::Seen seen;
     for (std::size_t i = 0; i < eyes.size(); ++i)
@@ -477,6 +480,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         eye = eyes[*from];
         player = *seen[*from] ? 1 : 0;
         ++counts.from[*from];
+        lens::drawn = coop_lens::measured(eye->sx, eye->sy, lens::plainAspect.load());
     }
     if (!eye || !views.any()) {
         ++counts.unknown;
@@ -518,6 +522,7 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     auto& mine = left[static_cast<std::size_t>(player)];
     mine.frame = 0;
     const auto which = cameras.find(player, *eye);
+    if (which) same::drawn(*which);
     // From whose last camera the game measured in this very frame, which was built a while ago.
     const bool own = which ? cameras.own(*which) && past::cameraTrust.load() >= 0 : past::ownCamera.load() && past::cameraTrust.load() > 0;
     // Measured from the other player's camera, nobody can say how somebody moves towards that one or away from it, and
@@ -556,15 +561,17 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     ++counts.players[player];
     counts.resets += reset;
     counts.engineResets += asked.engineReset != 0;
-    float jitter = 0.0f;
+    float jitter = 0.0f, down = 0.0f;
     if (map.get("Jitter.Offset.X", jitter)) {
         counts.jitter[player][0] = std::min(counts.jitter[player][0], jitter);
         counts.jitter[player][1] = std::max(counts.jitter[player][1], jitter);
+        if (counts.players[0] + counts.players[1] <= 600 && map.get("Jitter.Offset.Y", down)) counts.places.note(player, jitter, down);
     }
     if (counts.players[0] + counts.players[1] == 600) {
         log("split screen: DLSS frames P1 %d, P2 %d, unknown %d, told by %d/%d/%d, new starts %d (engine asked for %d), jitter P1 %.2f..%.2f P2 %.2f..%.2f",
             counts.players[0], counts.players[1], counts.unknown, counts.from[0], counts.from[1], counts.from[2], counts.resets, counts.engineResets,
             counts.jitter[0][0], counts.jitter[0][1], counts.jitter[1][0], counts.jitter[1][1]);
+        log("split screen: drawn from %d places inside a pixel for P1 and %d for P2, %d of them the same", counts.places.count(0), counts.places.count(1), counts.places.common());
     }
     // Reflections move against the other player's picture as well. Without this one it works them out
     // from the hit distance and the camera, which belong to the right player.

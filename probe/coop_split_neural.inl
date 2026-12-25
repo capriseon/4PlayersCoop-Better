@@ -13,12 +13,13 @@ struct Made {
 std::mutex mutex;          // Around `all`.
 std::vector<Made> all;
 std::atomic<bool> wanted{false}, showing{false};
+std::atomic<int> lit{0}; // It worked on the picture that is about to be shown: 1 from one memory for both, 2 from his own.
 bool attached = false, refused = false;
 void *createAt = nullptr, *evaluateAt = nullptr, *releaseAt = nullptr;
 sharp::CreateFn nextCreate = nullptr;
 sharp::EvaluateFn nextEvaluate = nullptr;
 sharp::ReleaseFn nextRelease = nullptr;
-int counted[2]{}, unknown[2]{}, unsure = 0, lines = 0;
+int counted[2]{}, unknown[2]{}, unsure = 0, lines = 0, differed = 0;
 thread_local bool inside = false; // Making one asks for others on the way.
 
 void refuse(const char* why) {
@@ -57,8 +58,12 @@ std::uint32_t on_create(ID3D12GraphicsCommandList* list, int feature, void* para
 
 std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, const void* params, const void* progress) {
     if (inside) return nextEvaluate(list, handle, params, progress);
-    // Exactly one picture was made larger since the last one was shown: his is the one that is lit now.
-    const int player = scaledCount.load() == 1 ? scaledLast.load() : -1;
+    // This happens right before a picture is shown, after everything of its frame was sent. So whoever's frame was sent last
+    // is the one that is lit now. Without that: exactly one picture was made larger since the last one was shown. That one
+    // goes by when the lists are written, which can be a frame ahead, and a wrong guess lights a half with the other's memory.
+    const int asked = scaledCount.load() == 1 ? scaledLast.load() : -1, sent = past::ran_for(), player = sent >= 0 ? sent : asked;
+    differed += sent >= 0 && asked >= 0 && sent != asked;
+    lit = 1;
     if (!wanted.load() || refused || status.load() != Status::Live) {
         showing = false;
         return nextEvaluate(list, handle, params, progress);
@@ -76,7 +81,10 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         return nextEvaluate(list, handle, params, progress);
     }
     ++counted[1];
-    if (player == 0) return nextEvaluate(list, handle, params, progress);
+    if (player == 0) {
+        if (it->second) lit = 2;
+        return nextEvaluate(list, handle, params, progress);
+    }
     const sharp::Map map{const_cast<void*>(params)};
     if (!it->second) {
         const auto left = room(list);
@@ -105,7 +113,9 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     inside = false;
     if (std::exchange(it->fresh, false)) map.set("DLSSNR.Reset", had ? before : 0);
     showing = sharp::ok(result);
-    if (counted[1] == 1200) log("split screen: DLSS 5 for each: %d of %d pictures were not known, %lld MB are free", counted[0], counted[0] + counted[1], room(list));
+    if (showing) lit = 2;
+    static bool told = false;
+    if (counted[1] >= 1200 && !std::exchange(told, true)) log("split screen: DLSS 5 for each: %d of %d pictures were not known, %d would have gone to the wrong player before, %lld MB are free", counted[0], counted[0] + counted[1], differed, room(list));
     if (!sharp::ok(result)) {
         refuse("P2's picture was refused");
         return nextEvaluate(list, handle, params, progress);

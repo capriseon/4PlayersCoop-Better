@@ -4,8 +4,10 @@
 #include "coop_split.h"
 #include "coop_things.h"
 #include "coop_steady_light.h"
+#include "coop_turns.h"
 #include "coop_dlss.h"
 #include "coop_far.h"
+#include "coop_same.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
@@ -100,7 +102,8 @@ ID3D12Resource* without_words(std::size_t player); // What FSR was given for it.
 void rest(Graphics& g);
 void stop();
 }
-namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
+namespace past { extern std::atomic<bool> ownCamera, storeOwn; extern std::atomic<int> cameraTrust; void camera_failed(); }
+namespace neural { long long room(ID3D12GraphicsCommandList* list); extern std::atomic<int> lit; }
 void drop_engine_hooks();
 
 void fail(const char* why) {
@@ -320,6 +323,10 @@ namespace far_detail {
 void expect(bool p2, const PackedPosition& at);
 void done();
 }
+namespace same { // One detail for both (coop_split_same.inl).
+void frame(const PackedPosition& p1, const PackedPosition& p2);
+void rest();
+}
 namespace ears { // The game's ears (coop_split_ears.inl). `scene.mutex` is held.
 void home(const PackedPosition& mine);
 void rest();
@@ -380,6 +387,7 @@ void on_publish_scene(const EngineCameraInput* input) {
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
         if (std::lock_guard lock(scene.mutex); scene.placedFor) restore_scene();
         ears::rest();
+        same::rest();
         nextPublishScene(input);
         return;
     }
@@ -505,6 +513,9 @@ void on_build_frame() {
         if (alternate.load() && !showDecoy.load() && status.load() == Status::Live && usable(now.view) && scene.publishedMs > 0.0) {
             const bool p2Next = (frame + 1) & 1;
             far_detail::expect(p2Next, p2Next ? encode(now.view.position) : scene.p1.pose.position);
+            same::frame(scene.p1.pose.position, encode(now.view.position));
+        } else {
+            same::rest();
         }
         if (!placed || scene.placedFor != frame) return;
         // P1's next update steers by the direction, so that goes back at once.
@@ -639,6 +650,8 @@ void note_both(const EngineCameraInput& input, const EngineCameraInput& adjusted
     if (one && two) sharp::note_cameras(plan->frame, *one, *two, own, tickSeconds.load());
 }
 
+#include "coop_split_lens.inl"
+
 void on_apply_view(void* owner, const EngineCameraInput* input) {
     Inside guard;
     if (!plan || !owner || !input || !from_engine(COOP_RETURN_ADDRESS(), kPublishCallRva) ||
@@ -654,11 +667,16 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     // (coop_split_past.inl), it has to be his own last camera: showing the viewport that one first makes it the last.
     static std::array<EngineCameraInput, 2> last{};
     static std::array<std::uint64_t, 2> lastFrame{};
+    static std::array<float, 2> lastSqueeze{1.0f, 1.0f};
     const std::size_t who = plan->p2 ? 1 : 0;
     const bool own = alternate.load() && past::ownCamera.load() && lastFrame[who] && plan->frame - lastFrame[who] <= 6;
     if (alternate.load() && !showDecoy.load()) note_both(*input, adjusted, own);
-    if (own) nextApplyView(owner, &last[who]);
-    nextApplyView(owner, &adjusted);
+    const bool real = alternate.load() && !showDecoy.load() && status.load() == Status::Live;
+    const float squeeze = lens::before_apply(owner, adjusted, static_cast<int>(who), real);
+    if (own) lens::give(owner, last[who], lastSqueeze[who]);
+    lens::give(owner, adjusted, squeeze);
+    lens::check(adjusted, squeeze);
+    lastSqueeze[who] = squeeze;
     if (own && past::cameraTrust.load() < 60) check_last_camera(adjusted.pose.position, last[who].pose.position, last[1 - who].pose.position);
     last[who] = adjusted;
     lastFrame[who] = plan->frame;
@@ -705,7 +723,7 @@ struct Gate {
 
 namespace far_detail { void done(); }
 void engage(bool on) {
-    if (!on) far_detail::done();
+    if (!on) far_detail::done(), same::rest();
     if (gate.engaged) InterlockedExchange(reinterpret_cast<volatile LONG*>(gate.engaged), on ? 1 : 0);
 }
 
@@ -938,6 +956,8 @@ cbuffer Onward : register(b0) {
     float4 used;
     float2 since;              // How many frames ago it was. 0 leaves it alone, and -1 is a picture that FSR made.
     float dot_;                // How far around the middle P1's crosshair reaches, in pixels at 1080. It is in P2's picture too.
+    float spare_;
+    float2 squeezed;           // How much closer the lines of each picture are than those of the screen (coop_lens.h).
 };
 SamplerState smooth : register(s0);
 struct V { float2 at : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; float mode : TEXCOORD1; };
@@ -1070,7 +1090,7 @@ float3 real(bool second, float2 uv) {
 }
 // Thin bright marks in the middle of P2's picture are P1's crosshair. Whatever is beside such a line on both sides goes
 // over it. P2's own is drawn afterwards.
-float3 unmarked(float3 mid, float2 uv, float2 size) {
+float3 unmarked(bool second, float3 mid, float2 uv, float2 size) {
     const float unit = size.y / 1080;
     const float2 off = (uv - 0.5) * size / unit;
     if (dot_ <= 0 || dot(off, off) > dot_ * dot_) return mid;
@@ -1083,7 +1103,7 @@ float3 unmarked(float3 mid, float2 uv, float2 size) {
     [unroll] for (int i = 0; i < 4; ++i) {
         [unroll] for (int far = 1; far <= 2; ++far) {
             const float2 step = ways[i] * far * 4.5 * unit / size;
-            const float3 a = picture(true, uv + step), b = picture(true, uv - step);
+            const float3 a = picture(second, uv + step), b = picture(second, uv - step);
             const float lit = max(dot(a, grey), dot(b, grey));
             if (lit < least) least = lit, best = (a + b) * 0.5;
         }
@@ -1098,12 +1118,19 @@ float4 ps(P p) : SV_Target {
         const bool second = p.mode > 1.5;
         float2 size;
         frames[0].GetDimensions(size.x, size.y);
-        const float2 step = 1 / size;
+        const float close = max(second ? squeezed.y : squeezed.x, 1);
+        const float2 step = float2(1, close) / size;
+        const float2 usual = float2(p.uv.x, 0.5 + (p.uv.y - 0.5) / close); // Where this would be in the usual picture.
         float2 spot = p.uv;
         const float age = second ? since.y : since.x;
         const bool aged = age > 0.5;
         [branch] if (aged) spot = onward(second, p.uv);
         float3 mid = aged ? between(second, spot) : picture(second, spot);
+        // Two lines of the picture for each of the screen's. A real picture is read right between them.
+        [branch] if (aged && close > 1.5) {
+            const float2 half_ = float2(0, (close - 1) * 0.5 / size.y);
+            mid = (between(second, spot - half_) + between(second, spot + half_)) * 0.5;
+        }
         // FSR's own picture. What the game wrote on the screen was taken out before (coop_split_fsr.inl) and is put back
         // from the real one.
         [branch] if (age < -0.5) {
@@ -1111,7 +1138,14 @@ float4 ps(P p) : SV_Target {
             const bool words = (second ? earlier[1].Load(at).a : earlier[0].Load(at).a) > 0.5;
             if (words) mid = second ? kept[1].Load(at).rgb : kept[0].Load(at).rgb;
         }
-        [branch] if (second) mid = unmarked(mid, spot, size);
+        [branch] if (second) mid = unmarked(true, mid, spot, size);
+        else if (close > 1.03 && dot_ > 0) {
+            // P1's crosshair is written over the squeezed picture, so it would be flat. It is taken out, and what is at its
+            // place in the usual picture is it in its own shape.
+            mid = unmarked(false, mid, spot, size);
+            const float3 there = real(false, usual), under = unmarked(false, there, usual, size);
+            if (any(abs(there - under) > 0.001)) mid = there;
+        }
         if (p.color.r > 0) {
             // Contrast adaptive: soft detail gains the most, hard edges the least, and nothing rings.
             const float3 a = picture(second, spot - float2(0, step.y)), b = picture(second, spot - float2(step.x, 0)),
@@ -1122,13 +1156,13 @@ float4 ps(P p) : SV_Target {
             mid = clamp((mid + (a + b + c + d) * weight) / (1 + 4 * weight), low, high);
         }
         if (p.color.a > 0.004) {
-            const float2 away = p.uv - 0.5;
+            const float2 away = usual - 0.5, tall = float2(1, close);
             const float far = saturate(length(away * float2(1, 0.8)) * 2.2) * p.color.a;
             const float2 reach = away * far * 0.046;
             const float turn = frac(52.9829189 * frac(dot(p.at.xy, float2(0.06711056, 0.00583715)))) - 0.5;
             float3 sum = 0;
             [unroll] for (int i = 0; i < 6; ++i) {
-                const float2 at = clamp(spot - reach * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010;
+                const float2 at = clamp(spot - reach * tall * ((i + 0.5 + turn) / 6), 0.001, 0.999), split = away * far * 0.010 * tall;
                 sum += float3(picture(second, clamp(at + split, 0.001, 0.999)).r, picture(second, at).g, picture(second, clamp(at - split, 0.001, 0.999)).b);
             }
             mid = lerp(mid, sum / 6, saturate(far * 6));
@@ -1171,7 +1205,7 @@ float4 ps(P p) : SV_Target {
 
 constexpr UINT kPictures = 7; // Both players', the letters, what their frames left behind, and both one turn earlier.
 struct OnwardConstants {
-    float rows[2][12], lens[2][4], used[4], since[2], dot, spare;
+    float rows[2][12], lens[2][4], used[4], since[2], dot, spare, squeezed[2], more[2];
 };
 
 struct Code {
@@ -1405,6 +1439,8 @@ bool fit_window(Graphics& g, UINT width, UINT height, DXGI_FORMAT format) {
     return true;
 }
 
+std::array<float, 2> shownSqueeze{1.0f, 1.0f}; // Of the picture that is kept for each player.
+
 struct Batch {
     Vertex* out;
     UINT count = 0;
@@ -1445,8 +1481,12 @@ struct Batch {
     void solid(Rect at, Color color) {
         quad(at, {0, 0, 0, 0}, {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f}, 0.0f);
     }
+    // The part of a squeezed picture that the usual one shows there.
+    static Rect squeezed(Rect source, float squeeze) {
+        return {source.x, coop_lens::into(source.y, squeeze), source.w, source.h * squeeze};
+    }
     void picture(int eye, const Pane& pane, float sharp = 0.0f, float curve = 1.0f, float grey = 0.0f, float punch = 0.0f) {
-        quad(pane.screen, pane.source, {sharp, curve, grey, punch}, eye ? 2.0f : 1.0f);
+        quad(pane.screen, squeezed(pane.source, shownSqueeze[static_cast<std::size_t>(eye)]), {sharp, curve, grey, punch}, eye ? 2.0f : 1.0f);
     }
     void letters(const Item& item, float windowAspect) {
         const auto& face = atlas.glyphs[item.bold ? 1 : 0];
@@ -1496,37 +1536,31 @@ void begin_step(Session::Step step) {
 }
 
 // Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
-coop_light_choice::Steady<std::tuple_size_v<Thumb>> steadyLight;
-// The same question for the bounced light's store (coop_past.h): each player's own, or the one that both write in turns.
-// It only matters while they are apart. "Afresh" means shared here.
-coop_light_choice::Steady<std::tuple_size_v<Thumb>> ownStore;
-std::atomic<bool> storeKept{false}; // What past::storeOwn says.
-std::atomic<bool> storeWanted{false}; // Apart, and not switched off.
+coop_light_choice::Steady steadyLight;
+std::atomic<bool> storeWanted{false}; // The bounced light's store (coop_past.h) for each player. Never by itself: only as picked.
+std::atomic<bool> farApart{false};    // For the count below.
 std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
+std::atomic<int> neuralNow{0};        // What neural::lit was for the latest picture.
+// Which way a picture was made: 1 light starts afresh, 2 a store for each, 4 the players are apart, 8 lit by DLSS 5 with one
+// memory for both, 16 or with one for each.
+coop_light_choice::Flicker<std::tuple_size_v<Thumb>, 32> flicker;
 void judge_light(int player, const Thumb& thumb) {
     static std::array<coop_dlss::Eye, 2> eyes{};
-    static bool said = false;
+    static std::array<int, 32> told{};
+    static int lines = 0;
     bool still = false;
     if (const auto now = sharp::newest_eye(player)) {
         auto& last = eyes[static_cast<std::size_t>(player)];
         still = now->distance_to(last) < 0.01 && now->facing(last) > 0.99999987;
         last = *now;
     }
-    steadyLight.sample(player, thumb, still, lightAfresh.load());
-    if (storeWanted.load() && !steadyLight.testing()) {
-        static bool told = false;
-        ownStore.sample(player, thumb, still, !storeKept.load());
-        if (!told && ownStore.known()) {
-            told = true;
-            log("split screen: bounced light while apart flickers %.2f with a store for each player (%d pictures) and %.2f with one for both (%d): %s", ownStore.flicker(false), ownStore.count(false),
-                ownStore.flicker(true), ownStore.count(true), ownStore.worse() ? "one for both from now on" : "one for each");
-        }
-    }
-    if (!said && steadyLight.known()) {
-        said = true;
-        log("split screen: light while a camera stands still flickers %.2f when it goes on from the player's own last frame (%d pictures) and %.2f when it starts afresh (%d): %s", steadyLight.flicker(false),
-            steadyLight.count(false), steadyLight.flicker(true), steadyLight.count(true), steadyLight.worse() ? "it starts afresh from now on" : "it goes on");
-    }
+    const std::size_t way = (lightAfresh.load() ? 1u : 0u) | (past::storeOwn.load() ? 2u : 0u) | (farApart.load() ? 4u : 0u) | (static_cast<unsigned>(neuralNow.load()) * 8u);
+    flicker.sample(player, thumb, still, way);
+    const int count = flicker.count(way, 0) + flicker.count(way, 1);
+    if (count < (told[way] ? told[way] * 4 : 60) || lines >= 24) return;
+    told[way] = count, ++lines;
+    log("split screen: light while a camera stands still, %s, %s, %s, players %s: P1's half flickers %.2f (%d pictures), P2's %.2f (%d)", way & 1 ? "afresh in every frame" : "going on from his own last frame",
+        way & 2 ? "a bounced light store for each" : "one bounced light store", way & 8 ? "DLSS 5 with one memory for both" : way & 16 ? "DLSS 5 with a memory for each" : "no DLSS 5", way & 4 ? "apart" : "together", flicker.of(way, 0), flicker.count(way, 0), flicker.of(way, 1), flicker.count(way, 1));
 }
 
 void read_thumbs(Graphics& g) {
@@ -1574,6 +1608,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_quality.inl"
 #include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
+#include "coop_split_same.inl"
 #include "coop_split_calls.inl"
 #include "coop_split_boom.inl"
 #include "coop_split_ears.inl"
@@ -1858,19 +1893,31 @@ void present(const shvi_present_info* info, void*) {
     const bool held = hold && eye == 1 && session.haveP2;
     const int store = session.step == Step::Learning ? 1 : held ? -1 : eye;
     if (store >= 0) copy_frame(g, list, back.get(), store);
+    if (session.step == Step::Splitting && store >= 0 && scaledTimes == 1) shownSqueeze[static_cast<std::size_t>(store)] = lens::drawn.load();
+    if (session.step == Step::Settling || session.step == Step::Learning) shownSqueeze = {1.0f, 1.0f};
     if (!nothingNew) past::frame(g, list, session.step == Step::Splitting && session.haveP2 ? eye : -1, info->width, info->height);
     // His picture between the last one and this one. This one follows when it is the other player's turn.
     const bool both = session.step == Step::Splitting && session.haveP1 && session.haveP2;
     const bool three = triple::begin(g, *info, both && fsr::wanted.load() && fsr::ready.load());
     if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
     auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
-    if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
+    if (!nothingNew) neuralNow = neural::lit.exchange(0);
+    if (session.step != Step::Splitting) steadyLight.rest();
+    else if (!nothingNew) steadyLight.frame(past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
     if (!nothingNew) {
-        ownStore.frame(session.step == Step::Splitting && past::handed && storeWanted.load());
-        const bool own = storeWanted.load() && !ownStore.afresh();
+        // All of it or nothing: 30 MB, twice.
         static int said = 0;
-        storeKept = own;
+        static bool refused = false;
+        if (!storeWanted.load()) refused = false;
+        bool own = storeWanted.load() && !refused;
+        if (own && !past::storeOwn.load()) {
+            const auto left = neural::room(list);
+            if (left >= 0 && left < 250) {
+                own = false, refused = true;
+                log("split screen: no bounced light for each, only %lld MB of video memory are free", left);
+            }
+        }
         if (past::storeOwn.exchange(own) != own && said++ < 12) log("split screen: the bounced light is %s", own ? "kept for each player" : "one for both");
     }
     if (eye == 0) session.haveP1 = true;
@@ -1884,7 +1931,8 @@ void present(const shvi_present_info* info, void*) {
         const auto ms = GetTickCount64();
         const float dt = session.shownMs ? std::min(static_cast<float>(ms - session.shownMs) / 1000.0f, 0.1f) : 0.0f;
         session.shownMs = ms;
-        session.whole = std::clamp(session.whole + (whole ? dt : -dt) / 0.22f, 0.0f, 1.0f);
+        // The whole picture can only come up once P1's is the usual one again.
+        if (!(whole && shownSqueeze[0] > 1.0f)) session.whole = std::clamp(session.whole + (whole ? dt : -dt) / 0.22f, 0.0f, 1.0f);
     }
     Batch batch{static_cast<Vertex*>(slot.mapped)};
     batch.quad({0, 0, 1, 1}, {0, 0, 1, 1}, {store == 1 ? 1.0f : 0.0f, 0, 0, 0}, 4.0f); // The small copy.
@@ -1892,7 +1940,12 @@ void present(const shvi_present_info* info, void*) {
     const float aspect = static_cast<float>(info->width) / static_cast<float>(info->height);
     if ((session.step == Step::Learning || session.step == Step::Leaving || (session.step == Step::Splitting && !session.haveP2)) &&
         session.haveP1) {
-        batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
+        if (session.step == Step::Leaving && shownSqueeze[0] > 1.0f && session.haveP2) {
+            // There is nothing above and below it to fill the window with. Both stay as they are for these few frames.
+            for (int player = 0; player < 2; ++player) batch.picture(player, pane(Layout::Stacked, player), sharpness);
+        } else {
+            batch.picture(0, {{0, 0, 1, 1}, {0, 0, 1, 1}});
+        }
     } else if (session.step == Step::Splitting && session.haveP1) {
         batch.solid({0, 0, 1, 1}, {0, 0, 0, 255});
         // Slides in: P1's picture gives way and P2's follows it.
@@ -1903,7 +1956,7 @@ void present(const shvi_present_info* info, void*) {
             const auto usual = opening(layout, player, opened);
             if (all && layout != Layout::Whole) {
                 // Out of focus and darker around it, instead of black.
-                batch.quad(usual.screen, usual.source, {0.42f, 1, 1, 1}, 6.0f);
+                batch.quad(usual.screen, Batch::squeezed(usual.source, shownSqueeze[0]), {0.42f, 1, 1, 1}, 6.0f);
                 const auto at = towards_whole(usual, session.whole);
                 const float soft = 0.022f * session.whole, dark = 0.55f * session.whole;
                 const auto& s = at.screen;
@@ -1935,7 +1988,11 @@ void present(const shvi_present_info* info, void*) {
                 edges({l.hurt[0] * 0.52f, l.hurt[1] * 0.52f, l.hurt[2] * 0.44f, l.hurt[3] * 0.44f}, 0.34f, 0.55f, 0.02f, 0.02f);
             }
             if (minimap && session.whole <= 0.0f)
-                if (const auto inset = map_inset(layout)) batch.rounded(*inset, aspect, 0.075f);
+                if (auto inset = map_inset(layout)) {
+                    // In the squeezed picture the map can be seen once more, flat, and has to go under this one.
+                    if (shownSqueeze[0] > 1.0f) inset->screen = {inset->source.x, 0.4935f - inset->source.h, inset->source.w, inset->source.h};
+                    batch.rounded(*inset, aspect, 0.075f);
+                }
         }
         // A soft seam between the two instead of a hard line.
         const float seam = 0.014f, line = 0.0022f;
@@ -1978,6 +2035,13 @@ void present(const shvi_present_info* info, void*) {
         constants.since[i] = i == 1 && hold ? 0.0f : way[i].frames;
     }
     constants.dot = dot;
+    constants.squeezed[0] = shownSqueeze[0], constants.squeezed[1] = shownSqueeze[1];
+    {
+        const bool settled = session.step == Step::Splitting && session.haveP2 && layout == Layout::Stacked && now == Status::Live &&
+            GetTickCount64() - session.splitAt > 700 && session.scaledAt && session.present - session.scaledAt <= 6; // It says how each picture was drawn.
+        lens::target[0] = settled && !whole && session.whole <= 0.0f ? coop_lens::kMost : 1.0f;
+        lens::target[1] = settled ? coop_lens::kMost : 1.0f;
+    }
     put_together(g, list, static_cast<UINT>(session.present % kSlots), made, kept, constants); // The set's last frame is over: see the wait above.
     const D3D12_VERTEX_BUFFER_VIEW view{slot.resource->GetGPUVirtualAddress(), static_cast<UINT>(batch.count * sizeof(Vertex)), sizeof(Vertex)};
     list->IASetVertexBuffers(0, 1, &view);
@@ -2222,13 +2286,27 @@ bool NoteCode(Log logger) {
     static std::uint64_t waitUntil = 0;
     // First what counts the frames in there, so that the search through the code knows what to look for.
     if (!counted) {
-        int most = 40;
+        int most = 110;
+        std::uint32_t before = 0;
         counted = !ticks::go_on([&](const ticks::Found& f) {
-            if (f.rva != 0x6CEE308 && f.rva != 0xABCE29C && most-- > 0) notes.look_for({f.rva, f.turns ? coop_study::Use::Reads : coop_study::Use::Turns, f.turns ? 6 : 8});
+            if (!f.turns) notes.counts(f.rva);
+            if (f.rva == 0xABCE29C) notes.counts(0xABCE2A8); // Where the drawing threads' own copy of that one is.
+            // Up to here they went to the log on 23 December. Two in a row 0x150 apart are one list of the same thing.
+            const bool known = f.rva <= 0x77AE490 || f.rva == 0xABCE29C, listed = f.rva - std::exchange(before, f.rva) == 0x150;
+            if (!known && !listed && most-- > 0) notes.look_for({f.rva, f.turns ? coop_study::Use::Reads : coop_study::Use::Turns, f.turns ? 1 : 3});
         });
         return true;
     }
-    if (!std::exchange(started, true)) notes.start(image), waitUntil = GetTickCount64() + 90000;
+    if (!std::exchange(started, true)) {
+        // How much detail something gets, first of all (coop_same.h): the parts that were still missing, and who else asks.
+        for (const auto& s : coop_study::detailSought) notes.look_for(s);
+        notes.start(image), waitUntil = GetTickCount64() + 90000;
+        for (auto p = coop_study::detailWanted.rbegin(); p != coop_study::detailWanted.rend(); ++p) notes.first(*p);
+        same::census = true; // Once, together with the notes.
+        // How the viewport is given its lens, and how the HUD is drawn, with what those call.
+        for (const auto rva : {kApplyViewRva, kPrepareSceneRva}) notes.first({rva, 1});
+        for (const auto rva : {lens::kHudRva, lens::kAspectRva}) notes.first({rva, 0});
+    }
     if (notes) notes.go_on(logger);
     if (notes) return true;
     // Then the ways to the light's store, as soon as they are known, with what those functions call.
@@ -2236,7 +2314,8 @@ bool NoteCode(Log logger) {
     const auto places = past::maker_places();
     if (places.empty() && GetTickCount64() < waitUntil) return followed = false, true;
     int nth = 0;
-    for (const auto rva : places) notes.also({rva, nth++ < 14 ? 1 : 0});
+    for (const auto rva : places)
+        if (rva != 0x24821E3 && rva != 0x2215ECA) notes.also({rva, nth++ < 14 ? 1 : 0}); // Those two are known.
     return !places.empty();
 }
 
@@ -2251,6 +2330,8 @@ bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& lin
 }
 
 void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
+
+void SameDetail(bool on) { same::choose(on && status.load() == Status::Live); }
 
 void SmoothHalves(bool on, bool quick) {
     sharp::quick = quick;
@@ -2275,6 +2356,12 @@ bool WatchNeural(Log out) {
     return neural::attach();
 }
 void OwnNeural(bool on) { neural::wanted = on; }
+void OwnLens(bool on) { lens::wanted = on; }
+bool HasOwnLens() { return lens::working.load() && lens::wanted.load(); }
+void OwnHud(bool on) {
+    if (on) lens::attach_hud();
+    lens::hideHud = on && lens::hudHooked;
+}
 bool HasOwnNeural() { return neural::showing.load(); }
 bool HasFsrThree() { return triple::showing.load(); }
 
@@ -2295,7 +2382,7 @@ coop_screens::Screen GameScreen() {
 }
 
 void SteadyLight(bool on) { steadyWanted = on; }
-void OwnStore(bool on) { storeWanted = on; }
+void OwnStore(bool on, bool apart) { storeWanted = on, farApart = apart; }
 bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
     if (!(loud > 0.0f) || !boom::start()) return false;
     boom::mixer.add(gun, loud, pan);
@@ -2390,6 +2477,7 @@ void Shutdown() {
         Release();
         remove_hooks();
     }
+    lens::detach();
     if (neural::attached) {
         neural::detach();
         wait_for_hooks();
@@ -2407,6 +2495,7 @@ void Shutdown() {
     ticks::detach();
     if (calls::detach()) wait_for_hooks();
     if (far_detail::hookedAt) {
+        same::detach();
         far_detail::detach();
         wait_for_hooks();
     }
