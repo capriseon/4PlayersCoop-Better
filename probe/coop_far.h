@@ -30,7 +30,9 @@ inline Way parse(std::string_view value) {
 inline Way next(Way way) { return static_cast<Way>((static_cast<unsigned>(way) + 1) % static_cast<unsigned>(Way::Count)); }
 
 // Where the answer goes back to. 2: the game's own "what is everything measured from", which the rest of its detail and
-// what it loads go by. 1: works out a distance and compares it with something. 0: anything else.
+// what it loads go by. 1: works out a distance and compares it with something. 0: anything else. 35A38C8 works out a
+// distance as well, but while a frame is being drawn (it goes on in the drawing thread's own list, 7 to 20 ms after the
+// build, as hair does), and then the game's own place is the right one.
 struct Site { std::uint32_t back; std::uint8_t kind; };
 inline constexpr std::uint32_t kGetter = 0x4F2B0E0, kGetterRead = 0x4F2B0E8, kFocusBack = 0x4EC37D9, kFocus = 0x4EC37C0;
 inline constexpr std::array<Site, 306> sites{{
@@ -55,7 +57,7 @@ inline constexpr std::array<Site, 306> sites{{
     {0x28104BF, 0}, {0x28104CC, 0}, {0x28119A2, 1}, {0x28146BD, 0}, {0x28150F0, 0}, {0x28E0516, 0}, {0x294401C, 0}, {0x2B37E09, 0}, {0x2D78993, 1},
     {0x2D93359, 0}, {0x2D93369, 0}, {0x2E22B85, 0}, {0x2F370A3, 0}, {0x2F372C1, 0}, {0x2F37427, 0}, {0x2F37AC6, 0}, {0x2F37CD8, 0}, {0x2F4CEEA, 1},
     {0x30743F8, 1}, {0x318A15D, 0}, {0x31AED3E, 1}, {0x31F75E6, 0}, {0x3230517, 0}, {0x325F33D, 0}, {0x32700E5, 1}, {0x32A8240, 0}, {0x32AAC60, 0},
-    {0x335BAC8, 0}, {0x335E7F2, 1}, {0x336007D, 0}, {0x33638E4, 0}, {0x3387729, 0}, {0x3387879, 0}, {0x35200CD, 1}, {0x359E890, 0}, {0x35A38C8, 1},
+    {0x335BAC8, 0}, {0x335E7F2, 1}, {0x336007D, 0}, {0x33638E4, 0}, {0x3387729, 0}, {0x3387879, 0}, {0x35200CD, 1}, {0x359E890, 0}, {0x35A38C8, 0},
     {0x35B6BFE, 0}, {0x35B6CCE, 0}, {0x35C7604, 0}, {0x35C7635, 0}, {0x36AA6EE, 0}, {0x36E5C84, 0}, {0x36E5DB2, 0}, {0x374C497, 1}, {0x374C669, 1},
     {0x374C680, 1}, {0x3848AA8, 0}, {0x3848E10, 1}, {0x3895B66, 1}, {0x38D94B2, 0}, {0x39F7D5A, 1}, {0x39F80DA, 1}, {0x39FA43A, 1}, {0x39FBFD7, 0},
     {0x3AC5633, 1}, {0x3AD6319, 0}, {0x3ADCA81, 0}, {0x3B66297, 0}, {0x3B667E0, 0}, {0x3B9D7F0, 1}, {0x40F3EAA, 1}, {0x40F3F95, 1}, {0x40F4097, 1},

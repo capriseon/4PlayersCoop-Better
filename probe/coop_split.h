@@ -668,6 +668,8 @@ void OwnPast(bool on);
 // change with every frame. `quick` goes by the newest camera of all, for both.
 // Detail is chosen by the player whose frame is next (coop_far.h).
 void FarDetail(coop_far::Way way);
+// What the game decides once and keeps goes by whoever is closer (coop_same.h). A look at both ways goes to the log first.
+void SameDetail(bool on);
 void SmoothHalves(bool on, bool quick);
 // The same with AMD's FSR 3 frame generation, once for each player. Better at the edges, and one frame later.
 void FsrHalves(bool on);

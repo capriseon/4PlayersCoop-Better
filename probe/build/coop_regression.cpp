@@ -4869,6 +4869,7 @@ int main(int argc, char** argv) {
     test_turns_that_slip();
     test_one_punch();
     test_far_detail();
+    test_same_detail();
     test_bullets_on_body();
     test_ride();
     test_strides();

@@ -6,6 +6,7 @@
 #include "coop_steady_light.h"
 #include "coop_dlss.h"
 #include "coop_far.h"
+#include "coop_same.h"
 #include "coop_scene.h"
 #include "coop_watch.h"
 #include "coop_light.h"
@@ -320,6 +321,10 @@ namespace far_detail {
 void expect(bool p2, const PackedPosition& at);
 void done();
 }
+namespace same { // One detail for both (coop_split_same.inl).
+void frame(const PackedPosition& p1, const PackedPosition& p2);
+void rest();
+}
 namespace ears { // The game's ears (coop_split_ears.inl). `scene.mutex` is held.
 void home(const PackedPosition& mine);
 void rest();
@@ -380,6 +385,7 @@ void on_publish_scene(const EngineCameraInput* input) {
         !alternate.load() || showDecoy.load() || status.load() != Status::Live) {
         if (std::lock_guard lock(scene.mutex); scene.placedFor) restore_scene();
         ears::rest();
+        same::rest();
         nextPublishScene(input);
         return;
     }
@@ -505,6 +511,9 @@ void on_build_frame() {
         if (alternate.load() && !showDecoy.load() && status.load() == Status::Live && usable(now.view) && scene.publishedMs > 0.0) {
             const bool p2Next = (frame + 1) & 1;
             far_detail::expect(p2Next, p2Next ? encode(now.view.position) : scene.p1.pose.position);
+            same::frame(scene.p1.pose.position, encode(now.view.position));
+        } else {
+            same::rest();
         }
         if (!placed || scene.placedFor != frame) return;
         // P1's next update steers by the direction, so that goes back at once.
@@ -705,7 +714,7 @@ struct Gate {
 
 namespace far_detail { void done(); }
 void engage(bool on) {
-    if (!on) far_detail::done();
+    if (!on) far_detail::done(), same::rest();
     if (gate.engaged) InterlockedExchange(reinterpret_cast<volatile LONG*>(gate.engaged), on ? 1 : 0);
 }
 
@@ -1574,6 +1583,7 @@ void copy_frame(Graphics& g, ID3D12GraphicsCommandList* list, ID3D12Resource* ba
 #include "coop_split_quality.inl"
 #include "coop_split_ticks.inl"
 #include "coop_split_far.inl"
+#include "coop_split_same.inl"
 #include "coop_split_calls.inl"
 #include "coop_split_boom.inl"
 #include "coop_split_ears.inl"
@@ -2228,7 +2238,13 @@ bool NoteCode(Log logger) {
         });
         return true;
     }
-    if (!std::exchange(started, true)) notes.start(image), waitUntil = GetTickCount64() + 90000;
+    if (!std::exchange(started, true)) {
+        // How much detail something gets, first of all (coop_same.h): the parts that were still missing, and who else asks.
+        for (const auto& s : coop_study::detailSought) notes.look_for(s);
+        notes.start(image), waitUntil = GetTickCount64() + 90000;
+        for (auto p = coop_study::detailWanted.rbegin(); p != coop_study::detailWanted.rend(); ++p) notes.first(*p);
+        same::census = true; // Once, together with the notes.
+    }
     if (notes) notes.go_on(logger);
     if (notes) return true;
     // Then the ways to the light's store, as soon as they are known, with what those functions call.
@@ -2251,6 +2267,8 @@ bool NextCall(const std::uint32_t* p1, const std::uint32_t* p2, std::string& lin
 }
 
 void FarDetail(coop_far::Way way) { far_detail::choose(status.load() == Status::Live ? way : coop_far::Way::Off); }
+
+void SameDetail(bool on) { same::choose(on && status.load() == Status::Live); }
 
 void SmoothHalves(bool on, bool quick) {
     sharp::quick = quick;
@@ -2407,6 +2425,7 @@ void Shutdown() {
     ticks::detach();
     if (calls::detach()) wait_for_hooks();
     if (far_detail::hookedAt) {
+        same::detach();
         far_detail::detach();
         wait_for_hooks();
     }

@@ -6614,7 +6614,7 @@ void run(void*) {
         std::uint64_t watchAtMs = 0; // When to look for what reads the camera's place.
         bool together = false; // One picture, and both players' controls work P1. For pool, golf and the like.
         std::uint64_t togetherMs = 0;
-        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, neuralTried = false, neuralThere = false, thirdKnown = false, thirdMarked = false;
+        bool moreTried = false, smoothTried = false, smoothKnown = false, fsrTried = false, fsrKnown = false, thirdTried = false, neuralTried = false, neuralThere = false, sameTried = false, thirdKnown = false, thirdMarked = false;
         bool allKnown = false, allSaid = false; // Everything has been through its first time here. Then it starts within seconds.
         coop_tactics::BeforeAfter pace;
         coop_quality::Afford afford;
@@ -7363,7 +7363,7 @@ void run(void*) {
     struct CarSide { coop_driving::CarStudy study; Ref car{}; float said = 0.0f; };
     std::array<CarSide, 2> carSides{};
     bool callsWatched = false;
-    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "21");
+    bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "22");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -7429,7 +7429,7 @@ void run(void*) {
         hasSitDown = has("TASK_START_SCENARIO_IN_PLACE_HASH");
     if (codeNotesDue && lastTrial == "code_notes") {
         codeNotesDue = false;
-        save_coop_setting(coopIni, "code_notes", "21");
+        save_coop_setting(coopIni, "code_notes", "22");
         (void)walkSteps.crashed("call_notes");
         api->log("story_probe: the game closed during the code notes; they will not start again");
     }
@@ -8321,6 +8321,7 @@ void run(void*) {
                         split.fsrTried |= index == coop_tactics::at(Extra::Fsr);
                         split.thirdTried |= index == coop_tactics::at(Extra::Third);
                         split.neuralTried |= index == coop_tactics::at(Extra::OwnNeural);
+                        split.sameTried |= index == coop_tactics::at(Extra::SameDetail);
                         split.lightTried |= index == coop_tactics::at(Extra::OwnLight);
                         split.shadowsTried |= index == coop_tactics::at(Extra::OwnShadows);
                         if (index == coop_tactics::at(Extra::Hostages) || index == coop_tactics::at(Extra::Bodies)) crew.let_go(holdups, {}, true);
@@ -10007,6 +10008,8 @@ void run(void*) {
                 coop_split::FsrThree(split.thirdTried && extra(Extra::Third));
                 if (split.sharp && split.neuralThere) turn_on(split.neuralTried, Extra::OwnNeural, 9);
                 coop_split::OwnNeural(split.neuralTried && extra(Extra::OwnNeural));
+                if (split.worldTried) turn_on(split.sameTried, Extra::SameDetail, 13);
+                coop_split::SameDetail(split.sameTried && extra(Extra::SameDetail));
                 coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth) && !coop_split::HasFsrHalves(), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {
@@ -10116,7 +10119,7 @@ void run(void*) {
         }
         // Stays through the map and menus: loading everything again each time would show.
         if (split.mode == coop_split::Mode::Off || clones.empty()) coop_split::MoreDetail(false);
-        if (!split.running) coop_split::FarDetail(coop_far::Way::Off), coop_split::SmoothHalves(false, false), coop_split::FsrHalves(false);
+        if (!split.running) coop_split::FarDetail(coop_far::Way::Off), coop_split::SameDetail(false), coop_split::SmoothHalves(false, false), coop_split::FsrHalves(false);
         const bool useDynamicCamera = cameraView == coop_phone::CameraView::Aerial && !phone.pause && !wantSplit && !split.together;
         if (coopCam.active && !useDynamicCamera) {
             coopCam.disable();
@@ -10901,7 +10904,7 @@ void run(void*) {
             if (codeNotes && tNow % 4 == 0) {
                 codeNotes = coop_split::NoteCode([](const char* line) { shvi::api()->log(line); });
                 // Only now: a session that ends halfway leaves nothing to go by.
-                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "21");
+                if (!codeNotes) save_coop_setting(coopIni, "code_notes", "22");
             }
             // The same for their cars: whoever sits at the wheel.
             for (std::size_t who = 0; who < 2; ++who) {
