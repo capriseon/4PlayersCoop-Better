@@ -636,7 +636,7 @@ int ObjectsNear(Point3 at, float from, float to, std::uint64_t* refs, int most);
 void OwnLighting(bool on);
 // But not while each player has his own last frame to go on from (coop_steady_light.h).
 void SteadyLight(bool on);
-void OwnStore(bool on); // While they are apart: the bounced light is kept for each of them.
+void OwnStore(bool on, bool apart); // The bounced light is kept for each of them. `apart` is only for the log.
 // The part of a gunshot that the game leaves out for P2 (coop_boom.h). False where no sound can be opened.
 bool GunPunch(coop_feel::Gun gun, float loud, float pan);
 // The whole of a shot near P2, for when P1 is too far away for the game to play it (coop_ears.h).

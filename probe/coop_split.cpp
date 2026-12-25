@@ -4,6 +4,7 @@
 #include "coop_split.h"
 #include "coop_things.h"
 #include "coop_steady_light.h"
+#include "coop_turns.h"
 #include "coop_dlss.h"
 #include "coop_far.h"
 #include "coop_same.h"
@@ -101,7 +102,8 @@ ID3D12Resource* without_words(std::size_t player); // What FSR was given for it.
 void rest(Graphics& g);
 void stop();
 }
-namespace past { extern std::atomic<bool> ownCamera; extern std::atomic<int> cameraTrust; void camera_failed(); }
+namespace past { extern std::atomic<bool> ownCamera, storeOwn; extern std::atomic<int> cameraTrust; void camera_failed(); }
+namespace neural { long long room(ID3D12GraphicsCommandList* list); extern std::atomic<int> lit; }
 void drop_engine_hooks();
 
 void fail(const char* why) {
@@ -1534,37 +1536,31 @@ void begin_step(Session::Step step) {
 }
 
 // Whether the light starts afresh or goes on (coop_steady_light.h). Only touched where pictures are shown.
-coop_light_choice::Steady<std::tuple_size_v<Thumb>> steadyLight;
-// The same question for the bounced light's store (coop_past.h): each player's own, or the one that both write in turns.
-// It only matters while they are apart. "Afresh" means shared here.
-coop_light_choice::Steady<std::tuple_size_v<Thumb>> ownStore;
-std::atomic<bool> storeKept{false}; // What past::storeOwn says.
-std::atomic<bool> storeWanted{false}; // Apart, and not switched off.
+coop_light_choice::Steady steadyLight;
+std::atomic<bool> storeWanted{false}; // The bounced light's store (coop_past.h) for each player. Never by itself: only as picked.
+std::atomic<bool> farApart{false};    // For the count below.
 std::atomic<bool> lightAfresh{false}, lightShouldBeAfresh{true}, steadyWanted{true};
+std::atomic<int> neuralNow{0};        // What neural::lit was for the latest picture.
+// Which way a picture was made: 1 light starts afresh, 2 a store for each, 4 the players are apart, 8 lit by DLSS 5 with one
+// memory for both, 16 or with one for each.
+coop_light_choice::Flicker<std::tuple_size_v<Thumb>, 32> flicker;
 void judge_light(int player, const Thumb& thumb) {
     static std::array<coop_dlss::Eye, 2> eyes{};
-    static bool said = false;
+    static std::array<int, 32> told{};
+    static int lines = 0;
     bool still = false;
     if (const auto now = sharp::newest_eye(player)) {
         auto& last = eyes[static_cast<std::size_t>(player)];
         still = now->distance_to(last) < 0.01 && now->facing(last) > 0.99999987;
         last = *now;
     }
-    steadyLight.sample(player, thumb, still, lightAfresh.load());
-    if (storeWanted.load() && !steadyLight.testing()) {
-        static bool told = false;
-        ownStore.sample(player, thumb, still, !storeKept.load());
-        if (!told && ownStore.known()) {
-            told = true;
-            log("split screen: bounced light while apart flickers %.2f with a store for each player (%d pictures) and %.2f with one for both (%d): %s", ownStore.flicker(false), ownStore.count(false),
-                ownStore.flicker(true), ownStore.count(true), ownStore.worse() ? "one for both from now on" : "one for each");
-        }
-    }
-    if (!said && steadyLight.known()) {
-        said = true;
-        log("split screen: light while a camera stands still flickers %.2f when it goes on from the player's own last frame (%d pictures) and %.2f when it starts afresh (%d): %s", steadyLight.flicker(false),
-            steadyLight.count(false), steadyLight.flicker(true), steadyLight.count(true), steadyLight.worse() ? "it starts afresh from now on" : "it goes on");
-    }
+    const std::size_t way = (lightAfresh.load() ? 1u : 0u) | (past::storeOwn.load() ? 2u : 0u) | (farApart.load() ? 4u : 0u) | (static_cast<unsigned>(neuralNow.load()) * 8u);
+    flicker.sample(player, thumb, still, way);
+    const int count = flicker.count(way, 0) + flicker.count(way, 1);
+    if (count < (told[way] ? told[way] * 4 : 60) || lines >= 24) return;
+    told[way] = count, ++lines;
+    log("split screen: light while a camera stands still, %s, %s, %s, players %s: P1's half flickers %.2f (%d pictures), P2's %.2f (%d)", way & 1 ? "afresh in every frame" : "going on from his own last frame",
+        way & 2 ? "a bounced light store for each" : "one bounced light store", way & 8 ? "DLSS 5 with one memory for both" : way & 16 ? "DLSS 5 with a memory for each" : "no DLSS 5", way & 4 ? "apart" : "together", flicker.of(way, 0), flicker.count(way, 0), flicker.of(way, 1), flicker.count(way, 1));
 }
 
 void read_thumbs(Graphics& g) {
@@ -1905,13 +1901,23 @@ void present(const shvi_present_info* info, void*) {
     const bool three = triple::begin(g, *info, both && fsr::wanted.load() && fsr::ready.load());
     if (eye >= 0) triple::have[static_cast<std::size_t>(eye)] = false;
     auto* const between = both && eye >= 0 && !held ? fsr::frame(g, list, eye, three) : nullptr;
-    if (!nothingNew) steadyLight.frame(session.step == Step::Splitting && past::handed);
+    if (!nothingNew) neuralNow = neural::lit.exchange(0);
+    if (session.step != Step::Splitting) steadyLight.rest();
+    else if (!nothingNew) steadyLight.frame(past::handed);
     lightShouldBeAfresh = !steadyWanted.load() || steadyLight.afresh();
     if (!nothingNew) {
-        ownStore.frame(session.step == Step::Splitting && past::handed && storeWanted.load());
-        const bool own = storeWanted.load() && !ownStore.afresh();
+        // All of it or nothing: 30 MB, twice.
         static int said = 0;
-        storeKept = own;
+        static bool refused = false;
+        if (!storeWanted.load()) refused = false;
+        bool own = storeWanted.load() && !refused;
+        if (own && !past::storeOwn.load()) {
+            const auto left = neural::room(list);
+            if (left >= 0 && left < 250) {
+                own = false, refused = true;
+                log("split screen: no bounced light for each, only %lld MB of video memory are free", left);
+            }
+        }
         if (past::storeOwn.exchange(own) != own && said++ < 12) log("split screen: the bounced light is %s", own ? "kept for each player" : "one for both");
     }
     if (eye == 0) session.haveP1 = true;
@@ -2280,9 +2286,14 @@ bool NoteCode(Log logger) {
     static std::uint64_t waitUntil = 0;
     // First what counts the frames in there, so that the search through the code knows what to look for.
     if (!counted) {
-        int most = 40;
+        int most = 110;
+        std::uint32_t before = 0;
         counted = !ticks::go_on([&](const ticks::Found& f) {
-            if (f.rva != 0x6CEE308 && f.rva != 0xABCE29C && most-- > 0) notes.look_for({f.rva, f.turns ? coop_study::Use::Reads : coop_study::Use::Turns, f.turns ? 6 : 8});
+            if (!f.turns) notes.counts(f.rva);
+            if (f.rva == 0xABCE29C) notes.counts(0xABCE2A8); // Where the drawing threads' own copy of that one is.
+            // Up to here they went to the log on 23 December. Two in a row 0x150 apart are one list of the same thing.
+            const bool known = f.rva <= 0x77AE490 || f.rva == 0xABCE29C, listed = f.rva - std::exchange(before, f.rva) == 0x150;
+            if (!known && !listed && most-- > 0) notes.look_for({f.rva, f.turns ? coop_study::Use::Reads : coop_study::Use::Turns, f.turns ? 1 : 3});
         });
         return true;
     }
@@ -2303,7 +2314,8 @@ bool NoteCode(Log logger) {
     const auto places = past::maker_places();
     if (places.empty() && GetTickCount64() < waitUntil) return followed = false, true;
     int nth = 0;
-    for (const auto rva : places) notes.also({rva, nth++ < 14 ? 1 : 0});
+    for (const auto rva : places)
+        if (rva != 0x24821E3 && rva != 0x2215ECA) notes.also({rva, nth++ < 14 ? 1 : 0}); // Those two are known.
     return !places.empty();
 }
 
@@ -2370,7 +2382,7 @@ coop_screens::Screen GameScreen() {
 }
 
 void SteadyLight(bool on) { steadyWanted = on; }
-void OwnStore(bool on) { storeWanted = on; }
+void OwnStore(bool on, bool apart) { storeWanted = on, farApart = apart; }
 bool GunPunch(coop_feel::Gun gun, float loud, float pan) {
     if (!(loud > 0.0f) || !boom::start()) return false;
     boom::mixer.add(gun, loud, pan);

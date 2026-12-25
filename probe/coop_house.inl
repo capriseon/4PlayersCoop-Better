@@ -6,7 +6,7 @@ class FirstSteps {
 public:
     // What came through here is not tried like something new in every session: each trial holds up the next for eight
     // seconds, and a shot in the leg did nothing meanwhile. Another build starts over.
-    static constexpr const char* kWorks = "works in 22";
+    static constexpr const char* kWorks = "works in 24";
     void load(const std::filesystem::path& ini, std::initializer_list<const char*> names) {
         ini_ = ini;
         for (const auto* name : names) parts_.push_back({name, coop_setting_is(ini, name, "off"), coop_setting_is(ini, name, kWorks), coop_setting_is(ini, name, kWorks)});

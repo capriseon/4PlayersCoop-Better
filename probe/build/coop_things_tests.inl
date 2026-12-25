@@ -83,45 +83,106 @@ void test_things() {
 }
 
 void test_steady_light() {
-    using Light = coop_light_choice::Steady<576>;
-    // `noise` for the two ways; the light only builds up while the player's own frames come back.
-    const auto play = [](Light& light, int frames, float going, float afresh, bool handed, bool still, int& changes) {
-        static std::uint32_t seed = 5;
-        bool now = light.afresh();
+    using coop_light_choice::Steady;
+    Steady light;
+    int changes = 0;
+    bool now = light.afresh();
+    const auto play = [&](int frames, bool handed) {
         for (int i = 0; i < frames; ++i) {
             light.frame(handed);
-            Light::Small picture;
-            for (std::size_t k = 0; k < picture.size(); ++k) {
-                seed = seed * 1664525u + 1013904223u;
-                const float noise = (static_cast<float>(seed >> 8) / 16777216.0f - 0.5f) * 2.0f * (now ? afresh : going);
-                picture[k] = static_cast<std::uint8_t>(std::clamp(90.0f + noise, 0.0f, 255.0f));
-            }
-            light.sample(i & 1, picture, still, now);
             if (light.afresh() != now) now = !now, ++changes;
         }
     };
-    int changes = 0;
-    Light good;
-    expect(good.afresh(), "Until own frames come back the light starts afresh.");
-    play(good, 30, 1.0f, 12.0f, true, true, changes);
-    expect(good.afresh(), "And until they have for a while.");
-    play(good, 900, 1.0f, 12.0f, true, true, changes);
-    expect(!good.afresh() && good.known() && !good.worse() && changes <= 3, "Then it goes on, is compared once, and stays with what flickers less.");
-    expect(good.flicker(false) < 3.0 && good.flicker(true) > 10.0, "The numbers say how much.");
-    good.frame(false);
-    expect(!good.afresh(), "One frame without is no reason to throw the light away.");
-    for (int i = 0; i < 4; ++i) good.frame(false);
-    expect(good.afresh(), "When own frames really stop coming it starts afresh.");
-    int again = 0;
-    while (good.afresh() && again < 60) good.frame(true), ++again;
-    expect(again <= 8, "And it goes on soon once they are back, now that it is known to work.");
-    changes = 0;
-    Light bad;
-    play(bad, 1500, 14.0f, 6.0f, true, true, changes);
-    expect(bad.afresh() && bad.worse() && changes <= 5, "If going on flickers more, it starts afresh for good.");
-    Light busy;
-    play(busy, 1500, 1.0f, 12.0f, true, false, changes = 0);
-    expect(!busy.afresh() && !busy.known() && changes == 1, "While everybody moves nothing is tried out.");
+    expect(light.afresh(), "Until own frames come back the light starts afresh.");
+    play(10, true), play(5, false), play(Steady::kHanding - 1, true);
+    expect(light.afresh() && !changes, "And until they have for a while.");
+    play(3000, true);
+    expect(!light.afresh() && changes == 1, "Then it goes on, and nothing else is tried out in plain view.");
+    for (int i = 0; i < 40; ++i) play(Steady::kPatience, false), play(1, true);
+    expect(!light.afresh() && changes == 1, "Own frames that are missing now and then change nothing.");
+    play(Steady::kPatience + 1, false);
+    expect(light.afresh() && changes == 2, "When they really stop coming it starts afresh.");
+    play(Steady::kAgain, true);
+    expect(!light.afresh() && changes == 3, "And it goes on soon once they are back, now that it is known to work.");
+    light.rest();
+    expect(light.afresh(), "The next split has to find them first.");
+    light = {};
+    play(40, true), play(Steady::kSpare + 1, false);
+    expect(light.afresh(), "Before it has proven itself it gives up sooner.");
+
+    // Flicker is counted for each way and each player, and only while the camera stands still.
+    coop_light_choice::Flicker<576, 4> flicker;
+    std::uint32_t seed = 5;
+    const auto show = [&](int frames, std::size_t way, float noise1, float noise2, bool still) {
+        for (int i = 0; i < frames; ++i) {
+            decltype(flicker)::Small picture;
+            for (auto& dot : picture) {
+                seed = seed * 1664525u + 1013904223u;
+                dot = static_cast<std::uint8_t>(90.0f + (static_cast<float>(seed >> 8) / 16777216.0f - 0.5f) * 2.0f * (i & 1 ? noise2 : noise1));
+            }
+            flicker.sample(i & 1, picture, still, way);
+        }
+    };
+    show(400, 0, 1.0f, 12.0f, false);
+    expect(!flicker.count(0, 0) && !flicker.count(0, 1), "While everybody moves nothing is counted.");
+    show(400, 0, 1.0f, 12.0f, true), show(2 * flicker.kSettle, 1, 6.0f, 6.0f, true);
+    expect(flicker.count(0, 0) > 150 && !flicker.count(1, 0) && !flicker.count(1, 1), "Nor right after a change.");
+    show(100, 1, 6.0f, 6.0f, true);
+    expect(flicker.of(0, 0) < 3.0 && flicker.of(0, 1) > 10.0 && flicker.of(1, 0) > 4.0 && flicker.of(1, 0) < 10.0, "One player's flicker is not the other's.");
+}
+
+// The number by which the shaders choose the pixels of a frame.
+void test_frame_numbers() {
+    // Why it matters: which of four pixels far shadows are worked out for, as in VODKA's CS_RTDistantShadowTrace32_Tiled.
+    const auto pixels = [](int first, int step) {
+        unsigned seen = 0;
+        for (int i = 0, n = first; i < 64; ++i, n += step) seen |= 1u << ((n & 1) | (((n + 1) >> 1) & 1) << 1);
+        return seen;
+    };
+    expect(pixels(0, 1) == 15 && pixels(0, 2) != 15 && pixels(1, 2) != 15 && (pixels(0, 2) | pixels(1, 2)) == 15, "In turns each player only ever gets two of the four pixels.");
+    expect(pixels(0, 3) == 15 && pixels(1, 3) == 15, "Three on for every one of his would give him all of them.");
+
+    coop_turns::Places places;
+    for (int i = 0; i < 600; ++i) places.note(i & 1, static_cast<float>(i % 8) / 8.0f - 0.5f, static_cast<float>(i % 3) / 3.0f - 0.5f);
+    expect(places.count(0) == 12 && places.count(1) == 12 && places.common() == 0, "Eight places in turns: each gets half of them.");
+    places = {};
+    for (int i = 0; i < 600; ++i) places.note(i & 1, static_cast<float>(i % 23) / 23.0f - 0.5f, 0.0f);
+    expect(places.count(0) == 23 && places.common() == 23, "With 23 both get all.");
+
+    coop_turns::Search search;
+    std::vector<std::uint8_t> memory(1u << 20);
+    std::vector<std::uint32_t> counters{50000, 7, 90000, 50001, 123456};
+    std::uint32_t seed = 9;
+    for (int round = 0; round < coop_turns::Search::kRounds; ++round) {
+        for (std::size_t i = 0; i + 4 <= memory.size(); i += 4) seed = seed * 1664525u + 1013904223u, std::memcpy(&memory[i], &(seed), 4);
+        const auto put = [&](std::size_t block, std::uint32_t offset, std::uint32_t value) { std::memcpy(&memory[block * 256 + offset], &value, 4); };
+        put(100 + static_cast<std::size_t>(round) * 8, 1520, counters[2] - 2); // Somewhere else each time, and two frames old.
+        put(700, 40, 50000);                                                   // Was right once.
+        put(900 + static_cast<std::size_t>(round) * 8, 1524, counters[4]);     // The wrong place.
+        if (round != 3) put(1500, 220, counters[0]);
+        search.round(counters);
+        search.look(0x50000000, memory.data(), memory.size() / 2);
+        search.look(0x50000000 + memory.size() / 2, memory.data() + memory.size() / 2, memory.size() / 2);
+        for (auto& c : counters) c += 12;
+    }
+    const auto hits = search.done();
+    expect(hits.size() == 2 && hits[0].counter == 2 && hits[0].offset == 0 && hits[0].rounds == 6 && hits[0].around[8] == counters[2] - 14 && hits[0].at == 0x50000000ull + (100 + 40) * 256 + 1520, "The counter in the shaders' block is found, wherever the block is.");
+    expect(hits[1].counter == 0 && hits[1].offset == 1 && hits[1].rounds == 5, "Also when it was missed once.");
+    expect(search.apart(3, 0) == 1 && search.apart(2, 0) == 9, "And who else it could be.");
+
+    // Histories that are told of one level at a time.
+    coop_past::Finder finder;
+    const coop_past::Shape probes{2048, 88, 1, 4, 42, 0};
+    expect(coop_past::screen_probes(probes) && coop_past::screen_probes({2048, 256, 1, 1, 54, 0}) && !coop_past::screen_probes({2048, 512, 1, 1, 42, 0}) && !coop_past::light_store({2048, 256, 1, 4, 42, 0}), "The screen's own little maps are told from the world's.");
+    static const int one = 0, two = 0, three = 0;
+    for (int frame = 0; frame < 40; ++frame) {
+        const void* mine = frame & 1 ? static_cast<const void*>(&two) : &one;
+        for (std::uint32_t level = 0; level < 4; ++level) finder.note(mine, probes, 3, true, false, 1, 1u << level), finder.note(mine, probes, 1, false, false, 3, 1u << level);
+        finder.note(&three, {1120, 624, 1, 2, 26, 0}, 3, true, false, 1, 1), finder.note(&three, {1120, 624, 1, 2, 26, 0}, 1, false, false, 3, 2);
+        finder.end(frame & 1);
+        finder.begin();
+    }
+    expect(finder.pairs() == 1 && finder.steady() == 0, "All levels left the same way: it counts. Left differently: it does not.");
 }
 
 void test_side_by_side() {
