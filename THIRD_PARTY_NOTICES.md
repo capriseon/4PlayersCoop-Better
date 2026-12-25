@@ -26,6 +26,10 @@ The registry packages omit the repository-level MIT texts. The notices below com
 - **Dear ImGui 1.93.0**, copyright © 2014–2026 Omar Cornut, under MIT. See the [license text](licenses/Dear-ImGui-MIT.txt) and [embedded stb notices](licenses/Dear-ImGui-stb-NOTICES.txt). Its default fonts include [ProggyClean](licenses/ProggyClean-MIT.txt) and [ProggyForever](licenses/ProggyForever-MIT.txt), both under MIT. See [Dear ImGui's upstream font credits](https://github.com/ocornut/imgui/blob/c1aaac65e896a45f81f47a4d68f9959e0f86c859/docs/FONTS.md#creditslicenses-for-fonts-included-in-repository).
 - **Zycore 1.5.2 and Zydis 4.1.1**, Florian Bernd and Joel Höner, under MIT. These are dependencies of upstream NativeDB tools. See the [Zycore license](licenses/Zycore-MIT.txt) and [Zydis license](licenses/Zydis-MIT.txt).
 
+## VI-Ultrawide
+
+- **VI-Ultrawide**, copyright © 2026 PicaroDL, under MIT. Split screen uses the places in the game that it documents for the picture's shape and the HUD (`probe/coop_split_lens.inl`). See the [license](licenses/VI-Ultrawide-MIT.txt).
+
 ## NativeDB data
 
 `runtime/shvi/natives/1794606036.json` contains **GTA VI NativeDB from ScriptHook VI**, licensed under **CC BY 4.0** for the rights held by its contributors. It is an unmodified copy of `native_table_full.json` from ScriptHook VI `78032d49a1e67941f370962707bb324670f82ca1` shipped under its runtime filename. See the [license](licenses/NativeDB-CC-BY-4.0.txt) and the [upstream notes on attribution and data provenance](licenses/NativeDB-README.md).
