@@ -1,0 +1,76 @@
+commit f536f364c8faaf978c90bd997a288f8d6a9786fd on tests
+== bfar
+ALL OK
+PASSED
+== bsame
+ALL OK
+PASSED
+== bsm
+ALL OK
+PASSED
+== bst
+ALL OK
+PASSED
+== bst0
+ALL OK
+PASSED
+== bstl
+ALL OK
+ALL OK
+ALL OK
+ALL OK
+ALL OK
+ALL OK
+ALL OK
+ALL OK
+PASSED
+== bstpast
+ALL OK
+PASSED
+== bstw
+ok   off: nobody is told anything
+ALL OK
+PASSED
+== btick
+ALL OK
+PASSED
+== mod
+log: story_probe: Infinite Ammo OFF
+script loop alive after 50 waits, 50 native calls
+exit 0
+PASSED
+== sims1
+3: ALL OK 
+4: ALL OK 
+5: ALL OK 
+6: ALL OK 
+7: ALL OK 
+8: ALL OK 
+9: ALL OK 
+a: ALL OK 
+b: ALL OK 
+c: ALL OK 
+d: ALL OK 
+PASSED
+== sims2
+g: ALL OK 
+h: ALL OK 
+k: ALL OK 
+n: ALL OK 
+t: ALL OK 
+w: ALL OK 
+y: ALL OK 
+f: ALL OK 
+z: ALL OK 
+u: ALL OK 
+j: ALL OK 
+PASSED
+== unit
+P1 moves: off the mark 150 ms, running after 325 ms (3), stands after 300 ms and 0.49 m (3), runs 2.72 m/s, at most 3.00, sprints 0.00, at most 0.00, turns 0 deg/s, at most 0
+P1 aims and shoots: aiming after 200 ms (1), walks 0.00 m/s meanwhile, first shot 50 ms after the trigger (1), 333 ms from shot to shot (3), reloads for 0 ms (0)
+All co-op regression checks passed.
+exit 0
+PASSED
+== walk
+ALL OK
+PASSED
