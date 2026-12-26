@@ -138,12 +138,12 @@ public:
             lines_.pop_front();
         }
         if (!lines_.empty()) return;
-        if (searchAt_ < searchEnd_) return search();
-        if (waiting_.empty()) return;
+        // What is known by its place comes before the long search: a session of three minutes left nothing at all.
+        if (waiting_.empty()) return searchAt_ < searchEnd_ ? search() : void();
         const auto piece = waiting_.front();
         waiting_.pop_front();
         note(piece);
-        if (waiting_.empty()) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
+        if (waiting_.empty() && searchAt_ >= searchEnd_) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
     }
 
 private:
@@ -261,7 +261,7 @@ private:
         }
         for (const auto& p : before) waiting_.push_back(p);
         wait_for_wanted();
-        if (waiting_.empty()) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
+        if (waiting_.empty() && searchAt_ >= searchEnd_) lines_.push_back("code notes: done, " + std::to_string(bytes_) + " bytes");
     }
     void note(const Piece& piece) {
         if (bytes_ >= kMostBytes || image_ + piece.rva >= end_) return;

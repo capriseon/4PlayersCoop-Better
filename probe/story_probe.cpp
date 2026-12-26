@@ -7365,6 +7365,7 @@ void run(void*) {
     std::array<CarSide, 2> carSides{};
     bool callsWatched = false;
     bool codeNotesDue = !coop_setting_is(coopIni, "code_notes", "25");
+    bool detailKnown = coop_setting_is(coopIni, "more_detail_known", "1");
     struct DoorStudy { // What a player does at a door, for the log.
         coop_study::ActionWatch usual, atDoor;
         std::uint64_t probeMs = 0, restMs = 0;
@@ -10016,6 +10017,8 @@ void run(void*) {
                 coop_split::SameDetail(split.sameTried && extra(Extra::SameDetail));
                 coop_split::SmoothHalves(split.sharp && split.smoothTried && extra(Extra::Smooth) && !coop_split::HasFsrHalves(), false);
                 const bool wantsMore = split.moreTried && extra(Extra::MoreDetail);
+                if (detailKnown) split.afford.know();
+                else if (split.afford.known()) detailKnown = true, save_coop_setting(coopIni, "more_detail_known", "1");
                 split.afford.update(wantsMore, coop_split::HasMoreDetail(), dt, [&](const char* what, float was, float now) {
                     char line[160];
                     std::snprintf(line, sizeof(line), "story_probe: more detail %s: %.1f frames per second, %.1f before", what, now, was);

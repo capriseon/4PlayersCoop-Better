@@ -30,6 +30,7 @@ Keyboard and mouse controls for P2–P4, and controller aiming for P1. Controlle
 - Split screen: characters keep their detail when the two players are far apart (test).
 - Split screen: the same detail for both (test). People, cars and things keep the level that suits whoever is closer, instead of changing with every picture.
 - P2 parries with Space right before a hit, and shoots people right in front of him or looking out over cover.
+- Split screen: sharper halves go by the lens each picture was built with, and Ray Reconstruction is told of it.
 - Split screen: people only one of the two players sees keep their full animation, and how far the game says they moved is measured and put right for the sharper picture.
 - Split screen: each half is drawn with the whole picture instead of the middle of it, for twice the detail (test). Uses the places [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) (MIT) found.
 - Split screen: P1's HUD stays out of P2's half (test).

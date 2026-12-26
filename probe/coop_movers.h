@@ -24,7 +24,7 @@ inline constexpr std::size_t kMost = 12;
 // How many frames' way the game's own number is: 0, 1 or 2.
 class Reach {
 public:
-    static constexpr int kEnough = 60, kBuckets = 44;
+    static constexpr int kEnough = 40, kBuckets = 44;
     static constexpr float kLow = -0.5f, kStep = 0.1f;
 
     // `both`: it was in the other player's picture of the frame before as well. `ways`: what was measured, in frames.

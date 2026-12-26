@@ -26,6 +26,7 @@ struct Map {
     Fn slot(int index) const { return reinterpret_cast<Fn>((*static_cast<void***>(object))[index]); }
     void set(const char* name, float value) const { slot<void (*)(void*, const char*, float)>(6)(object, name, value); }
     void set(const char* name, int value) const { slot<void (*)(void*, const char*, int)>(3)(object, name, value); }
+    void set(const char* name, const void* value) const { slot<void (*)(void*, const char*, const void*)>(0)(object, name, value); }
     void set(const char* name, ID3D12Resource* value) const {
         slot<void (*)(void*, const char*, ID3D12Resource*)>(1)(object, name, value);
     }
@@ -444,23 +445,29 @@ void take_answers(UINT set) {
     auto& about = toldAbout[set];
     const int count = std::exchange(about.count, 0);
     if (!count || !moverAnswers.mapped) return;
-    static int noted = 0, lines = 0;
+    static int noted = 0, lines = 0, looked = 0, asked = 0, away = 0, hidden = 0, slow = 0;
+    ++looked;
     for (int i = 0; i < count; ++i) {
         float f[4];
         std::memcpy(f, static_cast<const std::uint8_t*>(moverAnswers.mapped) + set * kToldStride + i * 16, sizeof(f));
-        if (f[3] != 1.0f || !(f[1] >= 8.0f) || !(f[2] > 1.5f)) continue;
+        if (f[3] != 1.0f) continue;
+        ++asked;
+        if (!(f[2] > 0.0f)) { ++away; continue; }
+        if (!(f[2] > 1.2f)) { ++slow; continue; }
+        if (!(f[1] >= 8.0f)) { ++hidden; continue; }
         reach.note(about.person[static_cast<std::size_t>(i)], about.both[static_cast<std::size_t>(i)], f[0]);
         ++noted;
     }
-    if (noted < (lines ? 1500 : 300) || lines >= 20) return;
-    noted = 0, ++lines;
+    if (looked < (lines < 6 ? 400 : 3000) || lines >= 24) return;
+    ++lines;
     const auto part = [](bool person, bool both) { return std::pair{reach.middle(person, both), reach.count(person, both)}; };
     const auto [a, an] = part(true, true);
     const auto [b, bn] = part(true, false);
     const auto [c, cn] = part(false, true);
     const auto [d, dn] = part(false, false);
-    log("split screen: how far the picture says things came, in frames: people both see %.2f (%d), people only he sees %.2f (%d), cars both see %.2f (%d), cars only he sees %.2f (%d); taken for %.0f %.0f %.0f %.0f",
-        a, an, b, bn, c, cn, d, dn, reach.frames(true, true), reach.frames(true, false), reach.frames(false, true), reach.frames(false, false));
+    log("split screen: how far the picture says things came, in frames: people both see %.2f (%d), people only he sees %.2f (%d), cars both see %.2f (%d), cars only he sees %.2f (%d); taken for %.0f %.0f %.0f %.0f. Of %d in %d pictures %d were behind him, %d too slow to tell, %d hidden, %d used",
+        a, an, b, bn, c, cn, d, dn, reach.frames(true, true), reach.frames(true, false), reach.frames(false, true), reach.frames(false, false), asked, looked, away, slow, hidden, noted);
+    noted = looked = asked = away = hidden = slow = 0;
 }
 
 // `from`: the camera the game measured from. `before`: the one the frame just before was drawn with.
@@ -634,25 +641,43 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
         Camera camera{};
         if (read_camera(which, camera)) eyes[which ? 0 : 2] = Eye::from(camera);
     }
-    if (const void *matrix = nullptr, *lens = nullptr;
-        asked.denoise && (eyes[0] || eyes[2]) && map.get("WorldToViewMatrix", matrix) && map.get("ViewToClipMatrix", lens)) {
-        float view[4][4], clip[4][4];
+    const void *matrix = nullptr, *toldLens = nullptr;
+    static float clip[4][4]; // sharpMutex is held.
+    if (asked.denoise && (eyes[0] || eyes[2]) && map.get("WorldToViewMatrix", matrix) && map.get("ViewToClipMatrix", toldLens)) {
+        float view[4][4];
         std::memcpy(view, matrix, sizeof(view));
-        std::memcpy(clip, lens, sizeof(clip));
+        std::memcpy(clip, toldLens, sizeof(clip));
         eyes[1] = eye_of(view, clip, eyes[0] ? *eyes[0] : *eyes[2]);
-        if (const auto& noted = eyes[0]; eyes[1] && noted && noted->distance_to(*eyes[1]) < 0.01 && noted->facing(*eyes[1]) > 0.9999)
-            lens::light_sees(noted->sx, noted->sy, clip[0][0], clip[1][1]);
     }
     Teller::Seen seen;
     for (std::size_t i = 0; i < eyes.size(); ++i)
         if (eyes[i]) seen[i] = views.is_p2(*eyes[i]);
     std::optional<Eye> eye;
     int player = 0;
+    std::optional<std::uint64_t> which;
+    bool mend = false; // Ray Reconstruction was told of the usual lens, and this picture has the other one.
     if (const auto from = teller.choose(seen)) {
         eye = eyes[*from];
         player = *seen[*from] ? 1 : 0;
         ++counts.from[*from];
-        lens::drawn = coop_lens::measured(eye->sx, eye->sy, lens::plainAspect.load());
+        which = cameras.find(player, *eye);
+        // One that is not recognised had most likely what his latest one has.
+        const auto latest = camerasTo.load();
+        const auto as = which ? *which : latest && static_cast<int>(latest & 1) != player ? latest - 1 : latest;
+        const auto squeeze = lens::squeeze_of(as);
+        const float shape = lens::plainAspect.load();
+        if (const auto* noted = cameras.at(as, player); noted && squeeze && shape > 0.0f && *from == 1) {
+            // The place is right in there and the lens is not. What was built says which it had.
+            eye->sy = noted->sy * *squeeze;
+            eye->sx = noted->sy / shape;
+        }
+        if (*from != 1 || squeeze) lens::drawn = coop_lens::measured(eye->sx, eye->sy, shape);
+        mend = toldLens && lens::drawn.load() > 1.03f;
+        if (mend) {
+            static bool said = false;
+            if (!std::exchange(said, true)) log("split screen: Ray Reconstruction was told of a lens of %.3f by %.3f, the picture has %.3f by %.3f, put right", clip[0][0], clip[1][1], eye->sx, eye->sy);
+            clip[0][0] = static_cast<float>(eye->sx), clip[1][1] = static_cast<float>(eye->sy);
+        }
     }
     if (!eye || !views.any()) {
         ++counts.unknown;
@@ -693,7 +718,6 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     resumed = false;
     auto& mine = left[static_cast<std::size_t>(player)];
     mine.frame = 0;
-    const auto which = cameras.find(player, *eye);
     if (which) same::drawn(*which);
     // From whose last camera the game measured in this very frame, which was built a while ago.
     const bool own = which ? cameras.own(*which) && past::cameraTrust.load() >= 0 : past::ownCamera.load() && past::cameraTrust.load() > 0;
@@ -754,7 +778,9 @@ std::uint32_t on_evaluate(ID3D12GraphicsCommandList* list, const void* handle, c
     past::upscaled(list, player != 0);
     scaledLast = player != 0 ? 1 : 0;
     ++scaledCount;
+    if (mend) map.set("ViewToClipMatrix", static_cast<const void*>(clip));
     const auto result = nextEvaluate(list, use, params, progress);
+    if (mend) map.set("ViewToClipMatrix", toldLens);
     map.set("MotionVectors", asked.told);
     if (mirrored) map.set("GBuffer.SpecularMvec", mirrored);
     if (!ok(result) && use != handle) refuse("P2's DLSS frame was refused");
