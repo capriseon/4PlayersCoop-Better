@@ -1,4 +1,4 @@
-Split screen NEO 5.3, for VODKA 0.9.0
+Split screen NEO 5.4, for VODKA 0.9.0
 ====================================
 
 Setup
@@ -18,6 +18,15 @@ Settings
   first, start Play-NEO.cmd once more and close the game: that puts them back.
   These stay off, because the two of you take turns at being drawn: frame generation, Frame Warp, motion blur
   and first-person view. DLSS 5 (Neural Rendering) may be on. The upscaler has to be DLSS. Everything else is yours to change with F10.
+
+New in NEO 5.4
+  Sharper halves: the game took the new lens in 5.3, but the mod misread what VODKA told it, stretched some pictures for
+  three seconds and then gave up. Both are fixed: every picture now goes by the lens it was really built with.
+  Animations: the helper for people who stand still in their pose waited for the wrong frame and never helped. It now
+  helps in the frames that show them.
+  The detail check that made the street change once per session is only done once, ever.
+  DLSS 5 costs a lot: in your last log 20 frames per second with it and 30 without. "Neural rendering passes" at 1x in F10
+  costs less than 2x.
 
 New in NEO 5.3
   People only one of you sees: the game gave them its worst animation in every other frame, because the other player's
