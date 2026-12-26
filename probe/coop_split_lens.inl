@@ -237,14 +237,19 @@ void check(const EngineCameraInput& camera, float squeeze) {
     }
 }
 
-coop_lens::Follows follows; // Under sharpMutex.
-void light_sees(double recordX, double recordY, double lightX, double lightY) {
-    const float aspect = plainAspect.load();
-    if (!(aspect > 0.0f) || failed.load()) return;
-    const auto before = follows.note(0.0f, 0.0f), now = follows.note(coop_lens::measured(recordX, recordY, aspect), coop_lens::measured(lightX, lightY, aspect));
-    if (now == before) return;
-    if (now == coop_lens::Follows::Verdict::Yes) log("split screen: light and shadows see through the same lens");
-    if (now == coop_lens::Follows::Verdict::No) give_up("light and shadows do not see through it");
+// How much the frames built last were squeezed. The upscaler works on one a while after it was built, with the next ones
+// built already, and what VODKA tells Ray Reconstruction about the lens always has the shape of the window. 5.3 took that
+// for the light's own view, gave up the lens for it after three seconds, and showed every fourth picture stretched until then.
+struct Built { std::atomic<std::uint64_t> frame{0}; std::atomic<float> squeeze{1.0f}; };
+std::array<Built, 64> squeezes;
+void built_with(std::uint64_t frame, float squeeze) {
+    auto& b = squeezes[frame % squeezes.size()];
+    b.frame = 0, b.squeeze = squeeze, b.frame = frame;
+}
+std::optional<float> squeeze_of(std::uint64_t frame) {
+    const auto& b = squeezes[frame % squeezes.size()];
+    const float squeeze = b.squeeze.load();
+    return frame && b.frame.load() == frame ? std::optional<float>(squeeze) : std::nullopt;
 }
 
 // ---- the HUD. Its movies are updated and drawn by one function, once per movie and frame.

@@ -682,6 +682,7 @@ void on_apply_view(void* owner, const EngineCameraInput* input) {
     if (own) lens::give(owner, last[who], lastSqueeze[who]);
     lens::give(owner, adjusted, squeeze);
     lens::check(adjusted, squeeze);
+    lens::built_with(plan->frame, squeeze);
     lastSqueeze[who] = squeeze;
     if (own && past::cameraTrust.load() < 60) check_last_camera(adjusted.pose.position, last[who].pose.position, last[1 - who].pose.position);
     last[who] = adjusted;

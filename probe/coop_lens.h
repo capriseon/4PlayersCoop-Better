@@ -38,23 +38,4 @@ inline float measured(double sx, double sy, float aspect) {
     return !(k > 1.03f) ? 1.0f : std::min(k, 4.0f);
 }
 
-// Whether what lights the picture sees it through the same lens as what draws it. When not, light and shadows would lie
-// beside their things.
-class Follows {
-public:
-    enum class Verdict { Unknown, Yes, No };
-    Verdict note(float record, float light) {
-        if (!(record > 1.03f)) return verdict_;
-        const bool same = std::fabs(light / record - 1.0f) < 0.05f;
-        same ? ++same_ : ++off_;
-        if (verdict_ == Verdict::Unknown && same_ + off_ >= 40) verdict_ = same_ >= off_ ? Verdict::Yes : Verdict::No;
-        return verdict_;
-    }
-    void clear() { *this = {}; }
-
-private:
-    int same_ = 0, off_ = 0;
-    Verdict verdict_ = Verdict::Unknown;
-};
-
 } // namespace coop_lens

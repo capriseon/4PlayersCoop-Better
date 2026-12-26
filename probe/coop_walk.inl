@@ -164,15 +164,16 @@ public:
                 const float away = std::sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
                 return away < 1.0f || (to.x * ahead.x + to.y * ahead.y + to.z * ahead.z) / away > 0.62f;
             };
-            const bool now = in(f.next & 1), other = in(1 - (f.next & 1)), both = now && other;
+            const bool now = in(f.next & 1), shown = in(drawn & 1);
             const float speed = A::GET_ENTITY_SPEED(one.who);
             const int before = one.watch.frames, stood = one.watch.stood;
             one.watch.sample(foot.x - body.x, foot.y - body.y, foot.z - body.z, speed, drawn, one.helped, f.dt);
-            auto& count = counts_[static_cast<std::size_t>(one.kind * 2 + (both ? 0 : 1))];
+            auto& count = counts_[static_cast<std::size_t>(one.kind * 2 + (shown ? 0 : 1))];
             count.frames += one.watch.frames - before, count.stood += one.watch.stood - stood;
-            // Somebody neither of them sees is nobody's business.
+            // What counts is the frame that shows him. Whether he moved on in the one that does not, nobody sees; 5.3 helped
+            // only there, and so never.
             const bool may = f.on && canForce && !off_ && !rests && one.kind != 2;
-            const bool wants = may && !now && other && one.watch.stands(f.next);
+            const bool wants = may && now && one.watch.stands(f.next);
             one.helped = wants && mayForce();
             one.watch.helping(may && (one.watch.stands(0) || one.watch.stands(1)));
             if (one.helped) A::FORCE_PED_AI_AND_ANIMATION_UPDATE(one.who, false, false), ++forced_;
@@ -189,7 +190,7 @@ public:
             if (sayMs_) {
                 char line[320];
                 const auto part = [&](std::size_t i) { return counts_[i].frames >= 20 ? 100 * counts_[i].stood / counts_[i].frames : -1; };
-                std::snprintf(line, sizeof(line), "story_probe: poses that stood still for a frame while walking, seen by both and by one only: P2 %d%% %d%%, near P2 %d%% %d%%, P1 %d%% %d%%, near P1 %d%% %d%%; helped along %d times%s",
+                std::snprintf(line, sizeof(line), "story_probe: poses that stood still for a frame while walking, in frames that show them and in the others: P2 %d%% %d%%, near P2 %d%% %d%%, P1 %d%% %d%%, near P1 %d%% %d%%; helped along %d times%s",
                               part(0), part(1), part(2), part(3), part(4), part(5), part(6), part(7), forced_, off_ ? ", off" : "");
                 shvi::api()->log(line);
             }

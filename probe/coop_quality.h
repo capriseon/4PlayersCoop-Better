@@ -69,6 +69,9 @@ class Afford {
 public:
     static constexpr float kSpan = 5.0f, kSettle = 3.0f, kSlow = 38.0f, kFast = 54.0f, kHelps = 1.06f;
     bool on() const { return on_; }
+    // From an earlier session: asked once is enough, because the whole street changes every time.
+    bool known() const { return known_; }
+    void know() { known_ = true; }
 
     // `wanted`: the player has it switched on. `there`: the game has it now. Says what it did with both frame rates.
     template <typename Say>
